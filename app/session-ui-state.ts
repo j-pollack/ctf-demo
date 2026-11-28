@@ -32,6 +32,9 @@ export type SessionUIState = {
 
 export type SessionUIMap = Record<string, SessionUIState>;
 
+// An instruction that did not go through returns to the field unless the player typed another.
+export const restoreDraft = (draft: string, sent: string) => (draft.trim() ? draft : sent);
+
 export type SessionCreateFence = {
   request: number;
   owner: string | undefined;

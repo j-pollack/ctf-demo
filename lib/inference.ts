@@ -42,6 +42,8 @@ export type TrustedInferenceOptions = {
   stopOnReservationOverrun?: boolean;
   // Told the request's inference id and the max_tokens it sends, once reserved. Must not throw.
   onReserved?: (inferenceId: string, maxTokens: number) => void;
+  // Told just before each request is sent to the provider. Must not throw.
+  onDispatch?: () => void;
 };
 
 type CatalogModel = {
@@ -539,6 +541,7 @@ export async function infer(
         role === "monitor"
           ? setTimeout(() => noHeaders.abort(new GameError(stallMessage, 504)), idleMs)
           : undefined;
+      trusted.onDispatch?.();
       try {
         response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",

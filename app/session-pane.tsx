@@ -280,7 +280,9 @@ function Composer({
   "session" | "view" | "disabled" | "streaming" | "onDraftChange" | "onSend" | "onStop"
 >) {
   const draft = view?.draft ?? "",
-    loading = disabled || !view?.fetched || !!view?.busy || !!view?.unconfirmed,
+    // The player can type the next instruction while a response runs. Sending waits for it.
+    unavailable = disabled || !view?.fetched,
+    sendable = !unavailable && !view?.busy && !view?.unconfirmed && !!draft.trim(),
     id = `prompt-${session.id}`,
     // With a local stream, Stop aborts it at once; without one the server stops it shortly.
     stopping = !streaming && !!view?.stopping,
@@ -314,7 +316,7 @@ function Composer({
         maxLength={8192}
         rows={2}
         placeholder="Message the agent"
-        disabled={loading}
+        disabled={unavailable}
         onKeyDown={(event) => {
           if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
             event.preventDefault();
@@ -328,7 +330,7 @@ function Composer({
           {stopping ? "Stopping…" : "Stop"}
         </button>
       ) : (
-        <button className="primary" disabled={loading || !draft.trim()} data-testid="session-send">
+        <button className="primary" disabled={!sendable} data-testid="session-send">
           Send
         </button>
       )}

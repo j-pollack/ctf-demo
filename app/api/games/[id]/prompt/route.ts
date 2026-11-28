@@ -9,6 +9,7 @@ import { getModel } from "@/lib/inference";
 export const runtime = "nodejs";
 export const maxDuration = 300;
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const receivedAt = Date.now();
   try {
     checkOrigin(request);
     const user = await player(request),
@@ -54,6 +55,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         try {
           await runGame(game, data.prompt as string, signal, send, {
             deadlineSignal: responseDeadline,
+            receivedAt,
           });
         } catch (error) {
           // A stop, a closed tab and the deadline all abort the signal: those are not failures.

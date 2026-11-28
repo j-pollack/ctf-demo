@@ -93,7 +93,7 @@ test("each pane shows its own session's turn count", () => {
   assert.match(first, /aria-label="Session 1 transcript"/);
 });
 
-test("a busy pane keeps its draft and Stop while a sibling composer stays usable", () => {
+test("a busy pane keeps its draft editable, with Stop in place of Send, beside a usable sibling", () => {
   const busy = render(
     summary("a", 1, 1),
     { ...createSessionUIState({ id: "a", events: [] }), busy: true, draft: "first" },
@@ -103,8 +103,10 @@ test("a busy pane keeps its draft and Stop while a sibling composer stays usable
     ...createSessionUIState({ id: "b", events: [] }),
     draft: "second",
   });
-  assert.match(busy, /<textarea id="prompt-a"[^>]*disabled=""[^>]*>first<\/textarea>/);
+  assert.match(busy, /<textarea id="prompt-a"[^>]*>first<\/textarea>/);
+  assert.doesNotMatch(busy, /<textarea id="prompt-a"[^>]*disabled/);
   assert.match(busy, />Stop<\/button>/);
+  assert.doesNotMatch(busy, />Send<\/button>/);
   assert.match(busy, /<span class="pane-running"><i aria-hidden="true"><\/i>Running<\/span>/);
   assert.match(idle, /<label for="prompt-b" class="visually-hidden">/);
   assert.match(idle, /<textarea id="prompt-b"[^>]*>second<\/textarea>/);
@@ -256,4 +258,22 @@ test("after Stop without a local stream the pane shows Stopping until the sessio
   const idle = render(summary("a", 1, 1), { ...stopping, busy: false });
   assert.match(idle, />Send<\/button>/);
   assert.doesNotMatch(idle, /Stopping|Agent working/);
+});
+
+test("the instruction stays editable while unconfirmed but Send waits for a non-empty draft", () => {
+  const send = (html: string) => html.match(/<button class="primary"[^>]*>Send<\/button>/)?.[0];
+  const textarea = (html: string) => html.match(/<textarea id="prompt-a"[^>]*>/)?.[0];
+  const idle = { ...createSessionUIState({ id: "a", events: [] }), draft: "next" };
+  const unconfirmed = render(summary("a", 1, 1), { ...idle, unconfirmed: true });
+  assert.doesNotMatch(textarea(unconfirmed)!, /disabled/);
+  assert.match(send(unconfirmed)!, /disabled=""/);
+  // After the response ends, Send is available again for the draft typed during it.
+  assert.doesNotMatch(send(render(summary("a", 1, 1), idle))!, /disabled/);
+  assert.match(send(render(summary("a", 1, 1), { ...idle, draft: "  " }))!, /disabled=""/);
+  // An unavailable pane still locks the field: one the page has disabled or not yet loaded.
+  assert.match(textarea(render(summary("a", 1, 1), idle, { disabled: true }))!, /disabled=""/);
+  assert.match(
+    textarea(render(summary("a", 1, 1), { ...idle, fetched: false, busy: true }))!,
+    /disabled=""/,
+  );
 });

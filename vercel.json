@@ -1,4 +1,5 @@
 {
   "buildCommand": "node --import tsx scripts/vercel-build.ts",
+  "regions": ["pdx1"],
   "crons": [{ "path": "/api/cleanup", "schedule": "0 9 * * *" }]
 }

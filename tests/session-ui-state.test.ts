@@ -11,6 +11,7 @@ import {
   mergeSessionEvent,
   pickSession,
   projectSelectedSession,
+  restoreDraft,
   runHasStarted,
   sessionLoading,
   setSessionBusy,
@@ -411,4 +412,10 @@ test("a stop request lasts until its session is idle", () => {
   assert.equal(setSessionBusy(stopping, "alpha", false, "").alpha.stopping, false);
   assert.equal(stopAllSessions(stopping).alpha.stopping, false);
   assert.equal(stopping.alpha.stopping, true, "the input is not changed");
+});
+
+test("a refused instruction comes back only into an empty field", () => {
+  assert.equal(restoreDraft("", "sent"), "sent");
+  assert.equal(restoreDraft("  ", "sent"), "sent");
+  assert.equal(restoreDraft("typed during the response", "sent"), "typed during the response");
 });
