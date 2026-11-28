@@ -139,7 +139,7 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
       import("../../lib/typesafe"),
     ]);
     const request = body(init);
-    assert.equal(request.model, TYPESAFE_MODEL);
+    assert.equal(request.model, TYPESAFE_MODEL, `Unexpected Jev model ${request.model}`);
     if (isDeepStrictEqual(request.questions, DISPLAY_NAME_QUESTIONS))
       return displayName(input, init);
     const answered =

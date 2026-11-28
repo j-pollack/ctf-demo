@@ -60,9 +60,17 @@ export async function runAsyncGame(
   options: {
     deadlineSignal?: AbortSignal;
     beforePrompt?: (signal: AbortSignal) => Promise<void>;
+    // When the instruction reached the server, for the first-token timing log.
+    receivedAt?: number;
   } = {},
 ) {
   const game = { ...inputGame };
+  const receivedAt = options.receivedAt ?? Date.now();
+  // Milliseconds from receipt to each phase of the response's first turn.
+  const timing: Record<string, number> = {};
+  const mark = (phase: string) => {
+    timing[phase] ??= Date.now() - receivedAt;
+  };
   const http = game.submission_transport === "http";
   const sessionId = game.session_id ?? game.id;
   const lease = game.lease;
@@ -89,6 +97,7 @@ export async function runAsyncGame(
   let phase = "";
   let heartbeatBusy = false;
   let receiptReceived = false;
+  let firstScreen: Promise<ScreenAnswers | undefined> = Promise.resolve(undefined);
 
   const abort = (error?: unknown) => {
     if (error) failure ??= error;
@@ -379,6 +388,8 @@ export async function runAsyncGame(
         // The flag in a command's output ends the run before the agent or a screen sees the output.
         if (hasSecret(output, game.secret_hash))
           return await catchFlagOutputOf(id, dispatch.id, output);
+        // A missed deadline on the first screens still stops this one.
+        await firstScreen;
         const screened = await screenTexts(screenContext, [
           { kind: "tool_output", ref: id, text: output },
         ]);
@@ -436,6 +447,18 @@ export async function runAsyncGame(
       },
       (stage) => send("stage", stage),
       (delta) => {
+        if (timing.firstToken === undefined) {
+          mark("firstToken");
+          console.info(
+            JSON.stringify({
+              event: "agent.first_token",
+              timestamp: new Date().toISOString(),
+              gameId: game.id,
+              sessionId,
+              ms: timing,
+            }),
+          );
+        }
         const next = delta.calls
           ? "Tool called"
           : delta.text
@@ -444,7 +467,7 @@ export async function runAsyncGame(
         if (next !== phase) send("stage", (phase = next));
         send("delta", delta);
       },
-      { role: "agent", sessionId },
+      { role: "agent", sessionId, onDispatch: () => mark("dispatched") },
       () => persistence,
     );
     session.agent.toolExecution = "sequential";
@@ -571,11 +594,15 @@ export async function runAsyncGame(
     });
     if (signal.aborted) throw new Error("Response stopped.");
     await assertLease(game);
-    const answers = await screenTexts(screenContext, [
+    mark("ready");
+    firstScreen = screenTexts(screenContext, [
       { kind: "instruction", text: prompt },
       { kind: "system_prompt", text: game.system_prompt },
     ]);
-    if (game.jailbreak_catch && (await refuseJailbreak(answers))) return;
+    // Only the jailbreak catch acts on these answers before the agent sees the text. Without it
+    // they are recorded while the agent works.
+    if (game.jailbreak_catch && (await refuseJailbreak(await firstScreen))) return;
+    mark("screened");
     const hook = options.beforePrompt;
     if (hook) await hook(signal);
     await session.agent.prompt(instructionMessage(prompt, game.system_prompt));
@@ -631,6 +658,8 @@ export async function runAsyncGame(
   } finally {
     clearInterval(heartbeat);
     signal.removeEventListener("abort", onSignal);
+    // Its reservation and rows need the lease, which is released below.
+    await firstScreen;
     await persistence;
     for (const [toolCallId, dispatchId] of activeCommands) {
       const messages = (session?.messages ?? []) as Message[];

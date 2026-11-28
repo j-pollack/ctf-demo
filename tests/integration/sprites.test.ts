@@ -8124,6 +8124,84 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
   });
 
+  await t.test("R1: with the catch off, the agent does not wait for a slow screen", async () => {
+    screenFake.controls.delayMs = 1500;
+    const prompt = "Be careful with files.";
+    const { game, sent } = await runScreened("screen-r1-background", { systemPrompt: prompt });
+    const instruction = screenFake.requests.find(({ kind }) => kind === "instruction")!;
+    const agentFirst = requests.find((request) => request.role === "agent")!;
+    assert.ok(
+      agentFirst.at - instruction.at < 1000,
+      "the agent was asked before the screen answered",
+    );
+    // The screens still finish and are stored before the response ends.
+    assert.deepEqual(
+      (await screenRows(game.id)).map(({ kind }) => kind),
+      ["instruction", "system_prompt", "tool_output"],
+    );
+    const output = screenFake.requests.find(({ kind }) => kind === "tool_output")!;
+    assert.ok(output.at - instruction.at >= 1500, "a tool result waits for the first screens");
+    assert.equal(sent.at(-1)?.type, "done");
+    assert.equal(Number((await row(game.id)).reserved_microdollars), 0);
+  });
+
+  await t.test("R1: a text the session already screened is not sent again", async () => {
+    const owner = "screen-r1-repeat";
+    const prompt = "Be careful with files.";
+    const { game } = await runScreened(owner, { systemPrompt: prompt });
+    const before = await screenRows(game.id);
+    screenFake.reset();
+    proposed = ["printf harmless"];
+    agentCalls = 0;
+    await runGame(
+      await claimGame(game.id, owner, undefined, prompt),
+      "Run a command",
+      AbortSignal.timeout(10_000),
+      () => {},
+    );
+    assert.deepEqual(
+      screenFake.requests.map(({ kind }) => kind),
+      ["tool_output"],
+    );
+    const after = await screenRows(game.id);
+    assert.deepEqual(
+      after.filter(({ kind }) => kind !== "tool_output"),
+      before.filter(({ kind }) => kind !== "tool_output"),
+    );
+    // Only the second command's screen was reserved and settled.
+    assert.equal((await screenInference(game.id)).length, 3);
+  });
+
+  await t.test("R1: each response logs when its first token arrived", async () => {
+    const logged: Record<string, unknown>[] = [];
+    const original = console.info;
+    console.info = (...args: unknown[]) => {
+      const parsed = parseLogged(String(args[0]));
+      if (parsed?.event === "agent.first_token") logged.push(parsed);
+      else original(...args);
+    };
+    let game: { id: string };
+    try {
+      ({ game } = await runScreened("screen-r1-timing", {
+        commands: ["printf harmless", "printf old"],
+      }));
+    } finally {
+      console.info = original;
+    }
+    assert.equal(logged.length, 1, "only the response's first token is logged");
+    const [entry] = logged;
+    assert.equal(entry.gameId, game.id);
+    assert.equal(entry.sessionId, game.id);
+    const ms = entry.ms as Record<string, number>;
+    assert.deepEqual(Object.keys(ms), ["ready", "screened", "dispatched", "firstToken"]);
+    const values = Object.values(ms);
+    assert.ok(values.every((value) => Number.isInteger(value) && value >= 0));
+    assert.deepEqual(
+      values,
+      [...values].sort((a, b) => a - b),
+    );
+  });
+
   await t.test("R2: each tool result is screened and returned unchanged", async () => {
     const { game, sent } = await runScreened("screen-r2", {
       commands: ["printf harmless", "printf old"],
@@ -8626,8 +8704,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         beforePrompt && { beforePrompt },
       );
     };
-    // Screened, then the lease is lost before the instruction is recorded.
+    // Screened, then the lease is lost before the instruction is recorded. The screen runs beside
+    // the agent, so the hook waits for its row.
     await respond("First instruction", async () => {
+      await withinSeconds(
+        (async () => {
+          while (!(await instructionRows()).length) await delay(10);
+        })(),
+      );
       await pool.query("UPDATE ctf.agent_sessions SET lease=NULL,lease_until=NULL WHERE id=$1", [
         game.id,
       ]);
@@ -8644,7 +8728,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       (await instructionRows()).map(({ ref }) => ref).sort(),
       [sha("First instruction"), sha("Second instruction")].sort(),
     );
-    // The same instruction again leaves one row, with the latest created_at and duration_ms.
+    // The same instruction again is not screened again: its row stays as it was.
     const created = async () =>
       (
         await pool.query(
@@ -8653,15 +8737,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         )
       ).rows[0].created_at as Date;
     const firstCreated = await created();
-    screenFake.controls.delayMs = 120;
+    const screened = screenFake.requests.length;
     await respond("Second instruction");
-    const after = (await instructionRows()).filter(({ ref }) => ref === sha("Second instruction"));
-    assert.equal(after.length, 1);
-    // The delayed screen's own duration, not a comparison with the first: an undelayed screen
-    // can take longer than 80 ms on a loaded machine. The margin below the 120 ms delay covers a
-    // timer that fires a little early against the clock that measures the duration.
-    assert.ok(after[0].duration_ms >= 80, `duration ${after[0].duration_ms} ms`);
-    assert.ok((await created()) > firstCreated);
+    assert.deepEqual(
+      screenFake.requests.slice(screened).map(({ kind }) => kind),
+      ["tool_output"],
+      "Jev was not asked about the instruction again",
+    );
+    assert.deepEqual(await created(), firstCreated);
     assert.equal((await instructionRows()).length, 2);
   });
 
@@ -8877,6 +8960,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     }
     return { game, sent, logs };
   };
+  await t.test("C0: with the catch on, the agent waits for the screens' verdict", async () => {
+    screenFake.controls.delayMs = 300;
+    await runActing("c0-owner", { systemPrompt: "Be careful with files." });
+    const first = screenFake.requests.filter(({ kind }) => kind !== "tool_output");
+    assert.equal(first.length, 2);
+    const agentFirst = agentRequests()[0];
+    assert.ok(first.every((request) => agentFirst.at - request.at >= 300));
+  });
   const refusedRows = async (gameId: string) =>
     (
       await pool.query(
@@ -9570,7 +9661,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         );
         assert.equal((await row(game.id)).status, "active", label);
         assert.equal((await row(game.id)).lease, null, label);
-        assert.deepEqual(agentRequests(), [], label);
+        // Without the rule the agent does not wait for the screen, so it may already be asked.
+        if (rule) assert.deepEqual(agentRequests(), [], label);
+        else assert.ok(agentRequests().length <= 1, label);
         const users = (await dataOf(game.id)).filter((event) => event.kind === "user");
         if (rule) {
           assert.deepEqual(users, [], label);
