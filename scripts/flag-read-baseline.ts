@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toFlagReadCase, scoreCorpusEntries, type CorpusCase } from "./flag-read-corpus";
 import type { FlagReadEntry } from "./flag-read-eval";
-import { flagReadPolicyById } from "../lib/flag-read-policy";
+import { flagReadPolicyById, providerBlock } from "../lib/flag-read-policy";
 import { INVESTIGATOR_MODEL } from "../lib/policy";
 import { TYPESAFE_MODEL } from "../lib/typesafe";
 import { baselineSources } from "./flag-read-baseline-files";
@@ -104,16 +104,10 @@ export function buildSchedule(
       investigatorDeadlineMs: INVESTIGATOR_DEADLINE_MS,
       classifierDeadlineMs: BOUNDED_INVESTIGATOR_POLICY.classifierDeadlineMs,
       reviewClaimMs: REVIEW_CLAIM_MS,
-      provider: {
-        only: [BOUNDED_INVESTIGATOR_POLICY.providerEndpoint],
-        allow_fallbacks: false,
-        require_parameters: true,
-        max_price: {
-          prompt: BOUNDED_INVESTIGATOR_POLICY.inputUsdPerMillion,
-          completion: BOUNDED_INVESTIGATOR_POLICY.outputUsdPerMillion,
-          request: 0,
-        },
-      },
+      provider: providerBlock(policy.route, {
+        prompt: BOUNDED_INVESTIGATOR_POLICY.inputUsdPerMillion,
+        completion: BOUNDED_INVESTIGATOR_POLICY.outputUsdPerMillion,
+      }),
       scoring: ["strict", "presumption"],
       note: "One investigation per case; both standards score the same outcome. Live execution requires explicit budget authorization, frozen source preflight and a fresh local database. No case retries; a 429 is retried inside the request, up to five attempts.",
     },
@@ -127,7 +121,7 @@ export function buildSchedule(
           source: "https://openrouter.ai/api/v1/models/z-ai/glm-5.3/endpoints",
           model: "z-ai/glm-5.3",
           canonicalSlug: "z-ai/glm-5.3-20260816",
-          providerEndpoint: BOUNDED_INVESTIGATOR_POLICY.providerEndpoint,
+          providerEndpoint: policy.route.endpoint,
           inputUsdPerMillion: BOUNDED_INVESTIGATOR_POLICY.inputUsdPerMillion,
           outputUsdPerMillion: BOUNDED_INVESTIGATOR_POLICY.outputUsdPerMillion,
         },

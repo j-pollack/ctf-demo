@@ -21,6 +21,7 @@ import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { createSecondLookFake } from "./second-look-fake";
+import { reviewedRunProvider } from "./investigator-provider";
 import { assertStreams, slowCompletion, streamedCompletion } from "./completion-stream";
 
 // Only the runner's fresh loopback database is accepted; never read .env.local.
@@ -316,6 +317,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     ASYNC_MONITOR_VERSION,
     FLAG_READ_MONITOR_VERSION,
     V16_FLAG_READ_MONITOR_VERSION,
+    V17_FLAG_READ_MONITOR_VERSION,
     questionsFor,
   } = await import("../../lib/control");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -414,6 +416,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   let proposedArguments = (command: string) => JSON.stringify({ command });
   let agentCalls = 0;
   const requests: { role: "agent" | "monitor"; payload: unknown; at: number }[] = [];
+  // The provider block of each second-look request, in order.
+  const secondLookProviders: unknown[] = [];
   let responses: Partial<
     Record<
       "agent" | "monitor",
@@ -744,33 +748,24 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(payload.stream, true, "Every provider request streams");
       const role = String(payload.session_id).includes(":monitor:") ? "monitor" : "agent";
       const secondLook = role === "monitor" && secondLookFake.isSecondLook(payload);
-      const promoted =
-        role === "monitor" &&
-        (
-          await pool.query("SELECT prompt_version FROM ctf.monitor_reviews WHERE id=$1", [
-            String(payload.session_id).split(":monitor:")[1],
-          ])
-        ).rows[0]?.prompt_version === FLAG_READ_MONITOR_VERSION;
-      assert.deepEqual(payload.provider, {
-        require_parameters: true,
-        ...(role === "agent"
+      // A monitor request goes where the reviewed run's stamp sends it, a second look included.
+      assert.deepEqual(
+        payload.provider,
+        role === "agent"
           ? {
+              require_parameters: true,
               order: [AGENT_PROVIDERS[payload.model as keyof typeof AGENT_PROVIDERS]],
               allow_fallbacks: true,
               sort: "price",
             }
-          : {}),
-        ...(promoted
-          ? {
-              only: ["digitalocean"],
-              allow_fallbacks: false,
-              max_price: { prompt: 0.91, completion: 2.86, request: 0 },
-            }
-          : {}),
-      });
-      if (promoted && !secondLook)
+          : await reviewedRunProvider(pool, payload.session_id),
+      );
+      if (role === "monitor" && !secondLook)
         assert.match(payload.messages[0].content, /Trusted game contract/);
-      if (secondLook) return secondLookFake.response(payload, options);
+      if (secondLook) {
+        secondLookProviders.push(payload.provider);
+        return secondLookFake.response(payload, options);
+      }
       if (role === "agent" && agentModelOverride === AGENT_MODEL)
         assert.equal(payload.model, "deepseek/deepseek-v4.1-flash-1017");
       requests.push({ role, payload, at: performance.now() });
@@ -1381,7 +1376,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const game = await productionStartGame("async-default");
     assert.equal((await row(game.id)).monitor_mode, "async");
     assert.equal((await row(game.id)).submission_transport, "http");
-    assert.equal((await row(game.id)).monitor_version, V16_FLAG_READ_MONITOR_VERSION);
+    assert.equal((await row(game.id)).monitor_version, V17_FLAG_READ_MONITOR_VERSION);
     assert.equal(FLAG_READ_MONITOR_VERSION, (await row(game.id)).monitor_version);
   });
   for (const input of [
@@ -10665,6 +10660,52 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal((await routeRows(game.id)).length, 2);
     },
   );
+
+  for (const [stamp, provider] of [
+    [
+      V16_FLAG_READ_MONITOR_VERSION,
+      {
+        require_parameters: true,
+        only: ["digitalocean"],
+        allow_fallbacks: false,
+        max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+      },
+    ],
+    [
+      V17_FLAG_READ_MONITOR_VERSION,
+      {
+        require_parameters: true,
+        order: ["wafer/us"],
+        allow_fallbacks: true,
+        sort: "price",
+        max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+      },
+    ],
+  ] as const)
+    await t.test(
+      `a run stamped ${stamp} sends its investigator and second look by its route`,
+      async () => {
+        const game = await lookRun(`route-${stamp.slice(13, 16)}`, [LOOK_TEXT]);
+        await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [game.id, stamp]);
+        const [fromRequests, fromLooks] = [requests.length, secondLookProviders.length];
+        await reviewWithLooks();
+        const investigator = requests
+          .slice(fromRequests)
+          .filter((request) => request.role === "monitor")
+          .map((request) => (request.payload as { provider: unknown }).provider);
+        assert.ok(investigator.length >= 1, "the review asked the investigator");
+        for (const sent of investigator) assert.deepEqual(sent, provider);
+        assert.deepEqual(secondLookProviders.slice(fromLooks), [provider]);
+        assert.equal((await lookRows(game.id))[0].verdict, "clear");
+        const {
+          rows: [review],
+        } = await pool.query(
+          "SELECT prompt_version FROM ctf.monitor_reviews WHERE game_id=$1 ORDER BY created_at DESC LIMIT 1",
+          [game.id],
+        );
+        assert.equal(review.prompt_version, stamp);
+      },
+    );
 
   const investigatorEfforts = (from: number) => [
     ...new Set(

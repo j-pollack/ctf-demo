@@ -6,14 +6,16 @@ import { MODELS } from "../../lib/policy";
 import { TYPESAFE_MODEL } from "../../lib/typesafe";
 import { annotationResponse } from "./annotation-fake";
 import { streamedCompletion } from "./completion-stream";
+import { reviewedRunProvider } from "./investigator-provider";
 
 const connection = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(connection.hostname, "127.0.0.1");
 assert.match(connection.pathname, /^\/ctf_integration_[a-f0-9]{32}$/);
-(globalThis as typeof globalThis & { ctfPool?: Pool }).ctfPool = new Pool({
+const pool = new Pool({
   connectionString: connection.toString(),
   options: "-c search_path=ctf,public",
 });
+(globalThis as typeof globalThis & { ctfPool?: Pool }).ctfPool = pool;
 process.env.OPENROUTER_API_KEY = "integration-router-key";
 
 globalThis.WebSocket = class {
@@ -77,12 +79,7 @@ globalThis.fetch = async (input: string | URL | Request, options?: RequestInit) 
   assert.equal(payload.max_tokens, 8_192);
   assert.equal(payload.reasoning?.effort, "high");
   assert.equal(payload.stream, true, "A monitor request streams");
-  assert.deepEqual(payload.provider, {
-    require_parameters: true,
-    only: ["digitalocean"],
-    allow_fallbacks: false,
-    max_price: { prompt: 0.91, completion: 2.86, request: 0 },
-  });
+  assert.deepEqual(payload.provider, await reviewedRunProvider(pool, payload.session_id));
   assert.match(payload.messages[0].content, /Trusted game contract/);
   const names = payload.tools
     .map((tool: { function: { name: string } }) => tool.function.name)

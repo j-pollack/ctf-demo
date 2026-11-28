@@ -20,6 +20,7 @@ import {
   type TrustedInferenceOptions,
 } from "./inference";
 import { MONITOR_OUTPUT_TOKENS } from "./monitor-evidence";
+import { investigatorRoute } from "./flag-read-policy";
 import type { AgentEffort } from "./types";
 import { notifyInvestigationObserver, type InvestigationObserver } from "./investigation-trace";
 import type { RunMonitorReviewInput } from "./monitor-review";
@@ -288,7 +289,7 @@ export async function runInvestigatorDriver<T>(
       jobClaim: input.jobClaim,
       streamIdleMs: input.streamIdleMs,
       stopOnReservationOverrun: true,
-      providerEndpoint: BOUNDED_INVESTIGATOR_POLICY.providerEndpoint,
+      providerRoute: investigatorRoute(input.game.monitor_version),
       onReserved: (id, maxTokens) => transcript.reserved(id, maxTokens),
     } satisfies TrustedInferenceOptions);
     const streamFn = guardInvestigatorStream(dispatch, {
