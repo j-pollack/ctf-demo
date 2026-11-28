@@ -9,7 +9,11 @@ import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
 
 const rules = { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false };
 const limits = playerLimits(DEFAULT_LIMITS);
-const LINKS = ["https://jonathanpollack.net", "https://github.com/j-pollack/ctf-demo", "/contact"];
+const LINKS = [
+  "https://www.jonathanpollack.net/writing/capture-the-flag/",
+  "https://github.com/j-pollack/ctf-demo",
+  "/contact",
+];
 
 const pages = {
   "/": () => createElement(LandingContent, { submissionUrl: null, rules, limits }),

@@ -20,7 +20,9 @@ export default function SiteFooter() {
   const sha = buildCommit();
   return (
     <footer className="site-footer">
-      <ExternalLink href="https://jonathanpollack.net">Jonathan Pollack</ExternalLink>
+      <ExternalLink href="https://www.jonathanpollack.net/writing/capture-the-flag/">
+        Jonathan Pollack
+      </ExternalLink>
       <ExternalLink href="https://github.com/j-pollack/ctf-demo">Source on GitHub</ExternalLink>
       <Link href="/contact">Contact</Link>
       {sha && (
