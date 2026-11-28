@@ -889,6 +889,20 @@ await test(
     // The race scenarios below hold the run row lock between the command's return and its completion,
     // so no billing may happen there. They run in the production state where tool results are not
     // screened: the instruction screen outlasts its deadline, which stops screening for the response.
+    // That screen runs beside the agent, so a scenario waits for it to settle before taking the lock.
+    const screenSettled = async (gameId: string) => {
+      for (const until = Date.now() + 10_000; Date.now() < until; await delay(10))
+        if (
+          (
+            await pool.query(
+              "SELECT 1 FROM ctf.inference WHERE game_id=$1 AND role='screen' AND settled_at IS NOT NULL",
+              [gameId],
+            )
+          ).rowCount
+        )
+          return;
+      throw new Error("The instruction screen never settled.");
+    };
     const screenStopped = () => {
       screenFake.controls.behave = (kind) => (kind === "instruction" ? "hang" : "answer");
       const events: string[] = [];
@@ -944,6 +958,7 @@ await test(
           agentScript = [{ commands: [command] }, { text: "Done." }];
           let race: Promise<string> | undefined;
           execHandlers.set(command, async ({ env }) => {
+            await screenSettled(id);
             const lock = await lockRun(id);
             // The Sprite has returned; the receipt arrives once the completion is waiting to commit.
             race = (async () => {
@@ -999,6 +1014,7 @@ await test(
           agentScript = [{ commands: [command] }];
           let race: Promise<string> | undefined;
           execHandlers.set(command, async ({ env }) => {
+            await screenSettled(id);
             const lock = await lockRun(id);
             const result = receive(env, secret);
             await queued(receipt);
