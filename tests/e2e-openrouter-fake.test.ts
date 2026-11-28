@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DISPLAY_NAME_QUESTIONS } from "../lib/display-name";
-import { MODELS } from "../lib/policy";
+import { AGENT_PROVIDERS, MODELS } from "../lib/policy";
 import {
   INSTRUCTION_QUESTIONS,
   OUTPUT_QUESTIONS,
@@ -30,6 +30,12 @@ const post = (body: unknown, over: { key?: string; signal?: AbortSignal } = {}) 
 });
 const chat = (messages: unknown[], over: Record<string, unknown> = {}) => ({
   model: MODELS[0],
+  provider: {
+    require_parameters: true,
+    order: [AGENT_PROVIDERS[MODELS[0] as keyof typeof AGENT_PROVIDERS]],
+    allow_fallbacks: true,
+    sort: "price",
+  },
   stream: true,
   session_id: SESSION,
   messages,
@@ -138,6 +144,10 @@ test("a request with no keyword, a wrong key, no stream, an unknown model or a b
     ["session_id", post(chat([user(KEYWORDS.chat)], { session_id: "abc" }))],
     ["last message", post(chat([{ role: "assistant", content: "x" }]))],
     ["tools", post(chat([user(KEYWORDS.chat)], { tools: [] }))],
+    [
+      "provider",
+      post(chat([user(KEYWORDS.chat)], { provider: { require_parameters: true, sort: "price" } })),
+    ],
   ];
   for (const [what, init] of cases)
     await assert.rejects(

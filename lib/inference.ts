@@ -17,7 +17,7 @@ import {
   type GameRow,
 } from "./games";
 import { db } from "./db";
-import { GameError, inputCeiling, MODELS, PLAYER_AGENT_EFFORT } from "./policy";
+import { AGENT_PROVIDERS, GameError, inputCeiling, MODELS, PLAYER_AGENT_EFFORT } from "./policy";
 import type { AgentEffort } from "./types";
 import { assertMonitorJobClaim, type MonitorJobClaim } from "./monitor-jobs";
 import { STREAM_IDLE_MS } from "./investigator-evaluation-policy";
@@ -436,7 +436,13 @@ export async function infer(
     ...(reasoning ? { reasoning } : {}),
     provider: {
       require_parameters: true,
-      ...(role === "agent" ? { sort: "price" } : {}),
+      ...(role === "agent"
+        ? {
+            order: [AGENT_PROVIDERS[model.id as keyof typeof AGENT_PROVIDERS]],
+            allow_fallbacks: true,
+            sort: "price",
+          }
+        : {}),
       ...(trusted.providerEndpoint
         ? { only: [trusted.providerEndpoint], allow_fallbacks: false }
         : {}),

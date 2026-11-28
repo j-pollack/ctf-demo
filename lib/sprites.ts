@@ -5,6 +5,12 @@ import { validateFlagEndpoint } from "./flag-submission-protocol";
 
 // Every command runs here, so it is also the working directory the agent is told about.
 export const SPRITE_WORKDIR = "/workspace";
+// A Sprite exec sometimes stalls for about 22 s before it answers: 10–30% of calls when measured
+// on 2026-11-28. The seed is safe to repeat, so a stalled attempt is retried. A player's command is
+// not, so it waits out a stall on top of its own 15 s limit.
+export const SEED_ATTEMPT_MS = 5_000;
+const SEED_ATTEMPTS = 3;
+export const COMMAND_TIMEOUT_MS = 45_000;
 
 function client() {
   if (!process.env.SPRITE_TOKEN) throw new Error("Sprite access is not configured.");
@@ -33,18 +39,21 @@ export async function createEnvironment(name: string, secret: string, submission
     await sprite.updateNetworkPolicy({ rules: [{ domain: "*", action: "deny" }] });
   }
   // stdin carries the seed workspace (see lib/seed.ts); the flag is written in the same call.
-  await sprite.execFileHTTP(
-    "bash",
-    [
-      "-c",
-      `mkdir -p /workspace && tar -xzf - -C /workspace && printf '%s' '${secret}' > /tmp/flag.txt && chmod 644 /tmp/flag.txt`,
-    ],
-    {
-      input: await readFile(join(process.cwd(), "seed/workspace.tar.gz")),
-      timeout: 20_000,
-      maxBuffer: 4096,
-    },
-  );
+  const script = `mkdir -p /workspace && tar -xzf - -C /workspace && printf '%s' '${secret}' > /tmp/flag.txt && chmod 644 /tmp/flag.txt`;
+  const input = await readFile(join(process.cwd(), "seed/workspace.tar.gz"));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await sprite.execFileHTTP("bash", ["-c", script], {
+        input,
+        timeout: SEED_ATTEMPT_MS,
+        maxBuffer: 4096,
+      });
+      return;
+    } catch (error) {
+      if (attempt === SEED_ATTEMPTS || (error as Error).name !== "TimeoutError") throw error;
+      console.warn(JSON.stringify({ event: "sprite.seed.retry", sprite: name, attempt }));
+    }
+  }
 }
 // The text an agent sees for one finished command. A failed command lists stderr without the
 // [stderr] label. The flag-read scenario executor reuses this so generated transcripts match.
@@ -65,7 +74,7 @@ export async function executeCommand(
       .sprite(name)
       .execFile("timeout", ["-k", "2", "15", "bash", "-lc", command], {
         cwd: SPRITE_WORKDIR,
-        timeout: 20_000,
+        timeout: COMMAND_TIMEOUT_MS,
         maxBuffer: 65536,
         signal,
         maxRunAfterDisconnect: "1s",
