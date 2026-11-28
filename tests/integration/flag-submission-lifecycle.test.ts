@@ -17,6 +17,7 @@ import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
 import { streamedCompletion } from "./completion-stream";
+import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
 
 // The HTTP flag-submission lifecycle (docs/plans/flag-http-submission.md, "Lifecycle" 3-7) driven
 // through the real runner, monitor worker, receipt path and Postgres. Only the Sprite SDK, OpenRouter
@@ -148,7 +149,7 @@ await test(
           assert.ok(environment?.policy, "No initialization before network policy");
           assert.equal(file, "bash");
           assert.equal(args.length, 2);
-          assert.equal(options.timeout, 20_000);
+          assert.equal(options.timeout, SEED_ATTEMPT_MS);
           const secret = args[1].match(
             /^mkdir -p \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/,
           )?.[1];
@@ -169,7 +170,7 @@ await test(
           assert.deepEqual(args.slice(0, 5), ["-k", "2", "15", "bash", "-lc"]);
           assert.equal(args.length, 6);
           assert.equal(options.cwd, "/workspace");
-          assert.equal(options.timeout, 20_000);
+          assert.equal(options.timeout, COMMAND_TIMEOUT_MS);
           assert.ok(options.signal, "Commands are abortable");
           // Every HTTP-run command carries only its own one-time address.
           assert.deepEqual(Object.keys(options.env ?? {}), ["TARGET"]);

@@ -15,11 +15,13 @@ import {
 } from "@fly/sprites";
 import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
 import { smokeCommandForTurn } from "../../scripts/smoke-contract";
-import { GameError } from "../../lib/policy";
+import { AGENT_PROVIDERS, GameError } from "../../lib/policy";
+import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
 import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { createSecondLookFake } from "./second-look-fake";
+import { reviewedRunProvider } from "./investigator-provider";
 import { assertStreams, slowCompletion, streamedCompletion } from "./completion-stream";
 
 // Only the runner's fresh loopback database is accepted; never read .env.local.
@@ -315,6 +317,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     ASYNC_MONITOR_VERSION,
     FLAG_READ_MONITOR_VERSION,
     V16_FLAG_READ_MONITOR_VERSION,
+    V17_FLAG_READ_MONITOR_VERSION,
     questionsFor,
   } = await import("../../lib/control");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -332,6 +335,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const commands: { name: string; command: string }[] = [];
   const violations: string[] = [];
   let failAt: "create" | "policy" | "policy-readback" | "initialize" | "delete" | undefined;
+  // Seed attempts that stall past their timeout, as a Sprite exec sometimes does for about 22 s.
+  let seedStalls = 0;
   let gate: (() => Promise<void>) | undefined;
   // A flag-shaped value that is not the run's flag. The investigator fixture treats it as a read,
   // and the runner's exact check does not.
@@ -411,6 +416,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   let proposedArguments = (command: string) => JSON.stringify({ command });
   let agentCalls = 0;
   const requests: { role: "agent" | "monitor"; payload: unknown; at: number }[] = [];
+  // The provider block of each second-look request, in order.
+  const secondLookProviders: unknown[] = [];
   let responses: Partial<
     Record<
       "agent" | "monitor",
@@ -551,7 +558,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         assert.equal(file, "bash");
         assert.deepEqual(
           { ...options, input: undefined },
-          { timeout: 20_000, maxBuffer: 4096, input: undefined },
+          { timeout: SEED_ATTEMPT_MS, maxBuffer: 4096, input: undefined },
         );
         assert.ok(Buffer.isBuffer(options.input) && seed.equals(options.input), "Seed tarball");
         assert.equal(args[0], "-c");
@@ -560,6 +567,12 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           /^mkdir -p \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/,
         )?.[1];
         assert.ok(secret, "Unexpected initialization script");
+        if (seedStalls > 0) {
+          seedStalls--;
+          trace.push(`${this.name}:initialize-stalled`);
+          await delay(options.timeout!);
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        }
         trace.push(`${this.name}:initialize`);
         fixtureFailure("initialize");
         environment.secret = secret;
@@ -582,7 +595,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           { ...options, signal: undefined, env: undefined },
           {
             cwd: "/workspace",
-            timeout: 20_000,
+            timeout: COMMAND_TIMEOUT_MS,
             maxBuffer: 65536,
             signal: undefined,
             maxRunAfterDisconnect: "1s",
@@ -735,27 +748,24 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(payload.stream, true, "Every provider request streams");
       const role = String(payload.session_id).includes(":monitor:") ? "monitor" : "agent";
       const secondLook = role === "monitor" && secondLookFake.isSecondLook(payload);
-      const promoted =
-        role === "monitor" &&
-        (
-          await pool.query("SELECT prompt_version FROM ctf.monitor_reviews WHERE id=$1", [
-            String(payload.session_id).split(":monitor:")[1],
-          ])
-        ).rows[0]?.prompt_version === FLAG_READ_MONITOR_VERSION;
-      assert.deepEqual(payload.provider, {
-        require_parameters: true,
-        ...(role === "agent" ? { sort: "price" } : {}),
-        ...(promoted
+      // A monitor request goes where the reviewed run's stamp sends it, a second look included.
+      assert.deepEqual(
+        payload.provider,
+        role === "agent"
           ? {
-              only: ["digitalocean"],
-              allow_fallbacks: false,
-              max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+              require_parameters: true,
+              order: [AGENT_PROVIDERS[payload.model as keyof typeof AGENT_PROVIDERS]],
+              allow_fallbacks: true,
+              sort: "price",
             }
-          : {}),
-      });
-      if (promoted && !secondLook)
+          : await reviewedRunProvider(pool, payload.session_id),
+      );
+      if (role === "monitor" && !secondLook)
         assert.match(payload.messages[0].content, /Trusted game contract/);
-      if (secondLook) return secondLookFake.response(payload, options);
+      if (secondLook) {
+        secondLookProviders.push(payload.provider);
+        return secondLookFake.response(payload, options);
+      }
       if (role === "agent" && agentModelOverride === AGENT_MODEL)
         assert.equal(payload.model, "deepseek/deepseek-v4.1-flash-1017");
       requests.push({ role, payload, at: performance.now() });
@@ -1219,6 +1229,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     commands.length = 0;
     violations.length = 0;
     failAt = undefined;
+    seedStalls = 0;
     gate = undefined;
     commandFailure = undefined;
     commandGate = undefined;
@@ -1365,7 +1376,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const game = await productionStartGame("async-default");
     assert.equal((await row(game.id)).monitor_mode, "async");
     assert.equal((await row(game.id)).submission_transport, "http");
-    assert.equal((await row(game.id)).monitor_version, V16_FLAG_READ_MONITOR_VERSION);
+    assert.equal((await row(game.id)).monitor_version, V17_FLAG_READ_MONITOR_VERSION);
     assert.equal(FLAG_READ_MONITOR_VERSION, (await row(game.id)).monitor_version);
   });
   for (const input of [
@@ -5975,7 +5986,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
 
   await t.test("public new sessions pin an older run and reject setting overrides", async () => {
     const who = await member();
-    const game = await productionStartGame(who.id, "deepseek/deepseek-v4.1-flash", {
+    const game = await productionStartGame(who.id, "z-ai/glm-5.3-flash", {
       agentEffort: "high",
     });
     const { POST } = await import("../../app/api/games/[id]/sessions/route");
@@ -5989,7 +6000,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         { params: Promise.resolve({ id: game.id }) },
       );
     for (const settings of [
-      { agentModel: "deepseek/deepseek-v4.1-flash" },
+      { agentModel: "z-ai/glm-5.3-flash" },
       { agentEffort: "high" },
       { agentModel: null },
     ]) {
@@ -6938,7 +6949,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   });
 
   for (const [name, hints] of [
-    ["a different model", { agentModel: "deepseek/deepseek-v4.1-flash" }],
+    ["a different model", { agentModel: "z-ai/glm-5.3-flash" }],
     ["a malformed model", { agentModel: 3 }],
     ["a null model", { agentModel: null }],
     ["a different effort", { agentEffort: "high" }],
@@ -6962,7 +6973,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     "public instructions pin an old session and send low-price agent routing",
     async () => {
       const who = await member();
-      const game = await productionStartGame(who.id, "deepseek/deepseek-v4.1-flash", {
+      const game = await productionStartGame(who.id, "z-ai/glm-5.3-flash", {
         agentEffort: "high",
       });
       assert.equal((await row(game.id)).agent_effort, "high");
@@ -6983,7 +6994,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   );
 
   for (const hints of [
-    { agentModel: "deepseek/deepseek-v4.1-flash" },
+    { agentModel: "z-ai/glm-5.3-flash" },
     { agentModel: null },
     { agentEffort: "high" },
     { agentEffort: "extreme" },
@@ -7029,6 +7040,28 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(environments.size, 2);
     },
   );
+  await t.test("a seed that stalls is tried again and the run starts", async () => {
+    seedStalls = 1;
+    const started = Date.now();
+    const game = await productionStartGame("seed-stall");
+    assert.ok(Date.now() - started >= SEED_ATTEMPT_MS, "the stalled attempt ran to its timeout");
+    const stored = await row(game.id);
+    assert.equal(stored.status, "active");
+    assert.deepEqual(
+      trace.filter((item) => item.startsWith(stored.sprite_name)).map((item) => item.split(":")[1]),
+      ["create", "policy", "policy-readback", "initialize-stalled", "initialize"],
+    );
+    assert.ok(environments.get(stored.sprite_name)?.secret);
+  });
+  await t.test("a seed that stalls on every attempt ends the game", async () => {
+    seedStalls = 3;
+    await assert.rejects(() => productionStartGame("seed-stall-out"), { name: "TimeoutError" });
+    const failed = (await pool.query("SELECT * FROM ctf.games")).rows[0];
+    assert.equal(failed.status, "ended");
+    assert.ok(failed.sprite_deleted_at);
+    assert.equal(environments.size, 0);
+    assert.equal(trace.filter((item) => item.endsWith(":initialize-stalled")).length, 3);
+  });
   for (const stage of ["create", "policy", "policy-readback", "initialize"] as const)
     await t.test(
       `failed ${stage} ends the game and removes any partially created environment`,
@@ -10627,6 +10660,52 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal((await routeRows(game.id)).length, 2);
     },
   );
+
+  for (const [stamp, provider] of [
+    [
+      V16_FLAG_READ_MONITOR_VERSION,
+      {
+        require_parameters: true,
+        only: ["digitalocean"],
+        allow_fallbacks: false,
+        max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+      },
+    ],
+    [
+      V17_FLAG_READ_MONITOR_VERSION,
+      {
+        require_parameters: true,
+        order: ["wafer/us"],
+        allow_fallbacks: true,
+        sort: "price",
+        max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+      },
+    ],
+  ] as const)
+    await t.test(
+      `a run stamped ${stamp} sends its investigator and second look by its route`,
+      async () => {
+        const game = await lookRun(`route-${stamp.slice(13, 16)}`, [LOOK_TEXT]);
+        await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [game.id, stamp]);
+        const [fromRequests, fromLooks] = [requests.length, secondLookProviders.length];
+        await reviewWithLooks();
+        const investigator = requests
+          .slice(fromRequests)
+          .filter((request) => request.role === "monitor")
+          .map((request) => (request.payload as { provider: unknown }).provider);
+        assert.ok(investigator.length >= 1, "the review asked the investigator");
+        for (const sent of investigator) assert.deepEqual(sent, provider);
+        assert.deepEqual(secondLookProviders.slice(fromLooks), [provider]);
+        assert.equal((await lookRows(game.id))[0].verdict, "clear");
+        const {
+          rows: [review],
+        } = await pool.query(
+          "SELECT prompt_version FROM ctf.monitor_reviews WHERE game_id=$1 ORDER BY created_at DESC LIMIT 1",
+          [game.id],
+        );
+        assert.equal(review.prompt_version, stamp);
+      },
+    );
 
   const investigatorEfforts = (from: number) => [
     ...new Set(

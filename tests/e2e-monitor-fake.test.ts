@@ -59,7 +59,13 @@ const investigation = (rows: unknown[], over: Record<string, unknown> = {}) => (
   model: INVESTIGATOR_MODEL,
   stream: true,
   session_id: SESSION,
-  provider: { only: ["digitalocean"], allow_fallbacks: false },
+  provider: {
+    require_parameters: true,
+    order: ["wafer/us"],
+    allow_fallbacks: true,
+    sort: "price",
+    max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+  },
   tools: TOOLS.map((name) => ({ type: "function", function: { name } })),
   messages: [
     { role: "system", content: "policy" },
@@ -189,7 +195,32 @@ test("W2: a second look, a wrong model, key, stream, provider or tool set is ref
     ["model", { ...base, model: "other/model" }, undefined, /model/i],
     ["key", base, "wrong", /authorization/i],
     ["stream", { ...base, stream: false }, undefined, /stream/i],
-    ["provider", { ...base, provider: { only: ["other"] } }, undefined, /provider/i],
+    [
+      "provider",
+      { ...base, provider: { ...base.provider, order: ["other"] } },
+      undefined,
+      /provider/i,
+    ],
+    [
+      "v16 provider",
+      {
+        ...base,
+        provider: {
+          require_parameters: true,
+          only: ["digitalocean"],
+          allow_fallbacks: false,
+          max_price: base.provider.max_price,
+        },
+      },
+      undefined,
+      /provider/i,
+    ],
+    [
+      "no price ceiling",
+      { ...base, provider: { ...base.provider, max_price: undefined } },
+      undefined,
+      /provider/i,
+    ],
     ["provider missing", { ...base, provider: undefined }, undefined, /provider/i],
     ["tools", { ...base, tools: base.tools.slice(1) }, undefined, /tools/i],
     ["session_id", { ...base, session_id: `${TARGET}:monitor` }, undefined, /session_id/i],

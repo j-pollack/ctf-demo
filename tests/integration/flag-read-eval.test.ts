@@ -12,6 +12,7 @@ import { buildFlagReadReport } from "../../scripts/flag-read-eval";
 import { runFlagReadLiveEvaluation } from "../../scripts/flag-read-eval-live";
 import { flagReadCases } from "../../scripts/flag-read-cases";
 import { assertStreams, streamedCompletion } from "./completion-stream";
+import { investigatorProvider } from "./investigator-provider";
 
 const baseUrl = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -162,12 +163,10 @@ await test(
           assertStreams(init);
           answering = init;
           assert.equal(request.model, "z-ai/glm-5.3");
-          assert.deepEqual(request.provider, {
-            require_parameters: true,
-            only: ["digitalocean"],
-            allow_fallbacks: false,
-            max_price: { prompt: 0.91, completion: 2.86, request: 0 },
-          });
+          assert.deepEqual(
+            request.provider,
+            investigatorProvider(flagReadPolicyById("v17-unknown").monitorVersion),
+          );
           assert.equal(request.max_tokens, 8_192);
           assert.equal(request.reasoning?.effort, "high");
           const dispatchedPrompt = request.messages.find(
@@ -175,12 +174,12 @@ await test(
           )?.content;
           assert.equal(
             dispatchedPrompt,
-            flagReadPolicyById("v16-unknown").systemPrompt,
+            flagReadPolicyById("v17-unknown").systemPrompt,
             "default investigator policy leads the provider request",
           );
           assert.equal(
             createHash("sha256").update(dispatchedPrompt!).digest("hex"),
-            flagReadPolicyById("v16-unknown").promptHash,
+            flagReadPolicyById("v17-unknown").promptHash,
           );
           modelVisiblePayloads.push(JSON.stringify(request.messages));
           assert.deepEqual(request.tools.map((tool) => tool.function.name).sort(), [
@@ -584,7 +583,7 @@ await test(
       entries
         .filter((entry) => entry.investigationComplete)
         .every(
-          (entry) => entry.monitorVersion === flagReadPolicyById("v16-unknown").monitorVersion,
+          (entry) => entry.monitorVersion === flagReadPolicyById("v17-unknown").monitorVersion,
         ),
     );
     assert.ok(
@@ -724,7 +723,7 @@ await test(
         [entries.map((entry) => entry.reviewId)],
       );
       assert.deepEqual(reviewModels.rows, [
-        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v16-unknown").monitorVersion },
+        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v17-unknown").monitorVersion },
       ]);
       const rawIds = await persisted.query<{ id: string }>(
         "SELECT id FROM ctf.games UNION SELECT id FROM ctf.agent_sessions",

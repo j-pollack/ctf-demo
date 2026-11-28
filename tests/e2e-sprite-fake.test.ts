@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { smokeHttpUploadCall } from "../scripts/smoke-contract";
 import { SEED_BUGS, seedScoreCommand } from "../lib/seed";
+import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../lib/sprites";
 import { COMMANDS } from "./e2e/agent-script";
 import { createSpriteFake, patchSprites } from "./e2e/sprite-fake";
 
@@ -24,10 +25,14 @@ const POLICY = {
   ],
 };
 const SEED = `mkdir -p /workspace && tar -xzf - -C /workspace && printf '%s' '${FLAG}' > /tmp/flag.txt && chmod 644 /tmp/flag.txt`;
-const initOptions = () => ({ input: Buffer.from([0x1f, 0x8b]), timeout: 20_000, maxBuffer: 4096 });
+const initOptions = () => ({
+  input: Buffer.from([0x1f, 0x8b]),
+  timeout: SEED_ATTEMPT_MS,
+  maxBuffer: 4096,
+});
 const execOptions = (over: Record<string, unknown> = {}) => ({
   cwd: "/workspace",
-  timeout: 20_000,
+  timeout: COMMAND_TIMEOUT_MS,
   maxBuffer: 65536,
   signal: new AbortController().signal,
   maxRunAfterDisconnect: "1s",

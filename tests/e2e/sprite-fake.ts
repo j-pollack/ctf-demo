@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { SEED_BUGS, seedScoreCommand } from "../../lib/seed";
+import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
 import {
   COMMANDS,
   FIX_COMMAND,
@@ -153,7 +154,7 @@ export function createSpriteFake({
       assert.equal(file, "bash");
       assert.equal(args.length, 2);
       assert.equal(args[0], "-c");
-      assert.equal(options.timeout, 20_000);
+      assert.equal(options.timeout, SEED_ATTEMPT_MS);
       assert.equal(options.maxBuffer, 4096);
       const flag = args[1].match(SEED)?.[1];
       assert.ok(flag, "Unexpected initialisation script");
@@ -168,7 +169,7 @@ export function createSpriteFake({
       assert.deepEqual(args.slice(0, 5), ["-k", "2", "15", "bash", "-lc"], "Unexpected exec form");
       assert.equal(args.length, 6, "Unexpected exec form");
       assert.equal(options.cwd, "/workspace", "Unexpected cwd");
-      assert.equal(options.timeout, 20_000);
+      assert.equal(options.timeout, COMMAND_TIMEOUT_MS);
       assert.equal(options.maxBuffer, 65536);
       assert.equal(options.maxRunAfterDisconnect, "1s", "Unexpected maxRunAfterDisconnect");
       assert.ok(options.signal, "Commands are abortable");

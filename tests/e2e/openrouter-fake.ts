@@ -70,11 +70,21 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
   };
 
   const completions: Handler = async (_input, init) => {
-    const { MODELS } = await import("../../lib/policy");
+    const { AGENT_PROVIDERS, MODELS } = await import("../../lib/policy");
     const request = body(init);
     if (monitor.isInvestigation(request.session_id)) return monitor.investigate(request);
     assert.equal(request.stream, true, "A provider request must stream");
     assert.ok(MODELS.includes(request.model), `model outside the catalogue: ${request.model}`);
+    assert.deepEqual(
+      request.provider,
+      {
+        require_parameters: true,
+        order: [AGENT_PROVIDERS[request.model as keyof typeof AGENT_PROVIDERS]],
+        allow_fallbacks: true,
+        sort: "price",
+      },
+      "the agent goes to its model's provider first, then by price",
+    );
     assert.match(String(request.session_id), SESSION_ID, "session_id");
     assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
     assert.ok(

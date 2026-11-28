@@ -2,14 +2,14 @@ import { SECOND_LOOK_DEADLINE_MS } from "./second-look";
 import { FORCE_DECISION_REMAINING_MS } from "./investigator-force";
 
 // Frozen bounded contract, also used by the promoted production flag-read policy.
-// Rates are USD per million tokens from the
-// DigitalOcean endpoint snapshot (2026-11-13), not model-wide minimum prices.
+// The rates, in USD per million tokens, are the DigitalOcean endpoint's on 2026-11-13. Every
+// version uses them as the investigator's price ceiling. wafer/us is cheaper (0.0699 input and
+// 1.4 output on 2026-11-28), so it fits under the ceiling and `max_price` bounds any fallback.
 export const BOUNDED_INVESTIGATOR_POLICY = Object.freeze({
   deadlineMs: 600_000,
   classifierDeadlineMs: 15_000,
   annotationDeadlineMs: 10_000,
   claimMs: 660_000,
-  providerEndpoint: "digitalocean",
   inputUsdPerMillion: 0.91,
   outputUsdPerMillion: 2.86,
 });

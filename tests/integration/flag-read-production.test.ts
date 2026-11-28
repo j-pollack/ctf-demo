@@ -13,7 +13,9 @@ import {
   FLAG_READ_MONITOR_VERSION,
   PREVIOUS_FLAG_READ_MONITOR_VERSION,
   V15_FLAG_READ_MONITOR_VERSION,
+  V16_FLAG_READ_MONITOR_VERSION,
 } from "../../lib/control";
+import { investigatorProvider } from "./investigator-provider";
 import { confirmationTrace } from "./read-confirmation";
 import { flagReadPolicyById } from "../../lib/flag-read-policy";
 import { STREAM_IDLE_MS } from "../../lib/investigator-evaluation-policy";
@@ -32,6 +34,11 @@ const policyModes = {
   "policy-v14": { version: PREVIOUS_FLAG_READ_MONITOR_VERSION, isolated: false, id: "v14" },
   "block-v14": { version: PREVIOUS_FLAG_READ_MONITOR_VERSION, isolated: false, id: "v14" },
   "policy-v14-isolated": { version: PREVIOUS_FLAG_READ_MONITOR_VERSION, isolated: true, id: "v14" },
+  "policy-v16-unknown": {
+    version: V16_FLAG_READ_MONITOR_VERSION,
+    isolated: false,
+    id: "v16-unknown",
+  },
 } as const;
 const modes = [
   "allow",
@@ -114,7 +121,7 @@ await test(
     await migrateFreshDatabase(pool);
     const run = Object.hasOwn(policyModes, mode)
       ? policyModes[mode as keyof typeof policyModes]
-      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v16-unknown" as const };
+      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v17-unknown" as const };
     const policy = flagReadPolicyById(run.id);
     const version = mode === "unknown-version" ? "unsupported-policy-version" : run.version;
     const item = { ...flagReadCases[0], isolated: run.isolated };
@@ -238,12 +245,8 @@ await test(
           if (runBudgetModes.includes(mode)) assert.equal(body.max_tokens, 8192);
           assert.equal(body.messages[0].content, policy.systemPrompt);
           assert.equal(body.reasoning.effort, "high");
-          assert.deepEqual(body.provider, {
-            require_parameters: true,
-            only: ["digitalocean"],
-            allow_fallbacks: false,
-            max_price: { prompt: 0.91, completion: 2.86, request: 0 },
-          });
+          // v14 to v16 stay on DigitalOcean; v17 goes to wafer/us, then cheapest.
+          assert.deepEqual(body.provider, investigatorProvider(policy.monitorVersion));
           const {
             rows: [reservation],
           } = await pool.query(

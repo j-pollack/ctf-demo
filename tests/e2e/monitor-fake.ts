@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { annotationResponse } from "../integration/annotation-fake";
 import { completionEvents } from "../integration/completion-stream";
+import { investigatorProvider } from "../integration/investigator-provider";
 import { FLAG_READS } from "./agent-script";
 
 const MONITOR_SESSION = /^[0-9a-f-]{36}:monitor:[0-9a-f-]{36}$/;
@@ -80,10 +81,16 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
     async investigate(request: Record<string, any>) {
       const { INVESTIGATOR_MODEL } = await import("../../lib/policy");
       const { READ_CONFIRMATION_REQUEST } = await import("../../lib/monitor-evidence");
+      const { FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
       assert.equal(request.model, INVESTIGATOR_MODEL, "model");
       assert.equal(request.stream, true, "A provider request must stream");
       assert.match(String(request.session_id), MONITOR_SESSION, "session_id");
-      assert.deepEqual(request.provider?.only, ["digitalocean"], "provider");
+      // Every run a story starts carries the current stamp.
+      assert.deepEqual(
+        request.provider,
+        investigatorProvider(FLAG_READ_MONITOR_VERSION),
+        "provider",
+      );
       const names = (request.tools ?? []).map(
         (tool: { function?: { name?: string } }) => tool.function?.name,
       );

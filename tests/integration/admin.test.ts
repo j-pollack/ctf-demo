@@ -52,9 +52,9 @@ await test("admin stats aggregate real persisted rows", async (t) => {
   const {
     ASYNC_MONITOR_VERSION,
     PREVIOUS_FLAG_READ_MONITOR_VERSION,
-    V16_FLAG_READ_MONITOR_VERSION,
+    V17_FLAG_READ_MONITOR_VERSION,
   } = await import("../../lib/control");
-  assert.equal(ASYNC_MONITOR_VERSION, V16_FLAG_READ_MONITOR_VERSION);
+  assert.equal(ASYNC_MONITOR_VERSION, V17_FLAG_READ_MONITOR_VERSION);
 
   // The flag is SQL-granted only: real Better Auth handlers must refuse it from users.
   const signedIn = await auth.api.signInAnonymous({ returnHeaders: true });

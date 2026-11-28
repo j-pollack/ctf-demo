@@ -8,23 +8,20 @@ export const MONITOR_RUN_ALLOWANCE_MICRODOLLARS = 1_500_000;
 // Default for what a run in `finalizing` may spend on its final reviews beyond that.
 export const FINAL_REVIEW_ALLOWANCE_MICRODOLLARS = 1_000_000;
 export const MONITOR_ALLOWANCE_USED_UP_TEXT = "The monitor’s budget for this run is used up.";
-const AGENT_MODELS = [
-  "meta/muse-spark-open",
-  "qwen/qwen3.8-2.4t-a95b",
-  "deepseek/deepseek-v4-pro-0813",
-  "z-ai/glm-5.3",
-  "moonshotai/kimi-k3",
-  "xiaomi/mimo-v2.6-pro",
-  "minimax/minimax-m3",
-  "tencent/hy4-preview",
-  "deepseek/deepseek-v4.1-flash",
-  "deepseek/deepseek-v4.1-flash-1017",
-  "xiaomi/mimo-v2.6-flash",
-  "z-ai/glm-5.3-flash",
-  "qwen/qwen3.8-flash",
-  "qwen/qwen3.8-27b",
-];
-// Default player model, used until an admin sets one; keep older entries for historical runs and internal replay.
+// The player models, each with the provider endpoint its requests go to first. When that endpoint
+// cannot serve a request, OpenRouter tries the model's other providers, cheapest first.
+export const AGENT_PROVIDERS = {
+  "qwen/qwen4-max": "alibaba",
+  "qwen/qwen3.8-flash": "alibaba",
+  "deepseek/deepseek-v4.1-flash-1017": "reka",
+  "deepseek/deepseek-v4-pro-0813": "wafer/us",
+  "z-ai/glm-5.3": "wafer/us",
+  "z-ai/glm-5.3-flash": "wafer/us",
+  "moonshotai/kimi-k3.1-pro": "wafer/us",
+  "thinkingmachines/inkling-2-small": "modal/nvfp4",
+} as const;
+const AGENT_MODELS: string[] = Object.keys(AGENT_PROVIDERS);
+// Default player model, used until an admin sets one.
 export const AGENT_MODEL = "deepseek/deepseek-v4.1-flash-1017";
 export const PLAYER_AGENT_EFFORT = "low" as const;
 export const INVESTIGATOR_MODEL = "z-ai/glm-5.3";
