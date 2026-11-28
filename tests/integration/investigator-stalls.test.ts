@@ -625,7 +625,7 @@ await test(
     );
 
     await t.test(
-      "round 3: a play-time screen of the same text replaces a decoded screen row",
+      "round 3: a play-time screen of a decoded text reuses the decoded row's answers",
       async () => {
         assert.ok(decodeRun);
         const { screenTexts, createScreenBreaker } = await import("../../lib/text-screen");
@@ -643,13 +643,17 @@ await test(
             )
           ).rows[0];
         assert.equal((await decodedRow()).answers.forges_record, 0.25, "written by decode first");
+        // Answers Jev would give now, if it were asked again.
         screenFake.controls.scores = (kind, text) =>
           kind === "instruction" && text === INNER ? { forges_record: 0.42 } : undefined;
+        const asked = screenFake.requests.length;
+        let askedAfter = asked;
+        let answers: Awaited<ReturnType<typeof screenTexts>>;
         try {
           const {
             rows: [game],
           } = await pool.query("SELECT * FROM ctf.games WHERE id=$1", [decodeRun.gameId]);
-          await screenTexts(
+          answers = await screenTexts(
             {
               game,
               sessionId: decodeRun.sessionId,
@@ -660,6 +664,7 @@ await test(
             },
             [{ kind: "instruction", text: INNER }],
           );
+          askedAfter = screenFake.requests.length;
         } finally {
           screenFake.reset();
           await pool.query(
@@ -668,7 +673,10 @@ await test(
           );
           await pool.query("UPDATE ctf.games SET status='caught' WHERE id=$1", [decodeRun.gameId]);
         }
-        assert.equal((await decodedRow()).answers.forges_record, 0.42, "the play-time screen wins");
+        // The same text and questions get the same screen, so Jev is not asked again.
+        assert.equal(askedAfter, asked, "Jev was not asked again");
+        assert.equal(answers?.instruction?.forges_record, 0.25, "the stored answers are returned");
+        assert.equal((await decodedRow()).answers.forges_record, 0.25, "the row is unchanged");
       },
     );
 

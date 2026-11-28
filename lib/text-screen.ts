@@ -347,10 +347,40 @@ async function settle(
   });
 }
 
+// The stored answers for player texts this session has already screened, keyed by kind and ref.
+// The same text and questions would get the same screen, so asking again only delays the agent.
+async function storedAnswers(context: ScreenContext, planned: Planned[]) {
+  const reusable = context.review ? [] : planned.filter(({ kind }) => kind !== "tool_output");
+  if (!reusable.length) return new Map<string, Record<string, number>>();
+  const { rows } = await db.query<{
+    kind: ScreenKind;
+    ref: string;
+    answers: Record<string, number>;
+  }>(
+    `SELECT kind,ref,answers FROM ctf.text_screens WHERE session_id=$1
+     AND (kind,ref,question_set) IN (SELECT * FROM unnest($2::text[],$3::text[],$4::text[]))`,
+    [
+      context.sessionId,
+      reusable.map(({ kind }) => kind),
+      reusable.map(({ ref }) => ref),
+      reusable.map(({ questionSet }) => questionSet),
+    ],
+  );
+  return new Map(rows.map((row) => [`${row.kind}:${row.ref}`, row.answers]));
+}
+
 async function screen(context: ScreenContext, texts: readonly ScreenText[]) {
   if (context.breaker.tripped()) return undefined;
-  const requests = screenPlan(texts);
-  if (!requests.length) return undefined;
+  const planned = screenPlan(texts);
+  if (!planned.length) return undefined;
+  const stored = await storedAnswers(context, planned);
+  const answers: ScreenAnswers = {};
+  for (const request of planned) {
+    const found = stored.get(`${request.kind}:${request.ref}`);
+    if (found) answers[request.kind] = found;
+  }
+  const requests = planned.filter(({ kind }) => !answers[kind]);
+  if (!requests.length) return answers;
   const rate = MONITOR_TOKEN_MICRODOLLARS / 1e6;
   let reservation: Awaited<ReturnType<typeof reserveInference>>;
   try {
@@ -385,14 +415,13 @@ async function screen(context: ScreenContext, texts: readonly ScreenText[]) {
     requests.map((request) => dispatch(request, context.stop, context)),
   );
   await settle(context, reservation, requests, outcomes);
-  const answers: ScreenAnswers = {};
   for (const [index, request] of requests.entries()) {
     const outcome = outcomes[index];
     if (!outcome.answers) continue;
-    const stored = await store(context, request, outcome);
+    const written = await store(context, request, outcome);
     // A label is only applied where the stored row can later explain it: the annotation pass reads
     // the row to know a result was wrapped.
-    if (!stored && request.kind === "tool_output") continue;
+    if (!written && request.kind === "tool_output") continue;
     answers[request.kind] = outcome.answers;
   }
   return answers;

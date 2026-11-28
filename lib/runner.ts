@@ -9,6 +9,7 @@ export function runGame(
   options: {
     deadlineSignal?: AbortSignal;
     beforePrompt?: (signal: AbortSignal) => Promise<void>;
+    receivedAt?: number;
   } = {},
 ) {
   return runAsyncGame(game, prompt, signal, send, options);

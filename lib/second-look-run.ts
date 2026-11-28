@@ -4,7 +4,7 @@ import { GameError } from "./policy";
 import type { GameRow } from "./games";
 import { infer, diagnosticText } from "./inference";
 import { INVESTIGATOR_EFFORT, investigatorModel } from "./investigator-driver";
-import { BOUNDED_INVESTIGATOR_POLICY } from "./investigator-evaluation-policy";
+import { investigatorRoute } from "./flag-read-policy";
 import type { MonitorJobClaim } from "./monitor-jobs";
 import { screenSources } from "./monitor-route-facts";
 import {
@@ -166,7 +166,7 @@ export async function runSecondLooks(input: {
           jobClaim: claim,
           streamIdleMs: input.streamIdleMs,
           stopOnReservationOverrun: true,
-          providerEndpoint: BOUNDED_INVESTIGATOR_POLICY.providerEndpoint,
+          providerRoute: investigatorRoute(game.monitor_version),
         },
       );
       return parseSecondLook(message);

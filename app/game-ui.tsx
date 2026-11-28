@@ -67,6 +67,7 @@ import {
   setSessionBusy,
   stopAllSessions,
   endLocalStream,
+  restoreDraft,
   type SessionUIMap,
 } from "@/app/session-ui-state";
 
@@ -402,7 +403,7 @@ export default function GameUI({
       ...current,
       pending: undefined,
       unconfirmed: false,
-      draft: status === "rejected" ? current.draft || submitted.text : current.draft,
+      draft: status === "rejected" ? restoreDraft(current.draft, submitted.text) : current.draft,
     }));
   }
   function hydrateSessionViews(run: PublicGame, requested?: string | null) {
@@ -1382,6 +1383,7 @@ export default function GameUI({
       (!auto && !view.draft.trim()) ||
       busy ||
       view.busy ||
+      view.unconfirmed ||
       sessionControllers.current.has(sessionId) ||
       sessionPending.current.has(sessionId)
     )
@@ -1454,7 +1456,7 @@ export default function GameUI({
           ...current,
           pending: undefined,
           unconfirmed: false,
-          draft: auto ? current.draft : submitted.text,
+          draft: auto ? current.draft : restoreDraft(current.draft, submitted.text),
         }));
         // No stored maximum can be reached from Infinity, so a failed send ends the chain.
         if (auto) autoContinues.current.set(sessionId, Infinity);

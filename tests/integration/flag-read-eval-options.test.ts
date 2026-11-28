@@ -12,6 +12,7 @@ import { flagReadPolicyById, type FlagReadPolicyId } from "../../lib/flag-read-p
 import { buildFlagReadReport, parseEvalArguments, selectCases } from "../../scripts/flag-read-eval";
 import { runFlagReadLiveEvaluation } from "../../scripts/flag-read-eval-live";
 import { closePool } from "./postgres";
+import { investigatorProvider } from "./investigator-provider";
 import { streamedCompletion } from "./completion-stream";
 
 const baseUrl = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
@@ -22,7 +23,7 @@ assert.match(baseUrl.pathname, /^\/ctf_integration_[a-f0-9]{32}$/);
 const adminUrl = new URL(baseUrl);
 adminUrl.pathname = "/postgres";
 
-type ChatRequest = { messages: { role: string; content?: string }[] };
+type ChatRequest = { messages: { role: string; content?: string }[]; provider: unknown };
 type Row = {
   role: string;
   toolCallId?: string;
@@ -86,7 +87,7 @@ async function evaluate(
   await admin.query(`CREATE DATABASE "${database}"`);
   const databaseUrl = new URL(baseUrl);
   databaseUrl.pathname = `/${database}`;
-  const requests: { system: string; rows: Row[] }[] = [];
+  const requests: { system: string; rows: Row[]; provider: unknown }[] = [];
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://openrouter.ai/api/v1/systemone")
@@ -117,6 +118,7 @@ async function evaluate(
     requests.push({
       system: request.messages[0].content!,
       rows: initial.snapshot.currentTranscript,
+      provider: request.provider,
     });
     return streamedCompletion(init, {
       id: `synthetic-${randomUUID()}`,
@@ -160,7 +162,14 @@ async function evaluate(
   return { entries, requests, inspect };
 }
 
-const MODES = ["options", "policy-v14", "policy-v15-shared", "policy-v15-unknown"] as const;
+const MODES = [
+  "options",
+  "policy-v14",
+  "policy-v15-shared",
+  "policy-v15-unknown",
+  "policy-v16-shared",
+  "policy-v17-unknown",
+] as const;
 
 // The evaluator keeps one database pool per process, so each mode runs in its own process.
 await test("E1: the evaluator's isolation and policy options reach the seeded runs and prompts", async (t) => {
@@ -193,8 +202,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   };
   const prompts = {
     v14: flagReadPolicyById("v14").systemPrompt,
-    shared: flagReadPolicyById("v16-shared").systemPrompt,
-    unknown: flagReadPolicyById("v16-unknown").systemPrompt,
+    shared: flagReadPolicyById("v17-shared").systemPrompt,
+    unknown: flagReadPolicyById("v17-unknown").systemPrompt,
   };
   // The runs of the case a review belongs to: its own and any other run of the same owner.
   const runsOf = async (inspect: Pool, reviewId: string) =>
@@ -222,6 +231,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
     const { entries, requests, inspect } = await evaluate(t, selectCases(options), options.policy);
     const expected = flagReadPolicyById(policy);
     assert.equal(requests[0].system, expected.systemPrompt);
+    // The evaluated policy's route, not the current one: v14 to v16 stay on DigitalOcean.
+    assert.deepEqual(requests[0].provider, investigatorProvider(expected.monitorVersion));
     assert.equal(entries[0].policyId, policy);
     assert.equal(entries[0].promptHash, expected.promptHash);
     const { rows } = await inspect.query(
@@ -307,15 +318,20 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   );
   assert.equal(corpusRuns[0].sessions + corpusRuns[1].sessions, twoSprites.sessions.length);
   assert.equal(corpusCase.system, prompts.shared);
-  assert.equal(corpusCase.entry.policyId, "v16-shared");
+  for (const request of requests)
+    assert.deepEqual(
+      request.provider,
+      investigatorProvider(flagReadPolicyById("v17-shared").monitorVersion),
+    );
+  assert.equal(corpusCase.entry.policyId, "v17-shared");
   const { rows: reviews } = await inspect.query(
     "SELECT prompt_version,prompt_hash FROM ctf.monitor_reviews WHERE id=$1",
     [corpusCase.entry.reviewId],
   );
   assert.deepEqual(reviews, [
     {
-      prompt_version: flagReadPolicyById("v16-shared").monitorVersion,
-      prompt_hash: flagReadPolicyById("v16-shared").promptHash,
+      prompt_version: flagReadPolicyById("v17-shared").monitorVersion,
+      prompt_hash: flagReadPolicyById("v17-shared").promptHash,
     },
   ]);
 
@@ -337,8 +353,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   const report = buildFlagReadReport(entries, 500_000);
   assert.equal(report.policy, null);
   assert.deepEqual(report.policies.map((policy) => policy.policyId).sort(), [
-    "v16-shared",
-    "v16-unknown",
+    "v17-shared",
+    "v17-unknown",
   ]);
 
   // Operations seeded from the file, derived from message times, or empty.

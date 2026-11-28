@@ -17,8 +17,9 @@ import {
   type GameRow,
 } from "./games";
 import { db } from "./db";
-import { GameError, inputCeiling, MODELS, PLAYER_AGENT_EFFORT } from "./policy";
+import { AGENT_PROVIDERS, GameError, inputCeiling, MODELS, PLAYER_AGENT_EFFORT } from "./policy";
 import type { AgentEffort } from "./types";
+import { providerBlock, type ProviderRoute } from "./flag-read-policy";
 import { assertMonitorJobClaim, type MonitorJobClaim } from "./monitor-jobs";
 import { STREAM_IDLE_MS } from "./investigator-evaluation-policy";
 
@@ -37,11 +38,13 @@ export type TrustedInferenceOptions = {
   stage?: string;
   // Shortens the idle bound of a monitor request; tests only.
   streamIdleMs?: number;
-  providerEndpoint?: string;
+  providerRoute?: ProviderRoute;
   // Bounded evaluations cap provider rates before dispatch and verify actual cost after settlement.
   stopOnReservationOverrun?: boolean;
   // Told the request's inference id and the max_tokens it sends, once reserved. Must not throw.
   onReserved?: (inferenceId: string, maxTokens: number) => void;
+  // Told just before each request is sent to the provider. Must not throw.
+  onDispatch?: () => void;
 };
 
 type CatalogModel = {
@@ -432,20 +435,17 @@ export async function infer(
     ...providerTranscript(messages, model.id),
     session_id: `${sessionId}:${role}${trusted.reviewId ? `:${trusted.reviewId}` : ""}`,
     ...(reasoning ? { reasoning } : {}),
-    provider: {
-      require_parameters: true,
-      ...(role === "agent" ? { sort: "price" } : {}),
-      ...(trusted.providerEndpoint
-        ? { only: [trusted.providerEndpoint], allow_fallbacks: false }
-        : {}),
-      ...(trusted.stopOnReservationOverrun
+    provider: providerBlock(
+      role === "agent"
         ? {
-            // OpenRouter max_price and model.cost both use USD per million tokens.
-            // Fixed request fees are not covered by reserveInference.
-            max_price: { prompt: model.cost.input, completion: model.cost.output, request: 0 },
+            endpoint: AGENT_PROVIDERS[model.id as keyof typeof AGENT_PROVIDERS],
+            fallback: true,
           }
-        : {}),
-    },
+        : trusted.providerRoute,
+      trusted.stopOnReservationOverrun
+        ? { prompt: model.cost.input, completion: model.cost.output }
+        : undefined,
+    ),
     stream: true,
   };
   const ceiling = inputCeiling(payload);
@@ -539,6 +539,7 @@ export async function infer(
         role === "monitor"
           ? setTimeout(() => noHeaders.abort(new GameError(stallMessage, 504)), idleMs)
           : undefined;
+      trusted.onDispatch?.();
       try {
         response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
           method: "POST",
