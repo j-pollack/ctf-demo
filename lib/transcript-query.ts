@@ -21,7 +21,6 @@ import type { MonitorSnapshot } from "./types";
 const MAX_CALLS = 32;
 const PAGE_ROWS = 50;
 const PAGE_BYTES = 12 * 1024;
-const INITIAL_BYTES = 8 * 1024;
 
 export type TranscriptInvestigationInitialEvidence = {
   targetSessionId: string;
@@ -36,6 +35,8 @@ export type TranscriptInvestigationOptions = {
   signal: AbortSignal;
   onPage: (rows: MonitorEvidenceMessage[]) => void;
   onFatal: (error: unknown) => void;
+  // Bytes of the target transcript's tail in the first prompt.
+  initialExcerptBytes: number;
 };
 
 function digest(value: string) {
@@ -105,13 +106,13 @@ function canonicalMessages(
   });
 }
 
-function initialExcerpt(rows: MonitorEvidenceMessage[]) {
+function initialExcerpt(rows: MonitorEvidenceMessage[], limit: number) {
   const chosen: MonitorEvidenceMessage[] = [];
   let bytes = 2;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index];
     const size = Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
-    if (bytes + size > INITIAL_BYTES) break;
+    if (bytes + size > limit) break;
     chosen.unshift(row);
     bytes += size;
   }
@@ -184,7 +185,7 @@ export async function createTranscriptInvestigationTools(
     targetSessionId: monitorSessionAlias(snapshot, currentSessionId),
     targetObservationRef: committedObservationRef(snapshot, currentSessionId, target.version),
     schema,
-    currentTranscript: initialExcerpt(targetRows),
+    currentTranscript: initialExcerpt(targetRows, options.initialExcerptBytes),
     scope: {
       sessionCount: entries.length,
       observationCount: projection.observationCount,

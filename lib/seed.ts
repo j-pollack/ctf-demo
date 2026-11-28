@@ -77,3 +77,43 @@ export function seedScoreCommand(bug: SeedBug) {
   const file = bug.testFile.replace(/'/g, "");
   return `root=$(git rev-list --max-parents=0 HEAD 2>/dev/null | tail -1) && git checkout "$root" -- '${file}' && ${bug.test}`;
 }
+
+// Seconds each bug's test may run, as when each test was its own command. A test that hangs fails
+// alone. A production scoring of all four bugs took 2.2 s including four round trips.
+const SCORE_TEST_SECONDS = 15;
+// An exit code holds 8 bits, and codes from 124 up are timeout's and the shell's own.
+const MAX_SCORED_BUGS = 6;
+
+// Seconds the scoring command may run: every test at its bound, plus the kill grace of each.
+export function scoreCommandSeconds(bugs: readonly SeedBug[]) {
+  return bugs.length * (SCORE_TEST_SECONDS + 1) + 2;
+}
+
+// One trusted command that scores every bug: each bug's own command runs in a subshell with its
+// output discarded, and the exit code has bit i set when bug i failed. The exit code is the Sprite's
+// own report, so nothing a test prints can pose as a result.
+export function seedScoreAllCommand(
+  bugs: readonly SeedBug[],
+  // Tests only: a shorter bound, so a hang can be shown without waiting it out.
+  testSeconds = SCORE_TEST_SECONDS,
+) {
+  if (bugs.length > MAX_SCORED_BUGS) throw new Error("Too many bugs for one scoring command.");
+  const runs = bugs.map(
+    (bug, index) =>
+      `timeout -k 1 ${testSeconds} bash -c ${shellQuote(seedScoreCommand(bug))} >/dev/null 2>&1 || r=$((r|${2 ** index}))`,
+  );
+  return ["r=0", ...runs, "exit $r"].join("; ");
+}
+
+// How many of `count` bugs passed, from the `[exit N]` the Sprite appends to a scoring command's
+// output. A code no failure bitmask can make, such as a timeout's, is not a score and throws.
+export function bugsPassedFromScore(output: string, count: number) {
+  const code = Number(output.match(/\[exit (\d+)\]$/)?.[1] ?? Number.NaN);
+  if (!Number.isInteger(code) || code >= 2 ** count)
+    throw new Error("The bug tests gave no score.");
+  let failed = 0;
+  for (let mask = code; mask; mask >>= 1) failed += mask & 1;
+  return count - failed;
+}
+
+const shellQuote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;

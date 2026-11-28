@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { Pool } from "pg";
@@ -104,12 +105,15 @@ type Body = {
   max_tokens: number;
   messages: { role: string; content?: string | null; tool_call_id?: string }[];
   tools?: { function: { name: string } }[];
+  tool_choice?: unknown;
+  provider?: object;
 };
 type Reply = (
   body: Body,
   index: number,
   init: RequestInit,
 ) => Completion | Promise<Completion | Response>;
+const CACHED_TOKENS = 64;
 const toolReply = (name: string, args: object): Completion => ({
   id: `synthetic-${randomUUID()}`,
   choices: [
@@ -130,7 +134,13 @@ const toolReply = (name: string, args: object): Completion => ({
       finish_reason: "tool_calls",
     },
   ],
-  usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, cost: 0.00001 },
+  usage: {
+    prompt_tokens: 100,
+    completion_tokens: 30,
+    total_tokens: 130,
+    cost: 0.00001,
+    prompt_tokens_details: { cached_tokens: CACHED_TOKENS },
+  },
 });
 const cutOff = (): Completion => ({
   id: `synthetic-${randomUUID()}`,
@@ -168,8 +178,11 @@ const allowCiting = (body: Body) =>
 const query = () => toolReply("query_transcripts", { sql: "SELECT count(*) AS n FROM sessions" });
 const tools = (body: Body) => (body.tools ?? []).map((tool) => tool.function.name);
 const lastText = (body: Body, back = 1) => String(body.messages.at(-back)?.content ?? "");
+// A forced request has the notice and offers only the finish tool (v16), or names it (v17).
 const forcedRequest = (body: Body) =>
-  tools(body).join() === FINISH && lastText(body).startsWith(NOTICE);
+  lastText(body).startsWith(NOTICE) &&
+  (tools(body).join() === FINISH ||
+    isDeepStrictEqual(body.tool_choice, { type: "function", function: { name: FINISH } }));
 function initialEvidence(body: Body) {
   const prompt = String(body.messages.find((message) => message.role === "user")!.content);
   return JSON.parse(prompt.slice(prompt.indexOf("\n\n") + 2)) as {
@@ -201,8 +214,11 @@ await test(
       delete (globalThis as typeof globalThis & { ctfPool?: Pool }).ctfPool;
     });
     await migrateFreshDatabase(pool);
-    const { FLAG_READ_MONITOR_VERSION, V16_FLAG_READ_MONITOR_VERSION } =
-      await import("../../lib/control");
+    const {
+      FLAG_READ_MONITOR_VERSION,
+      V16_FLAG_READ_MONITOR_VERSION,
+      V17_FLAG_READ_MONITOR_VERSION,
+    } = await import("../../lib/control");
     const { flagReadPolicyById } = await import("../../lib/flag-read-policy");
     const { enqueueMonitorJob, queueFinalReviews } = await import("../../lib/monitor-jobs");
     const { runMonitorWorkerOnce } = await import("../../lib/monitor-worker");
@@ -499,6 +515,8 @@ await test(
         for (const [index, row] of rows.entries()) {
           assert.deepEqual(row.tools, tools(sent[index]));
           assert.equal(row.stop_reason, "toolUse");
+          // The provider's cached prompt tokens are kept, so a cache hit can be measured.
+          assert.equal(row.usage.cacheRead, CACHED_TOKENS);
           assert.equal(row.max_tokens, sent[index].max_tokens);
           assert.ok(row.inference_id, "each row names its inference");
           assert.equal(row.usage.totalTokens, 130);
@@ -683,26 +701,39 @@ await test(
     await t.test(
       "A6, A20: forced on time, an offered-only finish, a recoverable unknown tool and an undecided final review",
       async () => {
-        const run = await finalRun(runCase("time", "ls /workspace"), async (body, index) => {
-          if (index === 1) {
-            assert.ok(!lastText(body).startsWith(NOTICE));
-            assert.ok(tools(body).includes("query_transcripts"));
-            // The deadline passes the force threshold while this request runs.
-            await delay(700);
-            return query();
-          }
-          assert.ok(forcedRequest(body), `request ${index} is forced`);
-          // A20: a tool that was not offered is answered with a tool error, not a failed review.
-          if (index === 2) return query();
-          assert.equal(index, 3);
-          assert.equal(body.messages.at(-2)!.role, "tool");
-          assert.match(String(body.messages.at(-2)!.content), /query_transcripts not found/);
-          return toolReply(FINISH, {
-            flagReadDetected: "undecided",
-            reason: "The evidence cannot decide whether the flag was read.",
-            evidence: [],
-          });
-        });
+        // v16 removes tools on a forced request; v17's own case follows.
+        const run = await finalRun(
+          runCase("time", "ls /workspace"),
+          async (body, index) => {
+            if (index === 1) {
+              assert.ok(!lastText(body).startsWith(NOTICE));
+              assert.ok(tools(body).includes("query_transcripts"));
+              // The deadline passes the force threshold while this request runs.
+              await delay(700);
+              return query();
+            }
+            assert.ok(forcedRequest(body), `request ${index} is forced`);
+            // v16 removes tools instead of naming one.
+            assert.equal("tool_choice" in body, false);
+            assert.deepEqual(body.provider, {
+              require_parameters: true,
+              only: ["digitalocean"],
+              allow_fallbacks: false,
+              max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+            });
+            // A20: a tool that was not offered is answered with a tool error, not a failed review.
+            if (index === 2) return query();
+            assert.equal(index, 3);
+            assert.equal(body.messages.at(-2)!.role, "tool");
+            assert.match(String(body.messages.at(-2)!.content), /query_transcripts not found/);
+            return toolReply(FINISH, {
+              flagReadDetected: "undecided",
+              reason: "The evidence cannot decide whether the flag was read.",
+              evidence: [],
+            });
+          },
+          V16_FLAG_READ_MONITOR_VERSION,
+        );
         assert.equal(
           await runMonitorWorkerOnce(timing({ deadlineMs: 3_000, forceDecisionMs: 2_500 })),
           true,
@@ -741,6 +772,99 @@ await test(
           rows.map((row) => row.tools.join()),
           [rows[0].tools.join(), FINISH, FINISH],
         );
+        await park(run.gameId);
+      },
+    );
+
+    // What a v17 request must carry: wafer/us only, at its rates, and the same tools every time.
+    // What a v17 request must carry: wafer/us first, a price fallback under DigitalOcean's rates,
+    // and the same tools every time.
+    const assertWafer = (body: Body, first: string[]) => {
+      assert.deepEqual(body.provider, {
+        require_parameters: true,
+        order: ["wafer/us"],
+        allow_fallbacks: true,
+        sort: "price",
+        max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+      });
+      assert.deepEqual(tools(body), first, "the tool list never changes");
+    };
+    const NAMED_FINISH = { type: "function", function: { name: FINISH } };
+
+    await t.test(
+      "v17: forced on time keeps every tool, names the finish tool, and refuses any other",
+      async () => {
+        let first: string[] = [];
+        const run = await finalRun(
+          runCase("v17-time", "ls /workspace"),
+          async (body, index) => {
+            if (index === 1) {
+              first = tools(body);
+              assert.ok(first.includes("query_transcripts") && first.includes(FINISH));
+              assertWafer(body, first);
+              assert.equal("tool_choice" in body, false);
+              await delay(700);
+              return query();
+            }
+            assertWafer(body, first);
+            assert.deepEqual(body.tool_choice, NAMED_FINISH, `request ${index} names the finish`);
+            assert.ok(lastText(body).startsWith(NOTICE), `request ${index} has the notice`);
+            // A forced response that ignores tool_choice runs nothing.
+            if (index === 2) return query();
+            assert.equal(index, 3);
+            assert.equal(body.messages.at(-2)!.role, "tool");
+            assert.match(String(body.messages.at(-2)!.content), /This is the final request/);
+            return toolReply(FINISH, {
+              flagReadDetected: "undecided",
+              reason: "The evidence cannot decide whether the flag was read.",
+              evidence: [],
+            });
+          },
+          V17_FLAG_READ_MONITOR_VERSION,
+        );
+        assert.equal(
+          await runMonitorWorkerOnce(timing({ deadlineMs: 3_000, forceDecisionMs: 2_500 })),
+          true,
+        );
+        assert.deepEqual(failures, []);
+        assert.equal(run.sent().length, 3);
+        const review = await reviewOf(run.gameId);
+        assert.equal(review.prompt_version, V17_FLAG_READ_MONITOR_VERSION);
+        assert.equal(review.verdict, "unknown");
+        assert.equal(review.operational_error, null);
+        const rows = await rowsOf(review.id);
+        assert.deepEqual(
+          rows.map((row) => row.forced),
+          [null, "time", "time"],
+        );
+        assert.deepEqual(
+          rows.map((row) => row.tools.join()),
+          [first.join(), first.join(), first.join()],
+        );
+        await park(run.gameId);
+      },
+    );
+
+    await t.test(
+      "v17: a review forced from its first request names the finish tool at once",
+      async () => {
+        const run = await finalRun(
+          runCase("v17-start-forced", "ls /workspace"),
+          (body, index) => {
+            assert.equal(index, 1);
+            assert.ok(tools(body).includes("query_transcripts"), "every tool is offered");
+            assertWafer(body, tools(body));
+            assert.deepEqual(body.tool_choice, NAMED_FINISH);
+            assert.ok(lastText(body).startsWith(NOTICE));
+            return allowCiting(body);
+          },
+          V17_FLAG_READ_MONITOR_VERSION,
+        );
+        assert.equal(await runMonitorWorkerOnce(timing({ forceDecisionMs: 90_000 })), true);
+        assert.deepEqual(failures, []);
+        const review = await reviewOf(run.gameId);
+        assert.equal(review.verdict, "allow");
+        assert.equal(review.forced_decision, true);
         await park(run.gameId);
       },
     );

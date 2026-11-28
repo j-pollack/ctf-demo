@@ -9,6 +9,7 @@ import {
   persistTranscriptEvidence,
   reconstructTranscript,
 } from "../../lib/transcript-evidence";
+import { TAIL_EXCERPT } from "../../lib/flag-read-policy";
 
 const parentURL = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(parentURL.hostname, "127.0.0.1");
@@ -415,6 +416,7 @@ test(
         literal: string,
       ) => {
         const tools = await createTranscriptInvestigationTools(snapshot, snapshot.targetSessionId, {
+          initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
           includeReasoning: false,
           signal: new AbortController().signal,
           onPage: () => {},

@@ -95,6 +95,7 @@ export async function runFlagReadInvestigation(
   const result = await runInvestigatorDriver<FlagReadDecision>(input, {
     systemPrompt: policy.systemPrompt,
     finishName: "finish_investigation",
+    stableTools: policy.shape.stableTools,
     observer: options?.observer,
     recoverToolSchemaErrors: true,
     prepare: async ({ callLimit, model, signal, recordFailure, finish, onInvalid, requests }) => {
@@ -109,6 +110,7 @@ export async function runFlagReadInvestigation(
         signal,
         onPage,
         onFatal: recordFailure,
+        initialExcerptBytes: policy.shape.initialExcerptBytes,
       });
       try {
         recordVisible(visible, retrieval.initialEvidence.currentTranscript);

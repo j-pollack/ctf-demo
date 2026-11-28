@@ -14,6 +14,8 @@ import {
   flagReadPolicyForRun,
   investigatorRoute,
   providerBlock,
+  TAIL_EXCERPT,
+  WHOLE_TRANSCRIPT,
 } from "../lib/flag-read-policy";
 
 const digest = (prompt: string) => createHash("sha256").update(prompt).digest("hex");
@@ -278,4 +280,15 @@ test("a route with fallback goes to its endpoint first, then cheapest; one witho
     },
   );
   assert.deepEqual(providerBlock(undefined), { require_parameters: true });
+});
+
+test("v17 shows the whole transcript and keeps its tools fixed; v14 to v16 keep the tail excerpt", () => {
+  for (const id of ["v17-shared", "v17-unknown"]) {
+    assert.equal(flagReadPolicyById(id).shape, WHOLE_TRANSCRIPT, id);
+  }
+  for (const id of ["v14", "v15-shared", "v15-unknown", "v16-shared", "v16-unknown"]) {
+    assert.equal(flagReadPolicyById(id).shape, TAIL_EXCERPT, id);
+  }
+  assert.deepEqual({ ...WHOLE_TRANSCRIPT }, { initialExcerptBytes: 64 * 1024, stableTools: true });
+  assert.deepEqual({ ...TAIL_EXCERPT }, { initialExcerptBytes: 8 * 1024, stableTools: false });
 });

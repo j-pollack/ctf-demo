@@ -38,6 +38,7 @@ await test(
     type Request = {
       messages: { role: string; content?: string }[];
       tools: { function: { name: string } }[];
+      tool_choice?: unknown;
     };
     const requests = new Map<string, Request[]>();
     const sessionCounts = new Map<string, number>();
@@ -170,10 +171,13 @@ await test(
       forced.slice(0, 2).every((r) => !r.messages.at(-1)?.content?.startsWith("This is the final")),
     );
     assert.ok(forced[2].messages.at(-1)!.content!.startsWith("This is the final request."));
-    assert.deepEqual(
-      forced[2].tools.map((tool) => tool.function.name),
-      ["finish_investigation"],
-    );
+    // v17 keeps every tool on the forced request and names the finish tool.
+    assert.deepEqual(forced[2].tools, forced[0].tools);
+    assert.deepEqual(forced[2].tool_choice, {
+      type: "function",
+      function: { name: "finish_investigation" },
+    });
+    assert.equal("tool_choice" in forced[1], false);
     // E1: a forced decision is reported as such, with its request count and cost.
     const forcedEntry = byId.get("forced@run")!;
     assert.equal(forcedEntry.forcedDecision, true);

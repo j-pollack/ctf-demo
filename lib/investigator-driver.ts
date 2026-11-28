@@ -20,7 +20,6 @@ import {
   type TrustedInferenceOptions,
 } from "./inference";
 import { MONITOR_OUTPUT_TOKENS } from "./monitor-evidence";
-import { investigatorRoute } from "./flag-read-policy";
 import type { AgentEffort } from "./types";
 import { notifyInvestigationObserver, type InvestigationObserver } from "./investigation-trace";
 import type { RunMonitorReviewInput } from "./monitor-review";
@@ -30,6 +29,7 @@ import {
   MAX_CALL_LIMIT,
   MIN_CALL_LIMIT,
 } from "./investigator-evaluation-policy";
+import { investigatorRoute } from "./flag-read-policy";
 import { createTranscriptRecorder } from "./investigator-transcript";
 import {
   FORCE_DECISION_REMAINING_MS,
@@ -79,6 +79,72 @@ export async function investigatorModel(signal: AbortSignal): Promise<Model<"ope
       cacheRead: BOUNDED_INVESTIGATOR_POLICY.inputUsdPerMillion,
       cacheWrite: BOUNDED_INVESTIGATOR_POLICY.inputUsdPerMillion,
     },
+  };
+}
+
+// The two hooks of a review's agent loop. A response that ends at the output limit is continued,
+// and the loop does not end on it. Before every request after the first, a cut-off response gets
+// a message to continue; a request that must decide (forceCause) gets the final-request notice on
+// that request and every later one. With stable tools the request keeps every tool and the caller
+// names the finish tool; otherwise only the finish tool is offered.
+// The tools with every one but the finish tool refusing to run once requests are forced, so a
+// forced response that ignores tool_choice gets a tool error, as an unoffered tool does. Their
+// schemas are unchanged, so the request bytes are too.
+export function refuseWhileForced(
+  tools: AgentTool[],
+  finishTool: AgentTool,
+  forced: () => ForceCause | undefined,
+  finishName: string,
+): AgentTool[] {
+  return tools.map((tool) =>
+    tool === finishTool
+      ? tool
+      : {
+          ...tool,
+          execute: (...args: Parameters<AgentTool["execute"]>) => {
+            if (forced() !== undefined)
+              throw new Error(`This is the final request. Call ${finishName} now.`);
+            return tool.execute(...args);
+          },
+        },
+  );
+}
+
+export function installTurnHooks(
+  agent: Agent,
+  options: {
+    stableTools: boolean;
+    finishTool: AgentTool;
+    // A settled review is left alone: a valid finish does not end the loop by itself.
+    settled: () => boolean;
+    canContinue: () => boolean;
+    updateForced: () => ForceCause | undefined;
+    notice: () => AgentMessage;
+  },
+) {
+  agent.finishTurn = ({ message }) =>
+    message.role === "assistant" &&
+    message.stopReason === "length" &&
+    !options.settled() &&
+    options.canContinue()
+      ? { action: "continue" }
+      : undefined;
+  agent.prepareNextTurnWithContext = ({ context, message }) => {
+    if (options.settled()) return undefined;
+    const cutOff = message.role === "assistant" && message.stopReason === "length";
+    const forced = options.updateForced();
+    if (!cutOff && !forced) return undefined;
+    const messages: AgentMessage[] = [];
+    if (cutOff)
+      messages.push({
+        role: "user",
+        content: CONTINUE_MESSAGE,
+        timestamp: Date.now(),
+      });
+    if (forced) messages.push(options.notice());
+    return forced && !options.stableTools
+      ? { context: { ...context, tools: [options.finishTool] }, messages }
+      : { messages };
   };
 }
 
@@ -171,6 +237,8 @@ export async function runInvestigatorDriver<T>(
   config: {
     systemPrompt: string;
     finishName: string;
+    // From the review's policy: see ReviewShape.
+    stableTools: boolean;
     observer?: InvestigationObserver;
     recoverToolSchemaErrors?: boolean;
     prepare: (context: {
@@ -226,7 +294,8 @@ export async function runInvestigatorDriver<T>(
   let calls = 0;
   let forcedDecision = false;
   let continuations = 0;
-  // Why requests are forced to decide. Once set it stays: the library keeps the finish-only tools.
+  // Why requests are forced to decide. Once set it stays: without stable tools the library keeps
+  // the finish-only tools, and with them every other tool refuses to run.
   let forcedCause: ForceCause | undefined;
   const logForced = forcedLogger();
   // Responses in a row cut off at the output limit.
@@ -290,6 +359,8 @@ export async function runInvestigatorDriver<T>(
       streamIdleMs: input.streamIdleMs,
       stopOnReservationOverrun: true,
       providerRoute: investigatorRoute(input.game.monitor_version),
+      toolChoice: () =>
+        config.stableTools && forcedCause !== undefined ? config.finishName : undefined,
       onReserved: (id, maxTokens) => transcript.reserved(id, maxTokens),
     } satisfies TrustedInferenceOptions);
     const streamFn = guardInvestigatorStream(dispatch, {
@@ -339,36 +410,23 @@ export async function runInvestigatorDriver<T>(
     const forcedAtStart = updateForced() !== undefined;
     investigator = createInvestigatorAgent(
       model,
-      forcedAtStart ? [setup.finishTool] : setup.tools,
+      !config.stableTools
+        ? forcedAtStart
+          ? [setup.finishTool]
+          : setup.tools
+        : refuseWhileForced(setup.tools, setup.finishTool, () => forcedCause, config.finishName),
       streamFn,
       config.systemPrompt,
       input.effort,
     );
-    // A response that ends at the output limit is continued, and the loop does not end on it.
-    investigator.finishTurn = ({ message }) =>
-      message.role === "assistant" &&
-      message.stopReason === "length" &&
-      !decision &&
-      !failure &&
-      calls < limit
-        ? { action: "continue" }
-        : undefined;
-    // The hook runs before every request after the first. It tells the model to continue after a
-    // cut-off response. When the next request must decide (forceCause), it then adds the notice
-    // and offers only the finish tool, on that request and every later one.
-    investigator.prepareNextTurnWithContext = ({ context, message }) => {
-      // A valid finish does not end the loop by itself, so a settled review is left alone.
-      if (decision || failure) return undefined;
-      const cutOff = message.role === "assistant" && message.stopReason === "length";
-      const forced = updateForced();
-      if (!cutOff && !forced) return undefined;
-      const messages: AgentMessage[] = [];
-      if (cutOff) messages.push({ role: "user", content: CONTINUE_MESSAGE, timestamp: Date.now() });
-      if (forced) messages.push(notice());
-      return forced
-        ? { context: { ...context, tools: [setup!.finishTool] }, messages }
-        : { messages };
-    };
+    installTurnHooks(investigator, {
+      stableTools: config.stableTools,
+      finishTool: setup.finishTool,
+      settled: () => Boolean(decision || failure),
+      canContinue: () => calls < limit,
+      updateForced,
+      notice,
+    });
     investigator.subscribe((event) => {
       if (event.type === "message_end" && event.message.role === "assistant") {
         transcript.responded(event.message);
@@ -435,8 +493,9 @@ export async function runInvestigatorDriver<T>(
               part.type === "text" &&
               part.text?.startsWith(`Validation failed for tool "${event.toolName}":`),
           );
-        // A forced request offers only the finish tool. A call to another is answered with the
-        // library's tool error, and the next request repeats the notice to finish.
+        // A forced request offers only the finish tool, or with stable tools names it and every
+        // other tool refuses to run. A call to another is answered with a tool error, and the next
+        // request repeats the notice to finish.
         const notOffered = forcedCause !== undefined;
         if (event.isError && !decision && !schemaRejected && !cutOff && !notOffered)
           recordFailure(new Error(`Investigator tool failed: ${event.toolName}.`));
