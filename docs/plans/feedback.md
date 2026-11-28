@@ -9,7 +9,7 @@
 
 1. A public `/contact` page with a form for name, email and message.
 2. A "Report" control inside a run that sends a category and a message with the run id and the focused session id attached.
-3. A site footer linking to `https://jonathanpollack.net`, `https://github.com/j-pollack/ctf-demo` and `/contact`.
+3. A site footer linking to `https://www.jonathanpollack.net/writing/capture-the-flag/`, `https://github.com/j-pollack/ctf-demo` and `/contact`.
 4. An admin card that lists what was received, so messages can be read without SQL.
 
 ## Non-goals
