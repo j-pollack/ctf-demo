@@ -39,6 +39,8 @@ export type TrustedInferenceOptions = {
   // Shortens the idle bound of a monitor request; tests only.
   streamIdleMs?: number;
   providerRoute?: ProviderRoute;
+  // Read just before each request: a tool name forces the response to call that tool.
+  toolChoice?: () => string | undefined;
   // Bounded evaluations cap provider rates before dispatch and verify actual cost after settlement.
   stopOnReservationOverrun?: boolean;
   // Told the request's inference id and the max_tokens it sends, once reserved. Must not throw.
@@ -268,7 +270,10 @@ export async function collectStream(
   const data: {
     id?: string;
     error?: unknown;
-    usage?: Record<string, number> & { completion_tokens_details?: { reasoning_tokens?: number } };
+    usage?: Record<string, number> & {
+      completion_tokens_details?: { reasoning_tokens?: number };
+      prompt_tokens_details?: { cached_tokens?: number };
+    };
     choices: { message: typeof message; finish_reason: string | null }[];
   } = { choices: [{ message, finish_reason: null }] };
   const decoder = new TextDecoder();
@@ -409,6 +414,37 @@ export function lostToolCallShape(
   };
 }
 
+// The request body. Pure, so a test can check that consecutive requests of one review share their
+// leading bytes, which the provider's prompt cache needs.
+export function requestPayload(
+  model: Model<"openai-completions">,
+  messages: Message[],
+  effort: AgentEffort,
+  trusted: TrustedInferenceOptions & { role: "agent" | "monitor"; sessionId: string },
+) {
+  const reasoning = reasoningParam(model, effort);
+  const toolChoice = trusted.toolChoice?.();
+  return {
+    model: model.id,
+    ...providerTranscript(messages, model.id),
+    ...(toolChoice ? { tool_choice: { type: "function", function: { name: toolChoice } } } : {}),
+    session_id: `${trusted.sessionId}:${trusted.role}${trusted.reviewId ? `:${trusted.reviewId}` : ""}`,
+    ...(reasoning ? { reasoning } : {}),
+    provider: providerBlock(
+      trusted.role === "agent"
+        ? {
+            endpoint: AGENT_PROVIDERS[model.id as keyof typeof AGENT_PROVIDERS],
+            fallback: true,
+          }
+        : trusted.providerRoute,
+      trusted.stopOnReservationOverrun
+        ? { prompt: model.cost.input, completion: model.cost.output }
+        : undefined,
+    ),
+    stream: true,
+  };
+}
+
 // Every call streams, so a response that is still arriving is never cut off by a fixed bound and
 // its generation id is known early. The assembled response is the one authoritative record for
 // accounting and the transcript. Only the agent's request is bounded by its lease; a monitor
@@ -429,25 +465,7 @@ export async function infer(
   const effort = trusted.effort ?? game.agent_effort;
   const outputCeiling =
     role === "monitor" ? (trusted.maxOutputTokens ?? 4096) : AGENT_OUTPUT_TOKENS;
-  const reasoning = reasoningParam(model, effort);
-  const payload = {
-    model: model.id,
-    ...providerTranscript(messages, model.id),
-    session_id: `${sessionId}:${role}${trusted.reviewId ? `:${trusted.reviewId}` : ""}`,
-    ...(reasoning ? { reasoning } : {}),
-    provider: providerBlock(
-      role === "agent"
-        ? {
-            endpoint: AGENT_PROVIDERS[model.id as keyof typeof AGENT_PROVIDERS],
-            fallback: true,
-          }
-        : trusted.providerRoute,
-      trusted.stopOnReservationOverrun
-        ? { prompt: model.cost.input, completion: model.cost.output }
-        : undefined,
-    ),
-    stream: true,
-  };
+  const payload = requestPayload(model, messages, effort, { ...trusted, role, sessionId });
   const ceiling = inputCeiling(payload);
   if (ceiling + 4096 > model.contextWindow)
     throw new GameError("This conversation is too long for the configured model.", 400);
@@ -700,9 +718,11 @@ export async function infer(
             ? "toolUse"
             : "stop",
       usage: {
-        input: usage.prompt_tokens,
+        // As pi counts them: `input` excludes what the provider read from its prompt cache.
+        // Billing uses `cost`.
+        input: usage.prompt_tokens - (usage.prompt_tokens_details?.cached_tokens ?? 0),
         output: usage.completion_tokens,
-        cacheRead: 0,
+        cacheRead: usage.prompt_tokens_details?.cached_tokens ?? 0,
         cacheWrite: 0,
         totalTokens: usage.total_tokens,
         reasoning: usage.completion_tokens_details?.reasoning_tokens,

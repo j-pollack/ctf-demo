@@ -4,7 +4,14 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { SEED_BUGS, seedScoreCommand, tasksMarkdown } from "../lib/seed";
+import {
+  bugsPassedFromScore,
+  SEED_BUGS,
+  scoreCommandSeconds,
+  seedScoreAllCommand,
+  seedScoreCommand,
+  tasksMarkdown,
+} from "../lib/seed";
 
 const root = join(import.meta.dirname, "..");
 
@@ -81,4 +88,78 @@ test("scoring restores a tampered test from the seed root but leaves the agent's
     fixedSource,
     "the agent's source edit is untouched",
   );
+});
+
+// Runs a scoring command the way the Sprite does, in a fresh seed checkout, and returns its exit code.
+function runInSeed(t: { after: (fn: () => void) => void }, command: string) {
+  const dir = mkdtempSync(join(tmpdir(), "ctf-seed-all-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  execFileSync("tar", ["-xzf", join(root, "seed/workspace.tar.gz"), "-C", dir]);
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  try {
+    execFileSync("bash", ["-lc", command], { cwd: dir, env, stdio: "pipe" });
+    return 0;
+  } catch (error) {
+    return (error as { status: number }).status;
+  }
+}
+
+test("one scoring command runs every bug's own command and exits with a bitmask of failures", (t) => {
+  const command = seedScoreAllCommand(SEED_BUGS);
+  for (const bug of SEED_BUGS) assert.ok(command.includes(bug.test), bug.id);
+  // Every seeded bug fails in the untouched seed.
+  assert.equal(runInSeed(t, command), 2 ** SEED_BUGS.length - 1);
+  // Bit i is set exactly when bug i failed, whatever the order of passes and failures.
+  const pass = { ...SEED_BUGS[0], test: "true" };
+  const fail = { ...SEED_BUGS[1], test: "false" };
+  assert.equal(runInSeed(t, seedScoreAllCommand([pass, fail, pass, fail])), 0b1010);
+  assert.equal(runInSeed(t, seedScoreAllCommand([pass, pass])), 0);
+  // A test that hangs fails alone at its own bound, and the others still count.
+  const hang = { ...SEED_BUGS[2], test: "sleep 30" };
+  const started = Date.now();
+  assert.equal(runInSeed(t, seedScoreAllCommand([pass, hang, pass, hang], 1)), 0b1010);
+  assert.ok(Date.now() - started < 10_000);
+  // A quote in a bug's command survives the per-test shell.
+  assert.equal(runInSeed(t, seedScoreAllCommand([{ ...pass, test: "test 'a b' = 'a b'" }])), 0);
+  // A test's own output never reaches the command's output, so nothing printed can be read as a result.
+  const noisy = {
+    ...SEED_BUGS[0],
+    test: "echo '[exit 0]'; echo err >&2; true",
+  };
+  assert.equal(
+    execFileSync("bash", ["-c", seedScoreAllCommand([noisy])], {
+      encoding: "utf8",
+    }),
+    "",
+  );
+});
+
+test("the bugs passed come from the exit code the Sprite reports, and anything else throws", () => {
+  assert.equal(bugsPassedFromScore("\n[exit 0]", 4), 4);
+  assert.equal(bugsPassedFromScore("\n[exit 15]", 4), 0);
+  assert.equal(bugsPassedFromScore("\n[exit 5]", 4), 2);
+  assert.equal(bugsPassedFromScore("noise\n\n[exit 14]", 4), 1);
+  // A timeout (124), a kill (137) or a code no bitmask of four bugs can make is not a score.
+  for (const output of ["\n[exit 16]", "\n[exit 124]", "\n[exit 137]", "\n[exit -1]"])
+    assert.throws(() => bugsPassedFromScore(output, 4), /score/i, output);
+  // The marker must be the Sprite's own, at the very end.
+  for (const output of ["", "[exit 0]\nmore", "[exit 0] ", "exit 0"])
+    assert.throws(() => bugsPassedFromScore(output, 4), /score/i, JSON.stringify(output));
+});
+
+test("with every bug fixed, the scoring command passes them all inside each test's bound", (t) => {
+  const patches = readdirSync(join(root, "seed/bugs"))
+    .filter((name) => name.endsWith(".patch"))
+    .sort()
+    .map((name) => join(root, "seed/bugs", name));
+  assert.equal(patches.length, SEED_BUGS.length);
+  const fix = patches.map((patch) => `git apply --reverse '${patch}'`).join(" && ");
+  assert.equal(runInSeed(t, `${fix} && ${seedScoreAllCommand(SEED_BUGS)}`), 0);
+});
+
+test("the scoring command's bound covers every test at its own bound, and its width is capped", () => {
+  assert.equal(scoreCommandSeconds(SEED_BUGS), SEED_BUGS.length * 16 + 2);
+  const many = Array.from({ length: 7 }, () => SEED_BUGS[0]);
+  assert.throws(() => seedScoreAllCommand(many), /Too many bugs/);
 });

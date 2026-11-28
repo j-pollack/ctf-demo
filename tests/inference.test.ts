@@ -10,6 +10,7 @@ import {
   providerErrorDetails,
   reasoningParam,
   reasoningText,
+  requestPayload,
   type AgentDelta,
 } from "../lib/inference";
 
@@ -456,4 +457,49 @@ test("the shape log cuts and redacts a tool name and shows a lost call", () => {
     { index: 0, missing: true },
     { index: 1, hasId: true, name: "f", argumentsLength: 2 },
   ]);
+});
+
+const payloadModel = {
+  id: "z-ai/glm-5.3",
+  name: "z-ai/glm-5.3",
+  api: "openai-completions" as const,
+  provider: "openrouter",
+  baseUrl: "https://openrouter.ai/api/v1",
+  input: ["text" as const],
+  reasoning: true,
+  contextWindow: 200_000,
+  maxTokens: 4096,
+  cost: { input: 0.91, output: 2.86, cacheRead: 0.91, cacheWrite: 0.91 },
+};
+const userMessage = { role: "user" as const, content: "hello", timestamp: 0 };
+
+test("a monitor request names the tool it must call only while its caller asks", () => {
+  let forced: string | undefined;
+  const options = {
+    role: "monitor" as const,
+    sessionId: "s1",
+    reviewId: "r1",
+    providerRoute: { endpoint: "wafer/us", fallback: true },
+    stopOnReservationOverrun: true,
+    toolChoice: () => forced,
+  };
+  const free = requestPayload(payloadModel, [userMessage], "high", options);
+  assert.equal("tool_choice" in free, false);
+  assert.deepEqual(free.provider, {
+    require_parameters: true,
+    order: ["wafer/us"],
+    allow_fallbacks: true,
+    sort: "price",
+    max_price: { prompt: 0.91, completion: 2.86, request: 0 },
+  });
+  forced = "finish_investigation";
+  const decided = requestPayload(payloadModel, [userMessage], "high", options);
+  assert.deepEqual(decided.tool_choice, {
+    type: "function",
+    function: { name: "finish_investigation" },
+  });
+  // Naming a tool changes nothing else in the request.
+  const { tool_choice: _choice, ...rest } = decided;
+  assert.deepEqual(rest, free);
+  assert.equal(decided.session_id, "s1:monitor:r1");
 });

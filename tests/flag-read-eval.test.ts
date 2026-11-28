@@ -406,3 +406,15 @@ test("report lists every policy when a file mixes isolation rules", () => {
     ["v15-shared", "v15-unknown"],
   );
 });
+
+test("--effort sets the investigator's reasoning effort once, from the three levels", () => {
+  assert.equal(parseEvalArguments(["--dry-run", "--effort", "medium"]).effort, "medium");
+  assert.equal("effort" in parseEvalArguments(["--dry-run"]), false);
+  assert.throws(() => parseEvalArguments(["--dry-run", "--effort", "max"]), /low, medium or high/);
+  assert.throws(() => parseEvalArguments(["--dry-run", "--effort"]), /low, medium or high/);
+  assert.throws(
+    () => parseEvalArguments(["--dry-run", "--effort", "low", "--effort", "high"]),
+    /only be supplied once/,
+  );
+  assert.equal(parseEvalArguments(["--dry-run", "--policy", "v17-shared"]).policy, "v17-shared");
+});

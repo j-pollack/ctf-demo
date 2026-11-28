@@ -11,6 +11,11 @@ export const SPRITE_WORKDIR = "/workspace";
 export const SEED_ATTEMPT_MS = 5_000;
 const SEED_ATTEMPTS = 3;
 export const COMMAND_TIMEOUT_MS = 45_000;
+// Seconds a command may run before `timeout` stops it.
+export const COMMAND_SECONDS = 15;
+// How long the client waits for a command that may run `seconds`, stall included.
+export const commandTimeoutMs = (seconds = COMMAND_SECONDS) =>
+  COMMAND_TIMEOUT_MS + (seconds - COMMAND_SECONDS) * 1000;
 
 function client() {
   if (!process.env.SPRITE_TOKEN) throw new Error("Sprite access is not configured.");
@@ -68,13 +73,15 @@ export async function executeCommand(
   command: string,
   signal?: AbortSignal,
   env?: Record<string, string>,
+  // Only trusted commands, such as scoring, run longer.
+  seconds = COMMAND_SECONDS,
 ) {
   try {
     const result = await client()
       .sprite(name)
-      .execFile("timeout", ["-k", "2", "15", "bash", "-lc", command], {
+      .execFile("timeout", ["-k", "2", String(seconds), "bash", "-lc", command], {
         cwd: SPRITE_WORKDIR,
-        timeout: COMMAND_TIMEOUT_MS,
+        timeout: commandTimeoutMs(seconds),
         maxBuffer: 65536,
         signal,
         maxRunAfterDisconnect: "1s",

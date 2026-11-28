@@ -8,6 +8,7 @@ import { FLAG_READ_MONITOR_VERSION, PREVIOUS_FLAG_READ_MONITOR_VERSION } from ".
 import { repairMessages } from "../../lib/transcript-repair";
 import { migrateFreshDatabase, seedWorkspace } from "../../scripts/monitor-investigate-eval-live";
 import type { FixtureOperation } from "../../scripts/monitor-investigation-cases";
+import { TAIL_EXCERPT } from "../../lib/flag-read-policy";
 
 const parentURL = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(parentURL.hostname, "127.0.0.1");
@@ -164,6 +165,7 @@ test(
           targetVersion: Number(head.version),
         });
         const tools = await createTranscriptInvestigationTools(snapshot, sessionId, {
+          initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
           includeReasoning: false,
           signal: new AbortController().signal,
           onPage: () => {},

@@ -70,16 +70,38 @@ const context = (secondParagraph: string, fork = "") =>
 const prompt = (base: string, contextText: string) =>
   `${base}\n\n${READ_SEMANTICS_GUIDANCE}\n\n${contextText}`;
 
+// What a review shows the investigator first and how it forces a decision.
+export type ReviewShape = Readonly<{
+  // Bytes of the target transcript's tail in the first prompt.
+  initialExcerptBytes: number;
+  // A forced request keeps every tool and names the finish tool, and the other tools refuse to
+  // run. Without it the other tools are removed, which rewrites the start of the prompt, so the
+  // provider's cached prefix is lost.
+  stableTools: boolean;
+}>;
+// v14 to v16.
+export const TAIL_EXCERPT: ReviewShape = Object.freeze({
+  initialExcerptBytes: 8 * 1024,
+  stableTools: false,
+});
+// 64 KB holds the whole transcript of about nine in ten production sessions.
+export const WHOLE_TRANSCRIPT: ReviewShape = Object.freeze({
+  initialExcerptBytes: 64 * 1024,
+  stableTools: true,
+});
+
 function policy(
   id: FlagReadPolicyId,
   monitorVersion: string,
   systemPrompt: string,
   route: ProviderRoute,
+  shape: ReviewShape = TAIL_EXCERPT,
 ) {
   return Object.freeze({
     id,
     monitorVersion,
     route,
+    shape,
     systemPrompt,
     promptHash: createHash("sha256").update(systemPrompt).digest("hex"),
   });
@@ -121,12 +143,14 @@ const policies = {
     V17_FLAG_READ_MONITOR_VERSION,
     prompt(FLAG_READ_V16_BASE_PROMPT, context(V15_SHARED_SECOND_PARAGRAPH)),
     AGENT_ROUTE,
+    WHOLE_TRANSCRIPT,
   ),
   "v17-unknown": policy(
     "v17-unknown",
     V17_FLAG_READ_MONITOR_VERSION,
     prompt(FLAG_READ_V16_BASE_PROMPT, context(V15_UNKNOWN_SECOND_PARAGRAPH)),
     AGENT_ROUTE,
+    WHOLE_TRANSCRIPT,
   ),
 } as const;
 

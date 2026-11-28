@@ -8,8 +8,9 @@ import {
   type Message,
   type Model,
 } from "@earendil-works/pi-ai";
-import { providerTranscript } from "../lib/inference";
-import { runInvestigatorDriver } from "../lib/investigator-driver";
+import { providerTranscript, requestPayload } from "../lib/inference";
+import { installTurnHooks, runInvestigatorDriver } from "../lib/investigator-driver";
+import { flagReadPolicyById } from "../lib/flag-read-policy";
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import {
   createInvestigatorAgent,
@@ -24,6 +25,7 @@ test("the bounded investigator respects caller cancellation and expired deadline
   const config = {
     systemPrompt: SYSTEM_PROMPT,
     finishName: "finish",
+    stableTools: true,
     prepare: () => assert.fail("cancelled or expired work must not prepare an investigator"),
   };
   await assert.rejects(
@@ -40,6 +42,7 @@ test("D5: a call limit outside 2 to 32 is rejected before anything runs", async 
   const config = {
     systemPrompt: SYSTEM_PROMPT,
     finishName: "finish",
+    stableTools: true,
     prepare: () => assert.fail("an invalid call limit must not prepare an investigator"),
   };
   for (const callLimit of [1, 0, 33, -1, 2.5, Number.NaN])
@@ -112,6 +115,28 @@ function providerToolCall(
   stream.push({ type: "done", reason: stopReason, message });
   return stream;
 }
+function providerText(text: string) {
+  const stream = createAssistantMessageEventStream();
+  const message: AssistantMessage = {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: model.api,
+    model: model.id,
+    provider: model.provider,
+    timestamp: Date.now(),
+    stopReason: "stop",
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+  stream.push({ type: "done", reason: "stop", message });
+  return stream;
+}
 const noopParameters = Type.Object({}, { additionalProperties: false });
 function noopTool(onCall: () => void): AgentTool<typeof noopParameters> {
   return {
@@ -130,6 +155,92 @@ function noopTool(onCall: () => void): AgentTool<typeof noopParameters> {
 const unconfiguredStream: StreamFn = () => {
   throw new Error("The test must set streamFunction before prompting.");
 };
+
+// Runs one review through the real agent loop and the driver's turn hooks: a tool call, a response
+// cut off at the output limit, another tool call, then a forced decision from the fourth request.
+// Returns each request's body as it was dispatched.
+async function forcedReviewRequests(stableTools: boolean) {
+  let forced: "time" | undefined;
+  let settled = false;
+  const finishTool: AgentTool<typeof noopParameters> = {
+    ...noopTool(() => (settled = true)),
+    name: "finish",
+  };
+  const agent = createInvestigatorAgent(
+    model,
+    [noopTool(() => undefined), finishTool],
+    unconfiguredStream,
+    SYSTEM_PROMPT,
+  );
+  installTurnHooks(agent, {
+    stableTools,
+    finishTool,
+    settled: () => settled,
+    canContinue: () => true,
+    updateForced: () => (requests.length >= 3 ? (forced ??= "time") : forced),
+    notice: () => ({ role: "user", content: "This is the final request.", timestamp: 0 }),
+  });
+  const requests: ReturnType<typeof requestPayload>[] = [];
+  agent.streamFunction = (_model, context) => {
+    // A settled review is not recorded: its answer is plain text, which ends the loop.
+    if (settled) return providerText("Done.");
+    requests.push(
+      structuredClone(
+        requestPayload(model, context.messages as Message[], "high", {
+          role: "monitor",
+          sessionId: "s1",
+          reviewId: "r1",
+          toolChoice: () => (stableTools && forced ? "finish" : undefined),
+          providerRoute: flagReadPolicyById("v17-shared").route,
+        }),
+      ),
+    );
+    const n = requests.length;
+    if (n === 1) return providerToolCall("noop", "call-1", {});
+    if (n === 2) return providerToolCall("noop", "call-2", {}, undefined, "length", "thinking");
+    if (n === 3) return providerToolCall("noop", "call-3", {});
+    return providerToolCall("finish", `call-${n}`, {});
+  };
+  await agent.prompt("Investigate.");
+  return requests;
+}
+
+test("with stable tools every request of a review starts with the previous request's bytes", async () => {
+  const requests = await forcedReviewRequests(true);
+  assert.equal(requests.length, 4);
+  for (const [index, request] of requests.entries()) {
+    assert.deepEqual(request.tools, requests[0].tools, `request ${index + 1} changed the tools`);
+    assert.deepEqual(request.provider, requests[0].provider);
+    if (index === 0) continue;
+    const previous = requests[index - 1].messages;
+    assert.deepEqual(
+      request.messages.slice(0, previous.length),
+      previous,
+      `request ${index + 1} rewrote an earlier message`,
+    );
+  }
+  assert.deepEqual(
+    requests[0].tools?.map((tool) => tool.function.name),
+    ["noop", "finish"],
+  );
+  assert.equal("tool_choice" in requests[2], false);
+  assert.deepEqual(requests[3].tool_choice, { type: "function", function: { name: "finish" } });
+  assert.equal(requests[3].messages.at(-1)?.content, "This is the final request.");
+});
+
+test("without stable tools the forced request drops tools, which rewrites the prompt's start", async () => {
+  const requests = await forcedReviewRequests(false);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(
+    requests[2].tools?.map((tool) => tool.function.name),
+    ["noop", "finish"],
+  );
+  assert.deepEqual(
+    requests[3].tools?.map((tool) => tool.function.name),
+    ["finish"],
+  );
+  assert.equal("tool_choice" in requests[3], false);
+});
 
 test("investigator stops before a thirteenth inference dispatch", async () => {
   let runtime: ReturnType<typeof createInvestigatorAgent> | undefined;
