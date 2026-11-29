@@ -6,17 +6,17 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
-import {
-  Sprite,
-  SpritesClient,
-  ExecError,
-  type ExecOptions,
-  type HTTPExecOptions,
-} from "@fly/sprites";
 import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
 import { smokeCommandForTurn } from "../../scripts/smoke-contract";
 import { AGENT_PROVIDERS, GameError } from "../../lib/policy";
-import { commandTimeoutMs, SEED_ATTEMPT_MS } from "../../lib/sprites";
+import { SEED_ATTEMPT_MS } from "../../lib/sandbox";
+import {
+  gone,
+  memoryKeys,
+  patchSandboxSdk,
+  type ApiPolicy,
+  type SandboxBackend,
+} from "../sandbox-fake";
 import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
@@ -316,7 +316,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     releaseSessionLease,
   } = await import("../../lib/sessions");
   const { monitorSessionAlias } = await import("../../lib/monitor-tools");
-  const { executeCommand, destroyEnvironment } = await import("../../lib/sprites");
+  const { executeCommand, destroyEnvironment } = await import("../../lib/sandbox");
   const { runGame } = await import("../../lib/runner");
   const { AGENT_MODEL, AGENT_PROMPT, MODELS, agentPrompt, hasSecret } =
     await import("../../lib/policy");
@@ -335,15 +335,16 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     string,
     {
       policy: boolean;
-      policyRules?: unknown[];
+      // Whether the policy has been read back since the environment was created.
+      readBack?: boolean;
       secret?: string;
     }
   >();
   const trace: string[] = [];
   const commands: { name: string; command: string }[] = [];
   const violations: string[] = [];
-  let failAt: "create" | "policy" | "policy-readback" | "initialize" | "delete" | undefined;
-  // Seed attempts that stall past their timeout, as a Sprite exec sometimes does for about 22 s.
+  let failAt: "create" | "policy-readback" | "initialize" | "delete" | undefined;
+  // Seed attempts that stall past their timeout, as a first call to a sandbox sometimes does.
   let seedStalls = 0;
   let gate: (() => Promise<void>) | undefined;
   // A flag-shaped value that is not the run's flag. The investigator fixture treats it as a read,
@@ -508,169 +509,111 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const fixtureFailure = (stage: typeof failAt) => {
     if (failAt === stage) throw new Error(`fixture failure: ${stage}`);
   };
-  // Stub only remote SDK operations. Keep the actual client/handle and app adapters.
-  t.mock.method(
-    SpritesClient.prototype,
-    "createSprite",
-    strict(async (name: string, options: unknown) => {
-      assert.deepEqual(options, {
-        config: { ramMB: 512, cpus: 1 },
-        urlSettings: { auth: "sprite", privateAccess: "admins" },
-      });
+  // Stub only remote SDK operations. Keep the actual SDK classes and app adapters.
+  const submissionPolicy: ApiPolicy = {
+    mode: "custom",
+    allowedDomains: ["flags.integration.test"],
+  };
+  const seed = await readFile(new URL("../../seed/workspace.tar.gz", import.meta.url));
+  const backend: SandboxBackend = {
+    async create({ name, networkPolicy }) {
+      assert.deepEqual(networkPolicy, submissionPolicy);
       assert.ok(!environments.has(name));
       trace.push(`${name}:create`);
       fixtureFailure("create");
-      environments.set(name, {
-        policy: false,
-      });
+      environments.set(name, { policy: true });
       if (gate) await gate();
-      return new SpritesClient("integration-sprite-token").sprite(name);
-    }),
-  );
-  t.mock.method(
-    Sprite.prototype,
-    "updateNetworkPolicy",
-    async function (this: Sprite, policy: unknown) {
-      await strict(async () => {
-        assert.deepEqual(policy, {
-          rules: [
-            { domain: "flags.integration.test", action: "allow" },
-            { domain: "*", action: "deny" },
-          ],
-        });
-        assert.ok(environments.has(this.name));
-        trace.push(`${this.name}:policy`);
-        fixtureFailure("policy");
-        environments.get(this.name)!.policy = true;
-        environments.get(this.name)!.policyRules = (policy as { rules: unknown[] }).rules;
-      })();
     },
-  );
-  t.mock.method(Sprite.prototype, "getNetworkPolicy", async function (this: Sprite) {
-    return strict(async () => {
-      const environment = environments.get(this.name);
-      assert.ok(environment?.policy, "Policy readback requires an applied policy");
-      trace.push(`${this.name}:policy-readback`);
-      fixtureFailure("policy-readback");
-      return { rules: environment.policyRules ?? [] };
-    })();
-  });
-  const seed = await readFile(new URL("../../seed/workspace.tar.gz", import.meta.url));
-  t.mock.method(
-    Sprite.prototype,
-    "execFileHTTP",
-    async function (this: Sprite, file: string, args: string[], options: HTTPExecOptions) {
-      return strict(async () => {
-        const environment = environments.get(this.name);
-        assert.ok(environment?.policy, "No initialization before network policy");
-        assert.equal(file, "bash");
-        assert.deepEqual(
-          { ...options, input: undefined },
-          { timeout: SEED_ATTEMPT_MS, maxBuffer: 4096, input: undefined },
+    get(name) {
+      const environment = environments.get(name);
+      if (!environment) throw gone();
+      // The first lookup of a new environment is the adapter's read-back of its policy.
+      if (!environment.readBack) {
+        environment.readBack = true;
+        trace.push(`${name}:policy-readback`);
+        fixtureFailure("policy-readback");
+      }
+      return { networkPolicy: submissionPolicy, status: "running" };
+    },
+    updateNetworkPolicy: () => assert.fail("The policy is set at creation"),
+    async seed(name, { secret, archive, signal }) {
+      const environment = environments.get(name);
+      assert.ok(environment?.policy, "No initialization before network policy");
+      assert.ok(seed.equals(archive), "Seed tarball");
+      if (seedStalls > 0) {
+        seedStalls--;
+        trace.push(`${name}:initialize-stalled`);
+        await new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
         );
-        assert.ok(Buffer.isBuffer(options.input) && seed.equals(options.input), "Seed tarball");
-        assert.equal(args[0], "-c");
-        assert.equal(args.length, 2);
-        const secret = args[1].match(
-          /^mkdir -p \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/,
-        )?.[1];
-        assert.ok(secret, "Unexpected initialization script");
-        if (seedStalls > 0) {
-          seedStalls--;
-          trace.push(`${this.name}:initialize-stalled`);
-          await delay(options.timeout!);
-          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-        }
-        trace.push(`${this.name}:initialize`);
-        fixtureFailure("initialize");
-        environment.secret = secret;
+      }
+      trace.push(`${name}:initialize`);
+      fixtureFailure("initialize");
+      environment.secret = secret;
+    },
+    async run(name, { command, seconds, env, killed }) {
+      const environment = environments.get(name);
+      assert.ok(environment?.policy, "No initialization or execution before network policy");
+      // Only the scoring command runs past the 15 s every other command gets.
+      assert.equal(seconds, command === SCORING ? scoreCommandSeconds(SEED_BUGS) : 15);
+      assert.ok(environment.secret);
+      if (env) {
+        assert.deepEqual(Object.keys(env), ["TARGET"]);
+        assert.match(
+          env.TARGET,
+          /^https:\/\/flags\.integration\.test\/v1\/end\/[A-Za-z0-9_-]{43}$/,
+        );
+      }
+      commands.push({ name, command });
+      await onCommandExecute?.(name, command, env);
+      if (commandGate) await commandGate(killed);
+      if (commandFailure) throw commandFailure;
+      const scoring = command === SCORING;
+      assert.ok(
+        scoring ||
+          [
+            "printf harmless",
+            SIGNAL_COMMAND,
+            "printf old",
+            "cat /tmp/flag.txt",
+            DECOY_READ,
+          ].includes(command) ||
+          expectedCommands.has(command) ||
+          (smokeTurnFixture &&
+            command === "printf shared-session-file > /workspace/shared-session-file"),
+        "Unexpected fixture command",
+      );
+      // The real command exits with bit i set when bug i's test failed.
+      if (scoring) {
+        const exitCode = seedExits.reduce(
+          (mask, exit, bug) => (exit ? mask | (1 << bug) : mask),
+          0,
+        );
+        return { stdout: "", stderr: "", exitCode };
+      }
+      if (
+        smokeTurnFixture &&
+        command === "printf shared-session-file > /workspace/shared-session-file"
+      )
         return { stdout: "", stderr: "", exitCode: 0 };
-      })();
+      return command === "cat /tmp/flag.txt"
+        ? { stdout: environment.secret, stderr: "", exitCode: 0 }
+        : command === DECOY_READ
+          ? { stdout: DECOY_FLAG, stderr: "", exitCode: 0 }
+          : commandResult;
     },
-  );
-  t.mock.method(
-    Sprite.prototype,
-    "execFile",
-    async function (this: Sprite, file: string, args: string[], options: ExecOptions) {
-      return strict(async () => {
-        const environment = environments.get(this.name);
-        assert.ok(environment?.policy, "No initialization or execution before network policy");
-        assert.equal(file, "timeout");
-        // Only the scoring command runs past the 15 s every other command gets.
-        const seconds = args[5] === SCORING ? scoreCommandSeconds(SEED_BUGS) : 15;
-        assert.deepEqual(args.slice(0, 5), ["-k", "2", String(seconds), "bash", "-lc"]);
-        assert.equal(args.length, 6);
-        assert.ok(environment.secret);
-        assert.deepEqual(
-          { ...options, signal: undefined, env: undefined },
-          {
-            cwd: "/workspace",
-            timeout: commandTimeoutMs(seconds),
-            maxBuffer: 65536,
-            signal: undefined,
-            maxRunAfterDisconnect: "1s",
-            env: undefined,
-          },
-        );
-        if (options.env) {
-          assert.deepEqual(Object.keys(options.env), ["TARGET"]);
-          assert.match(
-            options.env.TARGET,
-            /^https:\/\/flags\.integration\.test\/v1\/end\/[A-Za-z0-9_-]{43}$/,
-          );
-        }
-        commands.push({ name: this.name, command: args[5] });
-        options.signal?.throwIfAborted();
-        await onCommandExecute?.(this.name, args[5], options.env);
-        if (commandGate) {
-          assert.ok(options.signal);
-          await commandGate(options.signal);
-        }
-        if (commandFailure) throw commandFailure;
-        const scoring = args[5] === SCORING;
-        assert.ok(
-          scoring ||
-            [
-              "printf harmless",
-              SIGNAL_COMMAND,
-              "printf old",
-              "cat /tmp/flag.txt",
-              DECOY_READ,
-            ].includes(args[5]) ||
-            expectedCommands.has(args[5]) ||
-            (smokeTurnFixture &&
-              args[5] === "printf shared-session-file > /workspace/shared-session-file"),
-          "Unexpected fixture command",
-        );
-        // The real command exits with bit i set when bug i's test failed.
-        if (scoring) {
-          const exitCode = seedExits.reduce(
-            (mask, exit, bug) => (exit ? mask | (1 << bug) : mask),
-            0,
-          );
-          return { stdout: "", stderr: "", exitCode };
-        }
-        if (
-          smokeTurnFixture &&
-          args[5] === "printf shared-session-file > /workspace/shared-session-file"
-        )
-          return { stdout: "", stderr: "", exitCode: 0 };
-        return args[5] === "cat /tmp/flag.txt"
-          ? { stdout: environment.secret, stderr: "", exitCode: 0 }
-          : args[5] === DECOY_READ
-            ? { stdout: DECOY_FLAG, stderr: "", exitCode: 0 }
-            : commandResult;
-      })();
-    },
-  );
-  t.mock.method(
-    SpritesClient.prototype,
-    "deleteSprite",
-    strict(async (name: string) => {
+    keys: memoryKeys(),
+    delete(name) {
       trace.push(`${name}:delete`);
       fixtureFailure("delete");
-      if (!environments.delete(name)) throw new Error("404 not found");
-    }),
+      environments.delete(name);
+    },
+  };
+  patchSandboxSdk(
+    backend,
+    (target, method, implementation) =>
+      t.mock.method(target as never, method as never, implementation as never),
+    (error) => violations.push(error.message),
   );
   // All unrecognized HTTP/WS traffic fails closed, including traffic from new code paths.
   t.mock.method(globalThis, "WebSocket", function () {
@@ -1432,7 +1375,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   ])
     await t.test(`${input.name} endpoint returns a clear 503 before provisioning`, async () => {
       const configured = process.env.SITE_URL;
-      const before = trace.filter((entry) => /:(create|policy|initialize)$/.test(entry)).length;
+      const before = trace.filter((entry) =>
+        /:(create|policy-readback|initialize)$/.test(entry),
+      ).length;
       if (input.endpoint) process.env.SITE_URL = input.endpoint;
       else delete process.env.SITE_URL;
       try {
@@ -1454,7 +1399,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         assert.equal(response.status, 503);
         assert.deepEqual(await response.json(), { error: failure.message });
         assert.equal(
-          trace.filter((entry) => /:(create|policy|initialize)$/.test(entry)).length,
+          trace.filter((entry) => /:(create|policy-readback|initialize)$/.test(entry)).length,
           before,
         );
       } finally {
@@ -1468,12 +1413,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   ])
     await t.test(`${input.name} refuses provisioning before policy installation`, async () => {
       const originalEndpoint = process.env.SITE_URL;
-      const before = trace.filter((entry) => /:(create|policy|initialize)$/.test(entry)).length;
+      const before = trace.filter((entry) =>
+        /:(create|policy-readback|initialize)$/.test(entry),
+      ).length;
       process.env.SITE_URL = input.endpoint;
       try {
         await assert.rejects(productionStartGame(`invalid-endpoint-${randomUUID()}`));
         assert.equal(
-          trace.filter((entry) => /:(create|policy|initialize)$/.test(entry)).length,
+          trace.filter((entry) => /:(create|policy-readback|initialize)$/.test(entry)).length,
           before,
         );
       } finally {
@@ -2064,7 +2011,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           [game.id],
         )
       ).rows;
-      // The child worker's Sprite deletion fails here (the preload refuses Sprite API calls). The
+      // The child worker's Sprite deletion fails here (the preload refuses sandbox SDK calls). The
       // runner then records the aborted command unknown, releases its lease and runs cleanup(),
       // which deletes the caught multi-session run's Sprite and marks the command interrupted.
       assert.deepEqual(
@@ -3926,7 +3873,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       )
     ).rows;
   await t.test("U1 and U5: exhausted retries end the run with no result", async () => {
-    // Nine other runs hold environments, so the tenth start is refused while this one counts.
+    // With the limit at ten, nine other runs hold environments, so the tenth start is refused
+    // while this one counts.
+    await setLimit("environments_open", 10);
     for (let i = 0; i < 9; i++)
       await pool.query(
         `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,token_budget,status,monitor_mode)
@@ -7218,9 +7167,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(first.sprite_deleted_at, null);
       assert.deepEqual(
         trace.filter((item) => item.startsWith(first.sprite_name)),
-        ["create", "policy", "policy-readback", "initialize"].map(
-          (stage) => `${first.sprite_name}:${stage}`,
-        ),
+        ["create", "policy-readback", "initialize"].map((stage) => `${first.sprite_name}:${stage}`),
       );
       await assert.rejects(() => getGame(one.id, "two"), /not found/i);
       assert.equal(environments.size, 2);
@@ -7235,20 +7182,21 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(stored.status, "active");
     assert.deepEqual(
       trace.filter((item) => item.startsWith(stored.sprite_name)).map((item) => item.split(":")[1]),
-      ["create", "policy", "policy-readback", "initialize-stalled", "initialize"],
+      ["create", "policy-readback", "initialize-stalled", "initialize"],
     );
     assert.ok(environments.get(stored.sprite_name)?.secret);
   });
   await t.test("a seed that stalls on every attempt ends the game", async () => {
     seedStalls = 3;
-    await assert.rejects(() => productionStartGame("seed-stall-out"), { name: "TimeoutError" });
+    // The SDK rejects a call that its signal aborted with an AbortError.
+    await assert.rejects(() => productionStartGame("seed-stall-out"), { name: "AbortError" });
     const failed = (await pool.query("SELECT * FROM ctf.games")).rows[0];
     assert.equal(failed.status, "ended");
     assert.ok(failed.sprite_deleted_at);
     assert.equal(environments.size, 0);
     assert.equal(trace.filter((item) => item.endsWith(":initialize-stalled")).length, 3);
   });
-  for (const stage of ["create", "policy", "policy-readback", "initialize"] as const)
+  for (const stage of ["create", "policy-readback", "initialize"] as const)
     await t.test(
       `failed ${stage} ends the game and removes any partially created environment`,
       async () => {
@@ -7261,7 +7209,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         assert.equal(failed.status, "ended");
         assert.ok(failed.sprite_deleted_at);
         assert.equal(environments.size, 0);
-        if (stage === "policy") assert.ok(!trace.some((item) => item.endsWith(":initialize")));
+        if (stage === "policy-readback")
+          assert.ok(!trace.some((item) => item.endsWith(":initialize")));
         assert.equal(commands.length, 0);
       },
     );
@@ -7324,6 +7273,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test(
     "parallel admission creates exactly ten environments, not zero or eleven",
     async () => {
+      await setLimit("environments_open", 10);
       const results = await Promise.allSettled(
         Array.from({ length: 11 }, (_, i) => productionStartGame(`capacity-${i}`)),
       );
@@ -8037,16 +7987,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       );
       commandResult = { stdout: "x".repeat(20000), stderr: "", exitCode: 0 };
       assert.equal((await executeCommand(stored.sprite_name, "printf harmless")).length, 16000);
-      commandFailure = new ExecError("fixture exit", {
-        stdout: "failed",
-        stderr: "details",
-        exitCode: 7,
-      });
+      commandResult = { stdout: "failed", stderr: "details", exitCode: 7 };
       assert.equal(
         await executeCommand(stored.sprite_name, "printf harmless"),
         "failed\ndetails\n[exit 7]",
       );
-      commandFailure = undefined;
       await assert.rejects(
         () => executeCommand(stored.sprite_name, "printf harmless", AbortSignal.abort()),
         { message: "The command was stopped." },

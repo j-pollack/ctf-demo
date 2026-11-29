@@ -1,11 +1,12 @@
 import type { NextConfig } from "next";
 
+// @vercel/sandbox is bundled on purpose. As an external package, Vercel's runtime would require it
+// from node_modules, where @vercel/drives requires the ESM-only @workflow/serde and fails.
 const config: NextConfig = {
   serverExternalPackages: [
     "@earendil-works/pi-agent-core",
     "@earendil-works/pi-coding-agent",
     "@earendil-works/pi-ai",
-    "@fly/sprites",
     "pg",
   ],
   // The investigator's SQL tool starts a child that loads this from disk, which tracing cannot see.

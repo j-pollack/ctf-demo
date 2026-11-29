@@ -79,7 +79,7 @@ test("money shows in dollars and counts as whole numbers, with bounds in the sam
     total_runs_per_day: ["100", "0", "10000", "1"],
     monitor_run_allowance_microdollars: ["1.5", "0.1", "10", "0.01"],
     final_review_allowance_microdollars: ["1", "0", "10", "0.01"],
-    environments_open: ["10", "1", "50", "1"],
+    environments_open: ["200", "1", "2000", "1"],
     name_checks_per_day: ["20", "1", "200", "1"],
     sessions_per_run: ["8", "1", "32", "1"],
     auto_continue_turns: ["8", "0", "50", "1"],

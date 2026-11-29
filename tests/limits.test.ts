@@ -27,7 +27,7 @@ test("the defaults are the existing constants and the literal total", () => {
     totalRunsPerDay: 100,
     monitorRunAllowanceMicrodollars: MONITOR_RUN_ALLOWANCE_MICRODOLLARS,
     finalReviewAllowanceMicrodollars: FINAL_REVIEW_ALLOWANCE_MICRODOLLARS,
-    environmentsOpen: 10,
+    environmentsOpen: 200,
     nameChecksPerDay: 20,
     sessionsPerRun: 8,
     autoContinueTurns: 8,
@@ -111,9 +111,9 @@ const allSet = () =>
 test("the new counts have their bounds", () => {
   const bounds: [Parameters<typeof parseLimitInput>[0], string, number | null][] = [
     ["environments_open", "1", 1],
-    ["environments_open", "50", 50],
+    ["environments_open", "2000", 2000],
     ["environments_open", "0", null],
-    ["environments_open", "51", null],
+    ["environments_open", "2001", null],
     ["name_checks_per_day", "200", 200],
     ["name_checks_per_day", "201", null],
     ["name_checks_per_day", "0", null],

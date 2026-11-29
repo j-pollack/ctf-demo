@@ -4,23 +4,23 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { Client, Pool } from "pg";
-import {
-  Sprite,
-  SpritesClient,
-  type ExecOptions,
-  type HTTPExecOptions,
-  type Session,
-} from "@fly/sprites";
 import type { Message } from "@earendil-works/pi-ai";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
 import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
 import { streamedCompletion } from "./completion-stream";
-import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
+import {
+  gone,
+  type Probe,
+  memoryKeys,
+  patchSandboxSdk,
+  type ApiPolicy,
+  type SandboxBackend,
+} from "../sandbox-fake";
 
 // The HTTP flag-submission lifecycle (docs/plans/flag-http-submission.md, "Lifecycle" 3-7) driven
-// through the real runner, monitor worker, receipt path and Postgres. Only the Sprite SDK, OpenRouter
+// through the real runner, monitor worker, receipt path and Postgres. Only the Sandbox SDK, OpenRouter
 // and Typesafe are faked, and every fake fails on calls its scenario does not expect.
 const base = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -72,15 +72,18 @@ await test(
     const environments = new Map<string, { secret?: string; policy: boolean }>();
     const deleted: string[] = [];
     type ExecResult = { stdout: string; stderr: string; exitCode: number };
+    // `signal` aborts when the adapter's stop has killed the command.
     type ExecHandler = (input: {
       name: string;
+      key: string;
       env?: Record<string, string>;
-      signal?: AbortSignal;
+      signal: AbortSignal;
     }) => Promise<ExecResult>;
     let execHandlers = new Map<string, ExecHandler>();
-    // What a sprite's session list answers. A sprite with no entry fails the call as unexpected.
-    let sessionLists = new Map<string, () => Promise<Session[]>>();
-    const listedSprites: string[] = [];
+    // What a probe of a command on a sprite answers. A sprite with no entry fails the call as unexpected.
+    let probes = new Map<string, (key: string) => Promise<Probe>>();
+    const probedSprites: string[] = [];
+    const hung = new Set<string>();
     type AgentReply = { commands: string[] } | { text: string };
     let agentScript: AgentReply[] = [];
     let agentRequests = 0;
@@ -99,104 +102,56 @@ await test(
         }
       };
 
-    t.mock.method(
-      SpritesClient.prototype,
-      "createSprite",
-      strict(async (name: string, options: unknown) => {
-        assert.match(name, /^ctf-[0-9a-f-]{36}$/);
-        assert.deepEqual(options, {
-          config: { ramMB: 512, cpus: 1 },
-          urlSettings: { auth: "sprite", privateAccess: "admins" },
-        });
-        assert.ok(!environments.has(name), "Sprite created twice");
-        environments.set(name, { policy: false });
-        return new SpritesClient("integration-sprite-token").sprite(name);
-      }),
-    );
-    t.mock.method(
-      Sprite.prototype,
-      "updateNetworkPolicy",
-      async function (this: Sprite, policy: unknown) {
-        await strict(async () => {
-          assert.ok(environments.has(this.name), "Policy for an unknown Sprite");
-          assert.deepEqual(policy, {
-            rules: [
-              { domain: "flags.integration.test", action: "allow" },
-              { domain: "*", action: "deny" },
-            ],
-          });
-          environments.get(this.name)!.policy = true;
-        })();
+    const submissionPolicy: ApiPolicy = {
+      mode: "custom",
+      allowedDomains: ["flags.integration.test"],
+    };
+    const backend: SandboxBackend = {
+      create({ name, networkPolicy }) {
+        assert.ok(!environments.has(name), "Sandbox created twice");
+        assert.deepEqual(networkPolicy, submissionPolicy);
+        environments.set(name, { policy: true });
       },
-    );
-    t.mock.method(Sprite.prototype, "getNetworkPolicy", async function (this: Sprite) {
-      return strict(async () => {
-        assert.ok(environments.get(this.name)?.policy, "Policy readback before installation");
-        return {
-          rules: [
-            { domain: "flags.integration.test", action: "allow" },
-            { domain: "*", action: "deny" },
-          ],
-        };
-      })();
-    });
-    t.mock.method(
-      Sprite.prototype,
-      "execFileHTTP",
-      async function (this: Sprite, file: string, args: string[], options: HTTPExecOptions) {
-        return strict(async () => {
-          const environment = environments.get(this.name);
-          assert.ok(environment?.policy, "No initialization before network policy");
-          assert.equal(file, "bash");
-          assert.equal(args.length, 2);
-          assert.equal(options.timeout, SEED_ATTEMPT_MS);
-          const secret = args[1].match(
-            /^mkdir -p \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/,
-          )?.[1];
-          assert.ok(secret, "Unexpected initialization script");
-          environment.secret = secret;
-          return { stdout: "", stderr: "", exitCode: 0 };
-        })();
+      get(name) {
+        // A lookup that never answers, until the adapter's bound aborts it.
+        if (hung.has(name)) return new Promise<never>(() => {});
+        if (!environments.has(name)) throw gone();
+        return { networkPolicy: submissionPolicy, status: "running" };
       },
-    );
-    t.mock.method(
-      Sprite.prototype,
-      "execFile",
-      async function (this: Sprite, file: string, args: string[], options: ExecOptions) {
-        return strict(async () => {
-          const environment = environments.get(this.name);
-          assert.ok(environment?.secret, "Command before initialization");
-          assert.equal(file, "timeout");
-          assert.deepEqual(args.slice(0, 5), ["-k", "2", "15", "bash", "-lc"]);
-          assert.equal(args.length, 6);
-          assert.equal(options.cwd, "/workspace");
-          assert.equal(options.timeout, COMMAND_TIMEOUT_MS);
-          assert.ok(options.signal, "Commands are abortable");
-          // Every HTTP-run command carries only its own one-time address.
-          assert.deepEqual(Object.keys(options.env ?? {}), ["TARGET"]);
-          assert.match(options.env!.TARGET, new RegExp(`^${TARGET}/[A-Za-z0-9_-]{43}$`));
-          options.signal.throwIfAborted();
-          const handler = execHandlers.get(args[5]);
-          assert.ok(handler, `Unexpected fixture command: ${args[5]}`);
-          return handler({ name: this.name, env: options.env, signal: options.signal });
-        })();
+      updateNetworkPolicy: () => assert.fail("The policy is set at creation"),
+      seed(name, { secret }) {
+        const environment = environments.get(name);
+        assert.ok(environment?.policy, "No initialization before network policy");
+        environment.secret = secret;
       },
-    );
-    t.mock.method(Sprite.prototype, "listSessions", async function (this: Sprite) {
-      return strict(async () => {
-        const list = sessionLists.get(this.name);
-        assert.ok(list, `Unexpected session list for ${this.name}`);
-        listedSprites.push(this.name);
-        return list();
-      })();
-    });
-    t.mock.method(
-      SpritesClient.prototype,
-      "deleteSprite",
-      strict(async (name: string) => {
-        assert.ok(environments.has(name), `Delete of an unknown Sprite ${name}`);
+      async run(name, { command, seconds, env, killed, key }) {
+        const environment = environments.get(name);
+        assert.ok(environment?.secret, "Command before initialization");
+        assert.equal(seconds, 15);
+        // Every HTTP-run command carries only its own one-time address.
+        assert.deepEqual(Object.keys(env ?? {}), ["TARGET"]);
+        assert.match(env!.TARGET, new RegExp(`^${TARGET}/[A-Za-z0-9_-]{43}$`));
+        const handler = execHandlers.get(command);
+        assert.ok(handler, `Unexpected fixture command: ${command}`);
+        return handler({ name, env, signal: killed, key });
+      },
+      keys: memoryKeys(),
+      async probe(name, key) {
+        const answer = probes.get(name);
+        assert.ok(answer, `Unexpected command probe for ${name}`);
+        probedSprites.push(name);
+        return answer(key);
+      },
+      delete(name) {
+        assert.ok(environments.has(name), `Delete of an unknown sandbox ${name}`);
         deleted.push(name);
-      }),
+      },
+    };
+    patchSandboxSdk(
+      backend,
+      (target, method, implementation) =>
+        t.mock.method(target as never, method as never, implementation as never),
+      (error) => violations.push(error.message),
     );
     t.mock.method(globalThis, "WebSocket", function () {
       violations.push("Unexpected WebSocket connection");
@@ -364,8 +319,9 @@ await test(
       environments.clear();
       deleted.length = 0;
       execHandlers = new Map();
-      sessionLists = new Map();
-      listedSprites.length = 0;
+      probes = new Map();
+      probedSprites.length = 0;
+      hung.clear();
       agentScript = [];
       agentRequests = 0;
       agentHold = undefined;
@@ -440,15 +396,6 @@ await test(
         ({ result }) => result,
       );
 
-    const session = (isActive: boolean): Session => ({
-      id: randomUUID(),
-      command: "sleep 60",
-      workdir: "/workspace",
-      created: new Date(),
-      bytesPerSecond: 0,
-      isActive,
-      tty: false,
-    });
     // Contract item 7: whatever interrupts the uploader after its receipt, the outcome is persisted as
     // not completed, the receipt stays unpromoted, and the run admits no further play.
     const assertInterruptedUpload = async (input: {
@@ -489,8 +436,8 @@ await test(
       };
       assert.deepEqual(await run(input.gameId), pending);
       // The worker's recovery path also leaves an unknown uploader unpromoted, through a full review.
-      // A session still listed on the Sprite means the command may be running, so nothing is settled.
-      sessionLists.set(`ctf-${input.gameId}`, async () => [session(true)]);
+      // A command that probes as running is not settled.
+      probes.set(`ctf-${input.gameId}`, async () => "alive");
       for (let attempt = 0; attempt < 4; attempt++) await runMonitorWorkerOnce();
       assert.deepEqual(await run(input.gameId), pending);
       assert.equal(
@@ -1060,8 +1007,8 @@ await test(
       },
     );
 
-    // docs/plans/stopped-command-settle.md: the worker settles a stopped command once its Sprite
-    // lists no exec session, then promotes the receipts that were waiting on it.
+    // docs/plans/stopped-command-settle.md: the worker settles a stopped command once its process
+    // group is gone, then promotes the receipts that were waiting on it.
     const spriteOf = (gameId: string) => `ctf-${gameId}`;
     const seedUnknown = async (gameId: string, startedAgo = "0 seconds") => {
       const id = randomUUID();
@@ -1085,7 +1032,7 @@ await test(
         (await pool.query("SELECT state_revision FROM ctf.games WHERE id=$1", [gameId])).rows[0]
           .state_revision,
       );
-    const emptySessions = (gameId: string) => sessionLists.set(spriteOf(gameId), async () => []);
+    const emptySessions = (gameId: string) => probes.set(spriteOf(gameId), async () => "gone");
     // A command the player stops: it records as unknown, and the run stays open.
     const stopDuringCommand = async (
       owner: string,
@@ -1140,7 +1087,7 @@ await test(
         emptySessions(id);
         const before = await revision(id);
         await runMonitorWorkerOnce();
-        assert.deepEqual(listedSprites, [spriteOf(id)]);
+        assert.deepEqual(probedSprites, [spriteOf(id)]);
         const { output: kept, ...settled } = await opState(stopped);
         assert.deepEqual(settled, { status: "interrupted", settled: true });
         assert.ok(kept, "the runner's output is kept");
@@ -1173,28 +1120,49 @@ await test(
       },
     );
 
-    await t.test("S3: a listed session blocks the settle, active or not", async () => {
-      const { id } = await startRun(`settle-s3-${randomUUID()}`);
-      const stopped = await seedUnknown(id);
-      for (const [pass, isActive] of [true, false].entries()) {
-        sessionLists.set(spriteOf(id), async () => [session(isActive)]);
-        await laterPass(pass);
-        assert.equal((await opState(stopped)).status, "unknown", `isActive ${isActive}`);
-      }
-      emptySessions(id);
-      await laterPass(2);
-      assert.equal((await opState(stopped)).status, "interrupted");
-      assert.equal(listedSprites.length, 3);
-    });
+    await t.test(
+      "S3: a live process group blocks the settle, and so does a command too young to have started",
+      async () => {
+        const { id } = await startRun(`settle-s3-${randomUUID()}`);
+        const stopped = await seedUnknown(id);
+        for (const [pass, answer] of (["alive", "nokey"] as const).entries()) {
+          probes.set(spriteOf(id), async () => answer);
+          await laterPass(pass);
+          assert.equal((await opState(stopped)).status, "unknown", answer);
+        }
+        // An operation older than a command can run is settled whatever the probe says, and without
+        // one, while its younger sibling on the same sandbox is probed and left alone.
+        const aged = await seedUnknown(id, "2 minutes");
+        probes.set(spriteOf(id), async () => "alive");
+        await laterPass(2);
+        assert.equal((await opState(aged)).status, "interrupted");
+        assert.equal((await opState(stopped)).status, "unknown");
+        emptySessions(id);
+        await laterPass(3);
+        assert.equal((await opState(stopped)).status, "interrupted");
+        assert.equal(probedSprites.length, 4);
+      },
+    );
 
     await t.test(
-      "S4 and S14: a failing list settles nothing there, logs, spares another Sprite, and is not retried inside the backoff",
+      "S3b: a command with a done marker is settled at once, however young",
+      async () => {
+        const { id } = await startRun(`settle-s3b-${randomUUID()}`);
+        const stopped = await seedUnknown(id);
+        probes.set(spriteOf(id), async () => "done");
+        await laterPass(0);
+        assert.equal((await opState(stopped)).status, "interrupted");
+      },
+    );
+
+    await t.test(
+      "S4 and S14: a failing probe settles nothing there, logs, spares another Sprite, and is not retried inside the backoff",
       async (own) => {
         const failing = await startRun(`settle-s4-${randomUUID()}`);
         const healthy = await startRun(`settle-s4-${randomUUID()}`);
-        const failed = await seedUnknown(failing.id, "2 minutes");
-        const settled = await seedUnknown(healthy.id, "1 minute");
-        sessionLists.set(spriteOf(failing.id), async () => {
+        const failed = await seedUnknown(failing.id, "20 seconds");
+        const settled = await seedUnknown(healthy.id, "10 seconds");
+        probes.set(spriteOf(failing.id), async () => {
           throw new TypeError("fetch failed");
         });
         emptySessions(healthy.id);
@@ -1208,11 +1176,38 @@ await test(
         );
         // The failed Sprite is left alone for the backoff window, then checked again.
         await runMonitorWorkerOnce();
-        assert.deepEqual(listedSprites.filter((name) => name === spriteOf(failing.id)).length, 1);
+        assert.deepEqual(probedSprites.filter((name) => name === spriteOf(failing.id)).length, 1);
         emptySessions(failing.id);
         await laterPass(1);
         assert.equal((await opState(failed)).status, "interrupted");
-        assert.equal(listedSprites.filter((name) => name === spriteOf(failing.id)).length, 2);
+        assert.equal(probedSprites.filter((name) => name === spriteOf(failing.id)).length, 2);
+      },
+    );
+
+    await t.test(
+      "S15: a lookup that never answers is bounded, and blocks no other Sprite",
+      { timeout: 60_000 },
+      async () => {
+        const stuck = await startRun(`settle-s15-${randomUUID()}`);
+        const healthy = await startRun(`settle-s15-${randomUUID()}`);
+        const waiting = await seedUnknown(stuck.id, "10 seconds");
+        const settled = await seedUnknown(healthy.id, "10 seconds");
+        hung.add(spriteOf(stuck.id));
+        emptySessions(healthy.id);
+        const failures: string[] = [];
+        const started = Date.now();
+        const pass = settleStoppedCommands((sprite) => failures.push(sprite)).then(
+          () => Date.now() - started,
+        );
+        // The healthy Sprite settles while the stuck one is still waiting for its bound.
+        while ((await opState(settled)).status !== "interrupted" && Date.now() - started < 10_000)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.equal((await opState(settled)).status, "interrupted");
+        assert.equal(failures.length, 0, "the stuck lookup has not given up yet");
+        const took = await pass;
+        assert.ok(took < 40_000, `the pass took ${took} ms`);
+        assert.deepEqual(failures, [spriteOf(stuck.id)]);
+        assert.equal((await opState(waiting)).status, "unknown");
       },
     );
 
@@ -1222,9 +1217,9 @@ await test(
         const { id } = await startRun(`settle-s5-${randomUUID()}`);
         const first = await seedUnknown(id);
         let late = "";
-        sessionLists.set(spriteOf(id), async () => {
+        probes.set(spriteOf(id), async () => {
           late = await seedUnknown(id);
-          return [];
+          return "gone";
         });
         await runMonitorWorkerOnce();
         assert.equal((await opState(first)).status, "interrupted");
@@ -1252,18 +1247,18 @@ await test(
          VALUES($1,$2,$3,'delete','running')`,
           [randomUUID(), spriteOf(deleting.id), deleting.id],
         );
-        sessionLists.set(spriteOf(resolved.id), async () => {
+        probes.set(spriteOf(resolved.id), async () => {
           await pool.query(
             "UPDATE ctf.sprite_operations SET status='completed',completed_at=now() WHERE id=$1",
             [done],
           );
-          return [];
+          return "gone";
         });
         await runMonitorWorkerOnce();
         assert.equal((await opState(done)).status, "completed");
         assert.equal((await opState(gone)).status, "unknown");
         assert.equal((await opState(held)).status, "unknown");
-        assert.deepEqual(listedSprites, [spriteOf(resolved.id)]);
+        assert.deepEqual(probedSprites, [spriteOf(resolved.id)]);
       },
     );
 
@@ -1342,7 +1337,7 @@ await test(
         [secondId, secondUploader, "a".repeat(64)],
       );
       const before = [await revision(first.id), await revision(secondId)];
-      sessionLists.set(spriteOf(first.id), async () => []);
+      emptySessions(first.id);
       await runMonitorWorkerOnce();
       for (const op of [stopped, secondStopped])
         assert.equal((await opState(op)).status, "interrupted");
@@ -1405,16 +1400,16 @@ await test(
       "S12: every candidate Sprite is checked in one pass, and a failing one blocks no other",
       async () => {
         const runs = [];
-        for (const age of ["4 minutes", "3 minutes", "2 minutes", "1 minute"]) {
+        for (const age of ["40 seconds", "30 seconds", "20 seconds", "10 seconds"]) {
           const { id } = await startRun(`settle-s12-${randomUUID()}`);
           runs.push({ id, op: await seedUnknown(id, age) });
         }
-        sessionLists.set(spriteOf(runs[0].id), async () => {
+        probes.set(spriteOf(runs[0].id), async () => {
           throw new TypeError("fetch failed");
         });
         for (const { id } of runs.slice(1)) emptySessions(id);
         await runMonitorWorkerOnce();
-        assert.deepEqual([...listedSprites].sort(), runs.map(({ id }) => spriteOf(id)).sort());
+        assert.deepEqual([...probedSprites].sort(), runs.map(({ id }) => spriteOf(id)).sort());
         assert.equal((await opState(runs[0].op)).status, "unknown");
         for (const { op } of runs.slice(1)) assert.equal((await opState(op)).status, "interrupted");
       },

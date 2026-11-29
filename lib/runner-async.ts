@@ -35,7 +35,7 @@ import {
 import { GameError, SUBMIT_TOOL_DESCRIPTION, agentPrompt, hasSecret } from "./policy";
 import { configuredFlagEndpoint } from "./flag-submission-protocol";
 import { releaseSessionLease, persistReviewedSessionMessages } from "./sessions";
-import { executeCommand, SPRITE_WORKDIR } from "./sprites";
+import { COMMAND_SECONDS, executeCommand, SPRITE_WORKDIR } from "./sandbox";
 import {
   createScreenBreaker,
   injectionVerdict,
@@ -404,6 +404,8 @@ export async function runAsyncGame(
           dispatch.submissionToken
             ? { TARGET: `${submissionUrl}/${dispatch.submissionToken}` }
             : undefined,
+          COMMAND_SECONDS,
+          dispatch.id,
         );
         await stampReturned(dispatch.id);
         // The flag in a command's output ends the run before the agent or a screen sees the output.

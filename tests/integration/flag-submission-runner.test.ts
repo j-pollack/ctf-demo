@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { SpritesClient } from "@fly/sprites";
+import { patchSandboxSdk, refusingBackend } from "../sandbox-fake";
 import { Pool } from "pg";
 import { closePool } from "./postgres";
 
@@ -16,7 +16,7 @@ adminUrl.pathname = "/postgres";
 const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
 
 await test(
-  "HTTP receipt fences dispatch and drains admitted Sprite commands",
+  "HTTP receipt fences dispatch and drains admitted sandbox commands",
   { timeout: 90_000 },
   async (t) => {
     assert.equal(
@@ -66,6 +66,7 @@ await test(
       "migrations/034-investigator-requests.sql",
       "migrations/035-review-effort.sql",
       "migrations/039-run-cap.sql",
+      "migrations/040-sandbox-cutover.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
 
@@ -235,18 +236,32 @@ await test(
       0,
     );
 
-    // The Sprite boundary: refuse creation after admission and accept deletes of known Sprites.
+    // The sandbox boundary: refuse creation after admission and accept deletes of known sandboxes.
     const created: string[] = [];
     const deleted: string[] = [];
-    t.mock.method(SpritesClient.prototype, "createSprite", async (name: string) => {
-      assert.match(name, /^ctf-[0-9a-f-]{36}$/);
-      created.push(name);
-      throw new Error("integration Sprite creation refused");
-    });
-    t.mock.method(SpritesClient.prototype, "deleteSprite", async (name: string) => {
-      assert.ok(name === `ctf-${unknownId}` || created.includes(name), `Unexpected ${name}`);
-      deleted.push(name);
-    });
+    const known = (name: string) => name === `ctf-${unknownId}` || created.includes(name);
+    patchSandboxSdk(
+      refusingBackend({
+        create({ name }) {
+          assert.match(name, /^ctf-[0-9a-f-]{36}$/);
+          created.push(name);
+          throw new Error("integration sandbox creation refused");
+        },
+        get(name) {
+          assert.ok(known(name), `Unexpected ${name}`);
+          return { networkPolicy: undefined, status: "running" };
+        },
+        delete(name) {
+          assert.ok(known(name), `Unexpected ${name}`);
+          deleted.push(name);
+        },
+      }),
+      (target, method, implementation) =>
+        t.mock.method(target as never, method as never, implementation as never),
+      (error) => {
+        throw error;
+      },
+    );
     t.mock.method(globalThis, "fetch", async () => {
       throw new Error("No live HTTP in integration tests");
     });

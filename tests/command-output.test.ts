@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandOutput } from "../lib/sprites";
+import { commandOutput } from "../lib/sandbox";
 
 test("NUL characters are removed before the output is capped", () => {
   assert.equal(commandOutput("a\0b", "", 0), "ab\n[exit 0]");

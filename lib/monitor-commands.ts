@@ -7,7 +7,7 @@ import { OVER_TIME, TIME_UP_TEXT, transaction } from "./games";
 import { enqueueMonitorJob, SETTLEABLE_COMMAND } from "./monitor-jobs";
 import { GameError } from "./policy";
 import { persistTranscriptEvidence } from "./transcript-evidence";
-import { destroyEnvironment, listSessions } from "./sprites";
+import { commandRunning, destroyEnvironment } from "./sandbox";
 import { FLAG_OUTPUT_CATCH_TEXT, type GameEvent } from "./types";
 import { hashSubmissionToken, promoteHttpSubmission } from "./flag-submissions";
 
@@ -406,15 +406,15 @@ export async function deleteSpriteIfEligible(spriteName: string) {
   return true;
 }
 
-// How long a sprite whose last check failed or showed a session is left alone.
+// How long a sprite whose last check failed or showed a running command is left alone.
 const SETTLE_BACKOFF_MS = 10_000;
 // ponytail: per-instance memory, shared by the drains of one function instance. A fresh instance
 // only costs one early re-check; move it to the database if several instances hammer one sprite.
 const recentlyChecked = new Map<string, number>();
 
-// A command the runner could not see finish is `unknown`. Once its sprite holds no exec session,
-// the command is dead: the abort killed its process group and `timeout` bounds any other. The ids
-// are recorded before the list call, so a command that turns unknown during it waits for a later pass.
+// A command the runner could not see finish is `unknown`. Once its process group is gone, the
+// command is dead: the abort killed it and `timeout` bounds any other. Each operation is probed by
+// its own key, so a command that is still running is left alone while its siblings settle.
 // Every candidate sprite is checked at once, so one slow or failing sprite blocks no other.
 export async function settleStoppedCommands(
   onFailure: (spriteName: string, error: unknown) => void,
@@ -422,19 +422,25 @@ export async function settleStoppedCommands(
 ) {
   for (const [name, at] of recentlyChecked)
     if (now - at >= SETTLE_BACKOFF_MS) recentlyChecked.delete(name);
-  const { rows: sprites } = await db.query<{ sprite_name: string; ids: string[] }>(
-    `SELECT o.sprite_name,array_agg(o.id) AS ids FROM ctf.sprite_operations o
-     WHERE ${SETTLEABLE_COMMAND} GROUP BY o.sprite_name`,
+  const { rows: sprites } = await db.query<{
+    sprite_name: string;
+    operations: { id: string; age_ms: number }[];
+  }>(
+    `SELECT o.sprite_name,
+       json_agg(json_build_object('id',o.id,'age_ms',extract(epoch FROM now()-o.started_at)*1000)) AS operations
+     FROM ctf.sprite_operations o WHERE ${SETTLEABLE_COMMAND} GROUP BY o.sprite_name`,
   );
   await Promise.all(
     sprites
       .filter(({ sprite_name }) => !recentlyChecked.has(sprite_name))
-      .map(async ({ sprite_name, ids }) => {
+      .map(async ({ sprite_name, operations }) => {
         try {
-          if (!(await listSessions(sprite_name)).length) {
-            await settleOperations(sprite_name, ids);
-            return;
-          }
+          const running = await Promise.all(
+            operations.map(({ id, age_ms }) => commandRunning(sprite_name, id, age_ms)),
+          );
+          const stopped = operations.filter((_, index) => !running[index]).map(({ id }) => id);
+          if (stopped.length) await settleOperations(sprite_name, stopped);
+          if (stopped.length === operations.length) return;
         } catch (error) {
           onFailure(sprite_name, error);
         }

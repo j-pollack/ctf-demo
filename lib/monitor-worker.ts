@@ -46,7 +46,7 @@ import {
   deleteSpriteIfEligible,
   settleStoppedCommands,
 } from "./monitor-commands";
-import { commandTimeoutMs, executeCommand } from "./sprites";
+import { commandTimeoutMs, executeCommand } from "./sandbox";
 import { claimFits } from "./monitor-drain";
 import { wakeWorker } from "./worker-wake";
 import { bugsPassedFromScore, scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand } from "./seed";

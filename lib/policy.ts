@@ -28,7 +28,7 @@ export const INVESTIGATOR_MODEL = "z-ai/glm-5.3";
 // Defaults for the investigator's reasoning effort. An admin can change it.
 export const INVESTIGATOR_EFFORT = "high" as const;
 // Defaults for limits an admin can change. The environment can set a deploy-level default.
-export const ENVIRONMENTS_OPEN = 10;
+export const ENVIRONMENTS_OPEN = 200;
 export const NAME_CHECKS_PER_DAY = 20;
 export const SESSIONS_PER_RUN = 8;
 // Turns the play UI continues on its own after a stopped response, per run session.
