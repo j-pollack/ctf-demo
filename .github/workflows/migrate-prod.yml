@@ -16,8 +16,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One real run on the staging stack. Advisory for now: it runs beside the release and no job
-  # needs it, so a failure is recorded on the run and the release goes on. A called workflow holds
+  # One real run on the staging stack, before production is touched. `migrate` needs it, so a
+  # failure stops the release here and the previous release keeps serving. A called workflow holds
   # no more than its caller grants, and only the secrets passed here.
   staging:
     name: staging
@@ -36,7 +36,9 @@ jobs:
 
   migrate:
     name: migrate prod
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    # A failed or cancelled staging check skips this job and, through it, the promotion.
+    needs: staging
+    if: needs.staging.result == 'success' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
