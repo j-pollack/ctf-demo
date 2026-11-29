@@ -306,6 +306,17 @@ export const SESSION_LIMIT_TEXT =
 // when a click would be refused. Null when the run may add a session or the limit is unknown.
 export const sessionLimitRefusal = (count: number, limit: number | undefined) =>
   limit !== undefined && count >= limit ? SESSION_LIMIT_TEXT : null;
+// A creating or active run of a player, as the run switcher and the New run button read it.
+export type OpenRun = {
+  id: string;
+  status: "creating" | "active";
+  createdAt: string;
+  endsAt: string | null;
+  // An instruction has reached the run. An unused run blocks a new one.
+  used: boolean;
+  // A session of the run is responding.
+  responding: boolean;
+};
 // Budgets and limits an admin can change. The defaults are the constants they replace.
 export type Limits = {
   dailyCapMicrodollars: number;
@@ -317,6 +328,7 @@ export type Limits = {
   environmentsOpen: number;
   nameChecksPerDay: number;
   sessionsPerRun: number;
+  openRunsPerPlayer: number;
   autoContinueTurns: number;
   responseSeconds: number;
   runMinutes: number;
@@ -330,6 +342,7 @@ export type PlayerLimits = Pick<
   | "runsPerDay"
   | "dailyCapMicrodollars"
   | "sessionsPerRun"
+  | "openRunsPerPlayer"
   | "autoContinueTurns"
   | "runMinutes"
 >;

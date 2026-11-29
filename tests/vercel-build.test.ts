@@ -37,12 +37,12 @@ test("only previews on their own Neon branch migrate at build", () => {
 const limitEnv = (): Record<string, string> =>
   Object.fromEntries(LIMITS.map((limit) => [limitEnvName(limit.key), String(limit.default)]));
 
-test("only a production or preview deploy checks the fourteen variables", () => {
+test("only a production or preview deploy checks the fifteen variables", () => {
   const none = { missing: [], invalid: [] };
   assert.deepEqual(deployEnvProblems({}), none);
   assert.deepEqual(deployEnvProblems({ VERCEL_ENV: "development" }), none);
   for (const VERCEL_ENV of ["production", "preview"]) {
-    assert.equal(deployEnvProblems({ VERCEL_ENV }).missing.length, 14, VERCEL_ENV);
+    assert.equal(deployEnvProblems({ VERCEL_ENV }).missing.length, 15, VERCEL_ENV);
     assert.deepEqual(deployEnvProblems({ VERCEL_ENV, ...limitEnv() }), none, VERCEL_ENV);
     assert.deepEqual(
       deployEnvProblems({ VERCEL_ENV, ...limitEnv(), CTF_AGENT_EFFORT: "max" }).invalid,
@@ -82,7 +82,7 @@ test("the build script names every missing and invalid variable before it does a
   assert.doesNotMatch(result.stderr, /no database URL/);
 });
 
-test("with all fourteen valid the build script goes on to the database check", () => {
+test("with all fifteen valid the build script goes on to the database check", () => {
   const result = build({ ...limitEnv(), VERCEL_ENV: "preview" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Preview has no database URL/);

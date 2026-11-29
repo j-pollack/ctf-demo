@@ -13,6 +13,7 @@ const LABELS: Record<LimitKey, string> = {
   environments_open: "Environments open at once",
   name_checks_per_day: "Name checks per member per day",
   sessions_per_run: "Sessions per run",
+  open_runs_per_player: "Open runs per player (only with transcript isolation on)",
   auto_continue_turns: "Auto-continue turns",
   response_seconds: "Response time limit (seconds)",
   run_minutes: "Run length (minutes)",

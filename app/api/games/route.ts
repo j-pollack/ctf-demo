@@ -2,7 +2,10 @@ import { currentLimits } from "@/lib/limits";
 import { currentAgentModel } from "@/lib/agent-model";
 import { db } from "@/lib/db";
 import {
+  concurrentStart,
+  expireRuns,
   newRunsLeft,
+  openRuns,
   PUBLIC_GAME_COLUMNS,
   publicGame,
   startGame,
@@ -16,6 +19,7 @@ export const maxDuration = 60;
 export async function GET(request: Request) {
   try {
     const user = await player(request);
+    await expireRuns({ ownerId: user.id });
     const result = await db.query<PublicGameRow>(
       `SELECT ${PUBLIC_GAME_COLUMNS} FROM ctf.games WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 1`,
       [user.id],
@@ -23,6 +27,8 @@ export async function GET(request: Request) {
     return Response.json(
       {
         game: result.rows[0] ? await publicGame(result.rows[0]) : null,
+        concurrent: await concurrentStart(db, user.id),
+        openRuns: await openRuns(user.id),
         runsLeft: await newRunsLeft(user.id),
       },
       { headers: { "Cache-Control": "no-store" } },

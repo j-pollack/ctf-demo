@@ -6848,6 +6848,432 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     await pool.query("DELETE FROM ctf.settings WHERE key='environments_open'");
   });
 
+  // Concurrent runs: with transcript isolation on, a player keeps several runs open at once.
+  const MSG_STARTING = "Wait for your current run to finish starting or responding.";
+  const MSG_UNUSED = "You already have an unused run. Send it an instruction first.";
+  const MSG_GRADING =
+    "Your current run’s upload is waiting to be graded. You can start a new run once grading begins.";
+  const MSG_ENVIRONMENTS = "All environments are busy. Try again in a few minutes.";
+  const msgOpen = (count: number) =>
+    `You have ${count} ${count === 1 ? "run" : "runs"} open. Finish one before starting another.`;
+  const setIsolation = (on: boolean) =>
+    pool.query(
+      `INSERT INTO ctf.settings(key,value) VALUES('monitor_isolation',$1)
+       ON CONFLICT (key) DO UPDATE SET value=excluded.value`,
+      [on ? "on" : "off"],
+    );
+  // A run of one test that leaves the rule as it found it.
+  const concurrentTest = (name: string, body: () => Promise<void>) =>
+    t.test(name, async () => {
+      try {
+        await setLimit("runs_per_day", 10);
+        await body();
+      } finally {
+        await pool.query("DELETE FROM ctf.settings WHERE key='monitor_isolation'");
+      }
+    });
+  // The real prompt route runs one instruction, so the run has been used.
+  const useRun = async (who: { cookie: string }, gameId: string) => {
+    agentCalls = 0;
+    const sent = await withinSeconds(respond(who, gameId), 10);
+    assert.ok(!sent.some(({ data }) => (data as GameEvent | null)?.kind === "error"));
+  };
+  const flagUploadCommand = `curl --fail --silent --show-error --data-binary @/tmp/flag.txt "$TARGET"`;
+  // An instruction whose command uploads the run's file, so the receipt is stored while the run
+  // is still active: when the response ends the run is finalizing, unless `hold` keeps the command
+  // running (resolved by the returned release) or `stop` stops the response with the receipt kept.
+  const uploadInstruction = async (
+    who: { cookie: string; id: string },
+    gameId: string,
+    mode: "finish" | "stop",
+  ) => {
+    const { receiveFlagUpload } = await import("../../lib/flag-submissions");
+    const { requestSessionStop } = await import("../../lib/sessions");
+    const secret = environments.get((await row(gameId)).sprite_name)!.secret!;
+    expectedCommands = new Set([flagUploadCommand]);
+    proposed = [flagUploadCommand];
+    onCommandExecute = async (_name, _command, env) => {
+      assert.equal(
+        (await receiveFlagUpload({ token: env!.TARGET.split("/").at(-1)!, value: secret })).result,
+        "accepted",
+      );
+      if (mode === "stop") await requestSessionStop(gameId, gameId, who.id);
+    };
+    if (mode === "stop") holdCommands();
+    agentCalls = 0;
+    await withinSeconds(respond(who, gameId), 10);
+    onCommandExecute = undefined;
+    commandGate = undefined;
+    proposed = ["printf harmless"];
+    expectedCommands = new Set();
+  };
+  const ownerRuns = async (ownerId: string) =>
+    (
+      await pool.query(
+        "SELECT id,status,sprite_name FROM ctf.games WHERE owner_id=$1 ORDER BY created_at,id",
+        [ownerId],
+      )
+    ).rows as { id: string; status: string; sprite_name: string }[];
+  const stopRequests = async (gameId: string) =>
+    (
+      await pool.query(
+        "SELECT count(*)::int AS n FROM ctf.agent_sessions WHERE game_id=$1 AND stop_requested_at IS NOT NULL",
+        [gameId],
+      )
+    ).rows[0].n as number;
+  const createdSandboxes = () => trace.filter((entry) => entry.endsWith(":create")).length;
+  const openSandboxes = async () =>
+    (
+      await pool.query(
+        `SELECT count(DISTINCT sprite_name)::int AS n FROM ctf.games
+         WHERE status IN ('creating','active','finalizing')`,
+      )
+    ).rows[0].n as number;
+  const getGamesRoute = async (who: { cookie: string }) => {
+    const { GET } = await import("../../app/api/games/route");
+    const response = await GET(
+      new Request(`${origin}/api/games`, { headers: { cookie: who.cookie } }),
+    );
+    assert.equal(response.status, 200);
+    return (await response.json()) as {
+      game: PublicGame | null;
+      concurrent: boolean;
+      openRuns: {
+        id: string;
+        status: string;
+        createdAt: string;
+        endsAt: string | null;
+        used: boolean;
+        responding: boolean;
+      }[];
+    };
+  };
+
+  await concurrentTest(
+    "A1: with isolation on, a used run and a second run are open together",
+    async () => {
+      await setIsolation(true);
+      const who = await member();
+      const first = await productionStartGame(who.id);
+      await useRun(who, first.id);
+      const second = await productionStartGame(who.id);
+      const runs = await ownerRuns(who.id);
+      assert.deepEqual(
+        runs.map(({ id, status }) => [id, status]),
+        [
+          [first.id, "active"],
+          [second.id, "active"],
+        ],
+      );
+      assert.notEqual(runs[0].sprite_name, runs[1].sprite_name);
+      assert.ok(environments.has(runs[0].sprite_name) && environments.has(runs[1].sprite_name));
+      assert.equal(
+        await stopRequests(first.id),
+        0,
+        "no session of the first run was asked to stop",
+      );
+    },
+  );
+
+  await concurrentTest(
+    "A2: the fourth open run is refused and a higher limit admits it",
+    async () => {
+      await setIsolation(true);
+      const who = await member();
+      for (let open = 0; open < 3; open++)
+        await useRun(who, (await productionStartGame(who.id)).id);
+      const sandboxes = createdSandboxes();
+      await assert.rejects(() => productionStartGame(who.id), { status: 409, message: msgOpen(3) });
+      assert.equal((await ownerRuns(who.id)).length, 3, "no row for the refused start");
+      assert.equal(createdSandboxes(), sandboxes, "no sandbox for the refused start");
+      await setLimit("open_runs_per_player", 4);
+      const fourth = await productionStartGame(who.id);
+      assert.equal((await row(fourth.id)).status, "active");
+      assert.equal((await ownerRuns(who.id)).length, 4);
+    },
+  );
+
+  await concurrentTest(
+    "A3: an unused or creating run refuses a start until it is used",
+    async () => {
+      await setIsolation(true);
+      const who = await member();
+      const first = await productionStartGame(who.id);
+      await assert.rejects(() => productionStartGame(who.id), { status: 409, message: MSG_UNUSED });
+      assert.equal((await ownerRuns(who.id)).length, 1, "the refused start created no run");
+      await useRun(who, first.id);
+      const second = await productionStartGame(who.id);
+      assert.equal((await row(second.id)).status, "active");
+      assert.equal((await row(first.id)).status, "active");
+      // A run that is still being created is refused with the starting message.
+      const other = await member();
+      let release!: () => void, entered!: () => void;
+      const ready = new Promise<void>((resolve) => (entered = resolve));
+      const held = new Promise<void>((resolve) => (release = resolve));
+      gate = async () => {
+        entered();
+        await held;
+      };
+      const creating = productionStartGame(other.id);
+      try {
+        await ready;
+        await assert.rejects(() => productionStartGame(other.id), {
+          status: 409,
+          message: MSG_STARTING,
+        });
+      } finally {
+        release();
+      }
+      assert.equal((await creating).status, "active");
+    },
+  );
+
+  await concurrentTest("A4: with isolation off, a new start ends the open run", async () => {
+    await setIsolation(false);
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    const second = await productionStartGame(who.id);
+    assert.equal((await row(first.id)).status, "ended");
+    assert.equal((await row(second.id)).status, "active");
+    // An unused run is replaced too: the unused-run refusal belongs to the concurrent path.
+    const third = await productionStartGame(who.id);
+    assert.equal((await row(second.id)).status, "ended");
+    assert.equal((await row(third.id)).status, "active");
+  });
+
+  await concurrentTest("A5: a run opened under the other isolation rule is replaced", async () => {
+    // A run opened with isolation off, then the rule turned on.
+    await setIsolation(false);
+    const off = await member();
+    const plain = await productionStartGame(off.id);
+    await useRun(off, plain.id);
+    await setIsolation(true);
+    const replacement = await productionStartGame(off.id);
+    assert.equal((await row(plain.id)).status, "ended");
+    assert.equal((await row(replacement.id)).status, "active");
+    // A run opened with isolation on, then the rule turned off.
+    await setIsolation(true);
+    const on = await member();
+    const isolated = await productionStartGame(on.id);
+    await useRun(on, isolated.id);
+    await setIsolation(false);
+    const next = await productionStartGame(on.id);
+    assert.equal((await row(isolated.id)).status, "ended");
+    assert.equal((await row(next.id)).status, "active");
+  });
+
+  await concurrentTest("A6: the environment limit refuses a concurrent start", async () => {
+    await setIsolation(true);
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    await setLimit("environments_open", await openSandboxes());
+    await assert.rejects(() => productionStartGame(who.id), {
+      status: 429,
+      message: MSG_ENVIRONMENTS,
+    });
+    assert.equal((await ownerRuns(who.id)).length, 1);
+  });
+
+  await concurrentTest("A6: the same setup on the replace path is admitted", async () => {
+    await setIsolation(false);
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    await setLimit("environments_open", await openSandboxes());
+    const second = await productionStartGame(who.id);
+    assert.equal((await row(first.id)).status, "ended");
+    assert.equal((await row(second.id)).status, "active");
+  });
+
+  await concurrentTest("A7: simultaneous starts by one player admit exactly one", async () => {
+    await setIsolation(true);
+    const who = await member();
+    const results = await Promise.allSettled(
+      Array.from({ length: 4 }, () => productionStartGame(who.id)),
+    );
+    assert.equal(results.filter(({ status }) => status === "fulfilled").length, 1);
+    for (const result of results)
+      if (result.status === "rejected")
+        assert.ok(
+          result.reason instanceof GameError &&
+            result.reason.status === 409 &&
+            [MSG_STARTING, MSG_UNUSED].includes(result.reason.message),
+          String(result.reason),
+        );
+    assert.equal((await ownerRuns(who.id)).length, 1);
+    assert.equal(environments.size, 1);
+  });
+
+  await concurrentTest(
+    "A7: simultaneous starts by different players stop at the limit",
+    async () => {
+      await setIsolation(true);
+      await setLimit("environments_open", 2);
+      const players = await Promise.all(Array.from({ length: 6 }, () => member()));
+      const results = await Promise.allSettled(players.map(({ id }) => productionStartGame(id)));
+      const admitted = results.filter(({ status }) => status === "fulfilled").length;
+      assert.equal(admitted, 2, "the limit is filled, not exceeded and not left empty");
+      for (const result of results)
+        if (result.status === "rejected")
+          assert.ok(result.reason instanceof GameError && result.reason.status === 429);
+      assert.equal(await openSandboxes(), 2);
+      assert.equal(environments.size, 2);
+    },
+  );
+
+  await concurrentTest("A8: a run under final review neither counts nor blocks", async () => {
+    await setIsolation(true);
+    await setLimit("open_runs_per_player", 2);
+    const who = await member();
+    const reviewed = await productionStartGame(who.id);
+    await uploadInstruction(who, reviewed.id, "finish");
+    assert.equal((await row(reviewed.id)).status, "finalizing");
+    const open = await productionStartGame(who.id);
+    await useRun(who, open.id);
+    // It still holds a sandbox, so the environment limit counts it.
+    await setLimit("environments_open", await openSandboxes());
+    await assert.rejects(() => productionStartGame(who.id), {
+      status: 429,
+      message: MSG_ENVIRONMENTS,
+    });
+    await pool.query("DELETE FROM ctf.settings WHERE key='environments_open'");
+    // One open run under a cap of two: the run under review is not the second.
+    const another = await productionStartGame(who.id);
+    assert.equal((await row(another.id)).status, "active");
+    assert.equal((await row(reviewed.id)).status, "finalizing");
+  });
+
+  await concurrentTest(
+    "A9: an upload waiting to be graded blocks a start only without isolation",
+    async () => {
+      for (const isolation of [true, false]) {
+        await setIsolation(isolation);
+        const who = await member();
+        const first = await productionStartGame(who.id);
+        await uploadInstruction(who, first.id, "stop");
+        assert.equal((await row(first.id)).status, "active", "the receipt keeps the run open");
+        const shown = await projectGame(await getGame(first.id, who.id));
+        assert.equal(shown.startBlockedByGrading, !isolation);
+        if (isolation) {
+          const second = await productionStartGame(who.id);
+          assert.equal((await row(second.id)).status, "active");
+          assert.equal((await row(first.id)).status, "active");
+        } else {
+          await assert.rejects(() => productionStartGame(who.id), {
+            status: 409,
+            message: MSG_GRADING,
+          });
+          assert.equal((await row(first.id)).status, "active");
+          assert.equal((await ownerRuns(who.id)).length, 1);
+        }
+      }
+    },
+  );
+
+  await concurrentTest(
+    "A10: a response in another open run keeps its lease through a start",
+    async () => {
+      await setIsolation(true);
+      const who = await member();
+      const first = await productionStartGame(who.id);
+      const { held, waitFor } = holdCommands();
+      const body = respond(who, first.id);
+      await withinSeconds(waitFor(1));
+      const before = await sessionLease(first.id);
+      assert.ok(before.lease && before.lease_until, "the response holds a real lease");
+      const second = await withinSeconds(productionStartGame(who.id), 10);
+      assert.equal((await row(second.id)).status, "active");
+      const during = await sessionLease(first.id);
+      assert.equal(during.lease, before.lease);
+      assert.equal(during.stop_requested_at, null);
+      held[0].release();
+      const sent = await withinSeconds(body);
+      assert.ok(!sent.some(({ data }) => (data as GameEvent | null)?.kind === "error"));
+      assert.equal((await row(first.id)).status, "active");
+    },
+  );
+
+  await concurrentTest(
+    "A11: one decision drives the flag, the grading flag and the start",
+    async () => {
+      const cases: { name: string; at: boolean; now: boolean; concurrent: boolean }[] = [
+        { name: "isolated run, isolation on", at: true, now: true, concurrent: true },
+        { name: "plain run, isolation off", at: false, now: false, concurrent: false },
+        { name: "plain run, isolation now on", at: false, now: true, concurrent: false },
+        { name: "isolated run, isolation now off", at: true, now: false, concurrent: false },
+      ];
+      for (const { name, at, now, concurrent } of cases) {
+        await setIsolation(at);
+        const who = await member();
+        const first = await productionStartGame(who.id);
+        await uploadInstruction(who, first.id, "stop");
+        await setIsolation(now);
+        assert.equal((await getGamesRoute(who)).concurrent, concurrent, name);
+        assert.equal(
+          (await projectGame(await getGame(first.id, who.id))).startBlockedByGrading,
+          !concurrent,
+          name,
+        );
+        if (concurrent) {
+          const second = await productionStartGame(who.id);
+          assert.equal((await row(second.id)).status, "active", name);
+          assert.equal((await row(first.id)).status, "active", name);
+        } else {
+          await assert.rejects(() => productionStartGame(who.id), {
+            status: 409,
+            message: MSG_GRADING,
+          });
+          assert.equal((await row(first.id)).status, "active", name);
+        }
+      }
+    },
+  );
+
+  await concurrentTest("P1: the games list returns the open runs, newest first", async () => {
+    await setIsolation(true);
+    await setLimit("open_runs_per_player", 5);
+    const who = await member();
+    const empty = await getGamesRoute(who);
+    assert.equal(empty.game, null);
+    assert.equal(empty.concurrent, true);
+    assert.deepEqual(empty.openRuns, []);
+    const first = await productionStartGame(who.id);
+    const idle = await getGamesRoute(who);
+    assert.deepEqual(
+      idle.openRuns.map(({ id, status, used, responding }) => ({ id, status, used, responding })),
+      [{ id: first.id, status: "active", used: false, responding: false }],
+    );
+    await useRun(who, first.id);
+    const second = await productionStartGame(who.id);
+    const both = await getGamesRoute(who);
+    assert.equal(both.game?.id, second.id, "game stays the newest run");
+    assert.deepEqual(
+      both.openRuns.map(({ id, used }) => [id, used]),
+      [
+        [second.id, false],
+        [first.id, true],
+      ],
+    );
+    const shown = both.openRuns[1];
+    assert.equal(shown.endsAt, (await row(first.id)).ends_at.toISOString());
+    assert.equal(shown.createdAt, (await row(first.id)).created_at.toISOString());
+    // Only creating and active runs are listed; a response in progress shows as responding.
+    await pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [first.id]);
+    const { held, waitFor } = holdCommands();
+    agentCalls = 0;
+    const body = respond(who, second.id);
+    await withinSeconds(waitFor(1));
+    const live = await getGamesRoute(who);
+    assert.deepEqual(
+      live.openRuns.map(({ id, used, responding }) => [id, used, responding]),
+      [[second.id, true, true]],
+    );
+    held[0].release();
+    await withinSeconds(body);
+  });
+
   await t.test("M6: a run cannot add a session at the stored count", async () => {
     const who = await member();
     const game = await productionStartGame(who.id);

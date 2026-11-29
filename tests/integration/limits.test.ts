@@ -62,8 +62,8 @@ await test("admin-set limits are read with defaults, validated, authorised and s
   const refused = (status: number) => (error: unknown) =>
     error instanceof GameError && error.status === status;
 
-  await t.test("L1 with no rows and no environment the fourteen defaults hold", async () => {
-    assert.equal(LIMIT_KEYS.length, 14);
+  await t.test("L1 with no rows and no environment the fifteen defaults hold", async () => {
+    assert.equal(LIMIT_KEYS.length, 15);
     assert.deepEqual(await currentLimits(), DEFAULT_LIMITS);
     assert.deepEqual(await limitSettings(), {});
   });
@@ -295,6 +295,7 @@ await test("admin-set limits are read with defaults, validated, authorised and s
   const PLAYER_KEYS = [
     "autoContinueTurns",
     "dailyCapMicrodollars",
+    "openRunsPerPlayer",
     "runBudgetMicrodollars",
     "runMinutes",
     "runsPerDay",
@@ -308,7 +309,7 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     return propsOf((propsOf(layout).children as unknown[])[0]);
   };
 
-  await t.test("M11 the browser receives exactly the six player limits", async () => {
+  await t.test("M11 the browser receives exactly the seven player limits", async () => {
     await pool.query("INSERT INTO ctf.settings(key,value) VALUES('total_runs_per_day','5')");
     try {
       for (const props of [propsOf(await Home()), await gameUiProps()])

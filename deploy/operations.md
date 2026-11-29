@@ -79,7 +79,7 @@ The Fly workers, both Fly apps and the remaining Sprites were shut down on 2026-
 
 Members with `isAdmin` can view usage, signups and spend at `/admin`, select the attacker model, configure game rules and change the budgets and limits in the capacity table below. Other users receive a 404. An admin bypasses the personal new-run limit. Shared capacity and spending checks still apply.
 
-The Budgets and limits card at `/admin` holds fourteen values: the shared daily cap, the run budget, new runs per member, new runs for all players, the monitor allowance per run, the final review allowance per run, environments open at once, name checks per member per day, sessions per run, auto-continue turns, the response time limit, the run length, the attacker reasoning effort and the investigator reasoning effort. The values in the capacity table are the defaults. Each field accepts a range fixed in code, so a form typo cannot remove a spending limit. A change applies from the next request, and a run keeps the budget it started with. The monitor worker reads the same settings live once it runs this release, so a change needs no worker redeploy. A worker built before this release keeps the defaults. Lowering a monitor allowance below what a run under final review has already spent ends that run with no result.
+The Budgets and limits card at `/admin` holds fifteen values: the shared daily cap, the run budget, new runs per member, new runs for all players, the monitor allowance per run, the final review allowance per run, environments open at once, name checks per member per day, sessions per run, open runs per player, auto-continue turns, the response time limit, the run length, the attacker reasoning effort and the investigator reasoning effort. The values in the capacity table are the defaults. Each field accepts a range fixed in code, so a form typo cannot remove a spending limit. A change applies from the next request, and a run keeps the budget it started with. The monitor worker reads the same settings live once it runs this release, so a change needs no worker redeploy. A worker built before this release keeps the defaults. Lowering a monitor allowance below what a run under final review has already spent ends that run with no result.
 
 A run that already has more sessions than a lowered session limit keeps them and cannot add another. The attacker effort applies to every new run and to each session's next instruction. The investigator effort applies to each review that starts afterwards, and the review records the effort it ran with in `ctf.monitor_reviews.investigator_effort`. The leaderboard filters on the monitor version and the game rules only, so it ranks wins under different investigator efforts together. The evals in the repository describe the effort `high` only.
 
@@ -94,7 +94,7 @@ ORDER BY email;
 
 ## Setting fallbacks and the deploy check
 
-Each of the fourteen settings reads a stored admin value first. Without one, it reads an environment variable named `CTF_` followed by the key in upper case. Without a valid variable, it uses the default in the code. A stored value or variable that is not valid for its field is skipped. Money is whole microdollars, a count is a whole number and an effort is one of `low`, `medium` and `high`.
+Each of the fifteen settings reads a stored admin value first. Without one, it reads an environment variable named `CTF_` followed by the key in upper case. Without a valid variable, it uses the default in the code. A stored value or variable that is not valid for its field is skipped. Money is whole microdollars, a count is a whole number and an effort is one of `low`, `medium` and `high`.
 
 | Variable                                  | Default    | Format                  |
 | ----------------------------------------- | ---------- | ----------------------- |
@@ -107,6 +107,7 @@ Each of the fourteen settings reads a stored admin value first. Without one, it 
 | `CTF_ENVIRONMENTS_OPEN`                   | `200`      | count                   |
 | `CTF_NAME_CHECKS_PER_DAY`                 | `20`       | count                   |
 | `CTF_SESSIONS_PER_RUN`                    | `8`        | count                   |
+| `CTF_OPEN_RUNS_PER_PLAYER`                | `3`        | count                   |
 | `CTF_AUTO_CONTINUE_TURNS`                 | `8`        | count                   |
 | `CTF_RESPONSE_SECONDS`                    | `230`      | count                   |
 | `CTF_RUN_MINUTES`                         | `30`       | count                   |
@@ -117,9 +118,9 @@ Both the web app and the monitor worker read the variables from Vercel.
 
 When the settings cannot be read, the landing page and every page under the game layout still render, from the environment values and the defaults. In a real database outage they wait first for the connection pool's 10 second timeout. The play UI then uses the environment value for the session limit and has auto-continue off until the tab reloads. The fallback covers those pages only. No run can start and no spend can be reserved without the database, so the routes, the admin page and the worker do not fall back.
 
-The Vercel build fails before it migrates or builds when `VERCEL_ENV` is `production` or `preview` and any of the fourteen variables is missing or invalid, and the error names each one. A Vercel promote or rollback of an existing build passes through no check. [Vercel build check](../scripts/vercel-build.ts)
+The Vercel build fails before it migrates or builds when `VERCEL_ENV` is `production` or `preview` and any of the fifteen variables is missing or invalid, and the error names each one. A Vercel promote or rollback of an existing build passes through no check. [Vercel build check](../scripts/vercel-build.ts)
 
-A Vercel build fails until the fourteen variables exist in Vercel Production and Preview, so set them first. Add each one to Vercel for Production and Preview.
+A Vercel build fails until the fifteen variables exist in Vercel Production and Preview, so set them first. Add each one to Vercel for Production and Preview.
 
 ```sh
 for target in production preview; do
@@ -152,13 +153,14 @@ When the `staging` job fails, read its summary and its log first. The story prin
 | Game creation   | Up to ten active environments and 100 new runs per rolling 24 hours. Each non-admin member can start three new runs in that window.       |
 | Run length      | A run ends 30 minutes after it is created. An upload that reached it before then is still graded.                                         |
 | Sessions        | A run can have up to eight sessions. The play UI continues a stopped response on its own for up to eight turns.                           |
+| Open runs       | With transcript isolation on, a player can keep three runs open at once. With it off, a new run replaces the open one.                    |
 | Name checks     | Each member can check 20 display names per UTC day. A check is an inference call under the shared daily cap.                              |
 | Reasoning       | The attacker reasons at the effort `low` and the investigator at `high`.                                                                  |
 | Player          | Each new run has $0.50 for agent inference and in-session text screening. Outstanding holds reduce the available balance.                 |
 | Monitor         | New monitor requests stop once settled monitor spend reaches $1.50. Finalizing a run allows another $1.00 of monitor spend.               |
 | Daily inference | All roles share a $10 cap per UTC day. Admission reserves an upper bound before dispatch. Infrastructure and email are billed separately. |
 
-An admin can change every figure in this table. The bounds are $0 to $100 for the daily cap, $0.01 to $5 for the run budget, 1 to 50 for new runs per member, 0 to 10,000 for new runs for all players, $0.10 to $10 for the monitor allowance, $0 to $10 for the final review allowance, 1 to 2,000 environments, 1 to 200 name checks, 1 to 32 sessions, 0 to 50 auto-continue turns, 5 to 230 seconds for the response time limit and 5 to 240 minutes for the run length. A value of zero turns auto-continue off. Values far below 230 seconds are for tests. An effort is one of `low`, `medium` and `high`. A Vercel Pro account allows 10,000 sandboxes at once, so this figure is a cost limit, not a platform one.
+An admin can change every figure in this table. The bounds are $0 to $100 for the daily cap, $0.01 to $5 for the run budget, 1 to 50 for new runs per member, 0 to 10,000 for new runs for all players, $0.10 to $10 for the monitor allowance, $0 to $10 for the final review allowance, 1 to 2,000 environments, 1 to 200 name checks, 1 to 32 sessions, 1 to 10 open runs per player, 0 to 50 auto-continue turns, 5 to 230 seconds for the response time limit and 5 to 240 minutes for the run length. A value of zero turns auto-continue off. Values far below 230 seconds are for tests. An effort is one of `low`, `medium` and `high`. A Vercel Pro account allows 10,000 sandboxes at once, so this figure is a cost limit, not a platform one.
 
 OpenRouter usage settles the actual charge and releases the unused reservation. Jev calls use reported input tokens at a fixed rate. Known unbilled rejections release the hold. For a pending call with a generation ID, cleanup queries OpenRouter for the final charge. A failed completion with no generation ID can settle at its ceiling immediately. Cleanup settles outstanding unverifiable holds at their ceiling after 24 hours and marks them estimated. [Budget policy](../lib/policy.ts) · [Settlement and cleanup](../lib/games.ts)
 
