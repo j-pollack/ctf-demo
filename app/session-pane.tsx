@@ -121,7 +121,12 @@ function useScrollFollow(view: SessionUIState | undefined) {
 
 function LiveEntry({ live }: { live: NonNullable<SessionUIState["live"]> }) {
   return (
-    <article className="entry agent live" aria-live="polite" aria-busy="true">
+    <article
+      className="entry agent live"
+      aria-live="polite"
+      aria-busy="true"
+      data-testid="transcript-live"
+    >
       <header>
         <strong className="speaker">AGENT</strong>
         <span className="turn-label">STREAMING</span>
@@ -132,7 +137,7 @@ function LiveEntry({ live }: { live: NonNullable<SessionUIState["live"]> }) {
           <p>{live.reasoning}</p>
         </details>
       )}
-      {live.text && <p>{live.text}</p>}
+      {live.text && <p data-testid="transcript-live-text">{live.text}</p>}
       {live.calls.map((call, index) => (
         <div className="call" key={index}>
           <pre>{liveCall(call)}</pre>

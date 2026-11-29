@@ -17,7 +17,9 @@ const render = (extra: Partial<SessionChipsProps> = {}) =>
     createElement(SessionChips, {
       runStatus: "active",
       sessions,
-      sessionViews: { "session-1": createSessionUIState({ id: "session-1", events: [] }) },
+      sessionViews: {
+        "session-1": createSessionUIState({ runId: "run-1", id: "session-1", events: [] }),
+      },
       shownIds: ["session-1", "session-4"],
       focusedId: "session-4",
       caughtSessionId: null,

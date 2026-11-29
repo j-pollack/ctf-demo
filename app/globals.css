@@ -1651,40 +1651,172 @@ dialog::backdrop {
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
-/* The open runs sit in a row above the run bar. The selected tab is outlined like a chip. */
-.run-switcher {
+/* The run rack sits between the header and the run bar: one slot for each run the player may
+   have open, a ticket for each run, and the ticket on screen joined to the run bar below. */
+.run-rack {
+  --rack-olive: #557b1d;
+  --rack-card: #f7f9f3;
   flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  padding: 6px var(--gutter) 0;
-  background: var(--panel);
+  padding: 8px var(--gutter) 0;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
 }
-.run-switcher-label {
+.rack-head {
+  display: flex;
+  align-items: center;
+  gap: 4px 12px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.rack-title {
+  white-space: nowrap;
+  font-weight: 700;
+}
+.rack-count {
+  margin-left: auto;
+  text-align: right;
+}
+.rack-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  /* The ticket on screen reaches 1px over the rack's bottom rule. */
+  padding-bottom: 1px;
+  margin-bottom: -1px;
+}
+.ticket-slot {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 150px;
+  max-width: 240px;
+  min-height: 56px;
+}
+.ticket-slot.empty {
+  border: 1px dashed var(--line);
+}
+.ticket {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title time"
+    "status status";
+  align-content: start;
+  gap: 0 8px;
+  min-width: 0;
+  padding: 6px 30px 10px 10px;
+  text-align: left;
+  background: var(--rack-card);
+  border: 1px solid var(--line);
+}
+.ticket:hover:not(:disabled) {
+  background: var(--panel);
+}
+.ticket[aria-current="true"] {
+  background: var(--panel);
+  border-color: var(--ink);
+  border-bottom-color: transparent;
+  box-shadow: 0 1px 0 var(--panel);
+}
+.ticket-title {
+  grid-area: title;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+.ticket-time {
+  grid-area: time;
   color: var(--muted);
 }
-.run-switcher button {
-  min-height: 32px;
-  padding: 4px 10px;
+.ticket-time[data-low] {
+  color: #b63d0b;
+  font-weight: 700;
+}
+.ticket-status {
+  grid-area: status;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+.ticket[data-state="working"] .ticket-status {
+  color: var(--ink);
+}
+.ticket-cursor {
+  color: var(--rack-olive);
+  animation: ticket-blink 1.1s steps(1) infinite;
+}
+@keyframes ticket-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.ticket-clock {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--line);
+}
+.ticket-clock > span {
+  display: block;
+  height: 100%;
+  background: var(--rack-olive);
+}
+.ticket[data-state="ended"] .ticket-clock > span {
+  background: var(--muted);
+}
+.ticket-close {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  line-height: 1;
+  font-size: 18px;
+  color: var(--muted);
+}
+.ticket-close:hover:not(:disabled) {
+  background: var(--line);
+  color: var(--ink);
+}
+.rack-start {
   border: 1px dashed var(--muted);
   background: transparent;
   color: var(--muted);
+  justify-content: center;
+  align-items: center;
 }
-.run-switcher button:hover {
-  background: var(--paper);
+.rack-start.small {
+  min-height: 32px;
+  padding: 4px 10px;
+  white-space: nowrap;
 }
-.run-switcher button[aria-current="true"] {
-  border: 1px solid #557b1d;
-  font-weight: 700;
-  color: var(--ink);
-  background: #f7f9f3;
-  box-shadow: inset 0 -3px 0 #557b1d;
+.ticket:focus-visible,
+.ticket-close:focus-visible,
+.rack-start:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
-.run-switcher-mark {
-  color: #557b1d;
+@media (prefers-reduced-motion: reduce) {
+  .ticket-cursor {
+    animation: none;
+  }
+}
+@media (max-width: 720px) {
+  .rack-head {
+    flex-wrap: wrap;
+  }
+  .ticket-slot {
+    flex: 0 0 150px;
+  }
 }
 .run-bar button,
 .pane-head button {

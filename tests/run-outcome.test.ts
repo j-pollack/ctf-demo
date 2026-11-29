@@ -14,9 +14,7 @@ const render = (status: GameStatus) =>
     createElement(RunBar, {
       game: run([session(1)], { status }),
       inspectorOpen: false,
-      newRunDisabled: false,
       onToggleDetails: () => {},
-      onNewRun: () => {},
     }),
   );
 

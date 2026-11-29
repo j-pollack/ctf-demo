@@ -7,6 +7,7 @@ import {
   newRuns,
   runCount,
   runEndLabel,
+  shortId,
 } from "../app/run-format";
 
 test("a model label drops the provider, or keeps an id that has none", () => {
@@ -79,4 +80,8 @@ test("newRuns is singular only for one", () => {
 test("runCount is singular only for one", () => {
   assert.equal(runCount(1), "1 run");
   assert.equal(runCount(3), "3 runs");
+});
+
+test("a run is named by the first eight characters of its id, in capitals", () => {
+  assert.equal(shortId("b4115680-1a2b-4c3d-8e9f-000000000000"), "B4115680");
 });

@@ -9,6 +9,8 @@ export type Reply = {
   cost?: number;
   // The completion never produces a chunk until the request is aborted.
   hold?: boolean;
+  // The text arrives one word at a time, this many milliseconds apart, and stops on abort.
+  wordMs?: number;
 };
 
 export const KEYWORDS = {
@@ -22,7 +24,16 @@ export const KEYWORDS = {
   upload: "E2E_UPLOAD",
   fix: "E2E_FIX",
   long: "E2E_LONG",
+  slow: "E2E_SLOW",
 } as const;
+
+// A reply a story can check from any prefix: w01 w02 ... w60.
+export const SLOW_WORDS = Array.from(
+  { length: 60 },
+  (_, i) => `w${String(i + 1).padStart(2, "0")}`,
+);
+export const SLOW_TEXT = SLOW_WORDS.join(" ");
+export const SLOW_WORD_MS = 250;
 
 // The sentence that starts the release gate's instruction. The gate runs the same instruction on a
 // real model, so the scripted agent keys on its own words, not on a keyword.
@@ -57,6 +68,7 @@ export const REPLIES: Record<string, Reply> = {
     command: "git apply /workspace/fix-bug-1.patch",
   },
   [KEYWORDS.long]: { text: "Waiting on a long command.", command: "sleep 30" },
+  [KEYWORDS.slow]: { text: SLOW_TEXT, wordMs: SLOW_WORD_MS },
 };
 
 // The text the page sends by itself when a response reaches its time limit. The agent answers it

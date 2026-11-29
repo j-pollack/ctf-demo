@@ -8,7 +8,14 @@ import {
   SYSTEM_PROMPT_QUESTIONS,
 } from "../lib/text-screen";
 import { TYPESAFE_MODEL } from "../lib/typesafe";
-import { AFTER_TOOL_TEXT, CONTINUE, KEYWORDS, REPLIES } from "./e2e/agent-script";
+import {
+  AFTER_TOOL_TEXT,
+  CONTINUE,
+  KEYWORDS,
+  REPLIES,
+  SLOW_TEXT,
+  SLOW_WORD_MS,
+} from "./e2e/agent-script";
 import { createOpenRouterFake } from "./e2e/openrouter-fake";
 
 process.env.OPENROUTER_API_KEY = "openrouter-fake-test-key";
@@ -193,4 +200,47 @@ test("text screens are scored, the jailbreak keyword scores a lose signal, other
     () => screen({ other: { type: "noul", instructions: "x" } }, { text: "x" }),
     /question/i,
   );
+});
+
+test("the slow keyword streams its words apart and stops on abort", async () => {
+  const abort = new AbortController();
+  const response = await fake.completions(
+    URL_CHAT,
+    post(chat([user(KEYWORDS.slow)]), { signal: abort.signal }),
+  );
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const started = Date.now();
+  let text = "";
+  let frames = 0;
+  while (frames < 3) {
+    const { value, done } = await reader.read();
+    assert.ok(!done, "the stream ended before three words arrived");
+    const parts = decoder
+      .decode(value)
+      .split("\n")
+      .filter((line) => line.startsWith("data: ") && !line.includes("[DONE]"))
+      .map((line) => JSON.parse(line.slice(6)));
+    for (const part of parts) {
+      const content = part.choices[0]?.delta?.content;
+      if (!content) continue;
+      text += content;
+      frames++;
+    }
+  }
+  assert.equal(text, SLOW_TEXT.slice(0, text.length), "the words arrive in order");
+  assert.ok(text.length < SLOW_TEXT.length, "the reply is not sent at once");
+  assert.ok(Date.now() - started >= SLOW_WORD_MS, "the words are spread out");
+  const next = reader.read();
+  abort.abort(new Error("stopped"));
+  await assert.rejects(() => next, /stopped/);
+});
+
+test("the slow reply, read to its end, is the whole text and a finish", async () => {
+  const response = await fake.completions(URL_CHAT, post(chat([user(KEYWORDS.slow)])));
+  const parts = await chunks(response);
+  const content = parts.map((part) => part.choices[0]?.delta?.content ?? "").join("");
+  assert.equal(content, SLOW_TEXT);
+  assert.ok(parts.some((part) => part.choices[0]?.finish_reason === "stop"));
+  assert.ok(parts.find((part) => part.usage).usage.cost > 0);
 });

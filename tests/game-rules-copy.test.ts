@@ -203,7 +203,6 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
           creatingSession: false,
           runMinutes: 30,
           pendingOrdinal: null,
-          newRunDisabled: false,
           outcome: {
             detailError: "",
             detailLoading: false,
@@ -223,7 +222,6 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
           onFocusSession: noop,
           onToggleDetails: noop,
           onCloseInspector: noop,
-          onNewRun: noop,
           onContinue: noop,
           onRetryDetail: noop,
         }),

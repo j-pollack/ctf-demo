@@ -8,7 +8,9 @@ import { HowToWin } from "@/app/flag-instructions";
 import { systemPromptChange } from "@/app/session-pane";
 import { RunConsole, type PaneHandlers } from "@/app/run-console";
 import { outcomeBand } from "@/app/run-bar";
-import { markUsed, newRunBlock } from "@/app/open-runs";
+import { markUsed, newRunBlock, runStatusFor } from "@/app/open-runs";
+import { RunRack } from "@/app/run-rack";
+import { rackState } from "@/app/run-tickets";
 import {
   DialogTitle,
   ReviewNotice,
@@ -58,6 +60,8 @@ import {
   applyRunFinalizingState,
   applySessionSnapshot,
   newSessionView,
+  trailingAutoContinues,
+  AUTO_CONTINUE_TEXT,
   pickSession,
   sessionLoading,
   isCurrentSessionCreateFence,
@@ -74,9 +78,6 @@ import {
   type SessionUIMap,
 } from "@/app/session-ui-state";
 
-// A response that reaches its server-side time limit may continue automatically, up to the
-// stored number of turns. Zero turns disables it.
-const AUTO_CONTINUE_TEXT = "Continue.";
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
 // The browser stories wait for the page they opened by this id on the outer element.
@@ -88,14 +89,18 @@ const PAGE_TEST_IDS = {
   detail: "page-detail",
   play: "page-play",
 } as const;
-export function shouldAutoContinue(game: PublicGame | null, autoUsed: number, max: number) {
+export function shouldAutoContinue(
+  run: Pick<PublicGame, "status" | "events"> | null,
+  autoUsed: number,
+  max: number,
+) {
   return (
-    !!game &&
-    game.status === "active" &&
+    !!run &&
+    run.status === "active" &&
     autoUsed < max &&
-    game.events.at(-1)?.kind === "error" &&
-    !!game.events.at(-1)?.resumable &&
-    !!game.events.at(-1)?.autoContinue
+    run.events.at(-1)?.kind === "error" &&
+    !!run.events.at(-1)?.resumable &&
+    !!run.events.at(-1)?.autoContinue
   );
 }
 // Render `backticked` spans of plain text (the bug descriptions the agent also reads) as code.
@@ -333,7 +338,8 @@ export default function GameUI({
     sessionCreateRequest = useRef(0),
     sessionCreateOrigin = useRef<string | null>(null),
     starting = useRef(false),
-    autoContinues = useRef(new Map<string, number>()),
+    // Sessions whose automatic continue the server refused. The count itself is the transcript's.
+    autoRefused = useRef(new Set<string>()),
     userStopped = useRef(new Set<string>()),
     // Armed on arriving at /play and on each Play click; opens setup once if there's no active run.
     setupOnPlay = useRef(true);
@@ -341,6 +347,8 @@ export default function GameUI({
   const [runsLeft, setRunsLeft] = useState<number | null | undefined>(undefined);
   // The player's creating and active runs, newest first, as /api/games reports them.
   const [openRuns, setOpenRuns] = useState<OpenRun[]>([]),
+    // A read of them has succeeded, so a run they leave out has ended and is not just unread.
+    [openRunsRead, setOpenRunsRead] = useState(false),
     openRunsRequest = useRef(0),
     openRunsReadAt = useRef(0),
     openRunsCount = useRef(0);
@@ -348,6 +356,8 @@ export default function GameUI({
   // The run whose under-review notice the player closed to keep reading.
   const [reviewDismissedFor, setReviewDismissedFor] = useState<string | null>(null);
   const [modal, setModal] = useState<"setup" | "end" | null>(null),
+    // The open run a ticket's × asked to end.
+    [endTarget, setEndTarget] = useState<string | null>(null),
     [email, setEmail] = useState(""),
     [emailSent, setEmailSent] = useState(false);
   const [scores, setScores] = useState<Score[]>([]);
@@ -390,6 +400,7 @@ export default function GameUI({
   function applyOpenRuns(data: { openRuns?: OpenRun[] }) {
     openRunsRequest.current++;
     setOpenRuns(data.openRuns ?? []);
+    setOpenRunsRead(true);
   }
   // Re-reads the open runs when a run starts, ends or is switched to, when a response ends, and
   // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
@@ -407,6 +418,7 @@ export default function GameUI({
           owner === historyOwner.current
         ) {
           setOpenRuns(data.openRuns ?? []);
+          setOpenRunsRead(true);
           if (data.openRuns?.[0]) setRememberedPlayId(data.openRuns[0].id);
         }
       })
@@ -663,12 +675,6 @@ export default function GameUI({
     authRedirectFrom.current = from;
     router.replace(target);
   }, [account.isPending, member?.user.id, nameless, pathname]);
-  // A different run resets the difficulty draft to its stored setting.
-  useEffect(() => {
-    if (!game) return;
-    autoContinues.current.clear();
-    userStopped.current.clear();
-  }, [game?.id]);
   useEffect(() => {
     if (routeRef.current !== pathname) routeGeneration.current++;
     routeRef.current = pathname;
@@ -705,6 +711,7 @@ export default function GameUI({
       setRunsLeft(undefined);
       openRunsRequest.current++;
       setOpenRuns([]);
+      setOpenRunsRead(false);
       setHistoryError("");
       setHistoryLoading(false);
       setDetailError("");
@@ -1023,13 +1030,17 @@ export default function GameUI({
   const currentRunStarted = game ? runHasStarted(game, sessionViewsRef.current) : false;
   // The page knows of an instruction before a read of the open runs does.
   const knownOpenRuns = markUsed(openRuns, game && currentRunStarted ? game.id : null),
-    switcherRuns = knownOpenRuns.map((run) =>
-      run.id === game?.id && summariesFor(game).some((item) => sessionViews[item.id]?.busy)
-        ? { ...run, responding: true }
-        : run,
+    // The rack and the start control read one list, so the count and the control agree. A new run
+    // waits on every open run, not only the one on screen.
+    { runs: rackRuns, block: blocked } = rackState(
+      knownOpenRuns,
+      game,
+      currentRunStarted,
+      limits.openRunsPerPlayer,
     ),
-    // A new run waits on every open run, not only the one on screen.
-    blocked = newRunBlock(knownOpenRuns, limits.openRunsPerPlayer);
+    workingRunIds = new Set(
+      Object.values(sessionViews).flatMap((view) => (view.busy && view.runId ? [view.runId] : [])),
+    );
   const canStartNewRun = (currentRunReady || !member) && !blocked;
   const isExecutionView = !!displayGame && displayGame.id === game?.id;
   // A submitted run on screen is covered by a notice until its result arrives or it is dismissed.
@@ -1091,31 +1102,49 @@ export default function GameUI({
     shownLoads.current = loaded;
     if (source) for (const id of load) void loadSession(source, id);
   }, [displayGame?.id, shownIds.join(",")]);
-  // Drives each shown session's auto-continue chain from settled, idle state; Stop, typing or a
-  // finished run ends it. `send` registers its controller before awaiting, so it fires once.
+  // A response that reaches its server-side time limit may continue automatically, up to the
+  // stored number of turns, counted from the transcript. Zero turns disables it.
+  // Drives the auto-continue chain of every session this page started, in any open run and
+  // shown or not, and of each shown session after a reload. It runs from settled, idle state:
+  // Stop, typing or a run that is no longer active ends a chain. `send` registers its controller
+  // before awaiting, so it fires once.
   useEffect(() => {
-    if (!isExecutionView || !game || busy) return;
-    for (const id of shownIds) {
-      const view = sessionViews[id];
+    if (busy) return;
+    const now = Date.now();
+    for (const [id, view] of Object.entries(sessionViews)) {
       if (
-        !view ||
+        !view.runId ||
         view.busy ||
         view.unconfirmed ||
         view.draft.trim() ||
         sessionControllers.current.has(id) ||
         userStopped.current.has(id) ||
         sessionPending.current.has(id) ||
+        !(
+          sessionRequests.current.has(id) ||
+          (isExecutionView && game?.id === view.runId && shownIds.includes(id))
+        ) ||
         !shouldAutoContinue(
-          { ...game, events: view.events },
-          autoContinues.current.get(id) ?? 0,
+          {
+            status: runStatusFor(view.runId, game, openRuns, now),
+            events: view.events,
+          },
+          autoRefused.current.has(id) ? Infinity : trailingAutoContinues(view.events),
           limits.autoContinueTurns,
         )
       )
         continue;
-      autoContinues.current.set(id, (autoContinues.current.get(id) ?? 0) + 1);
       void send(id, AUTO_CONTINUE_TEXT);
     }
-  }, [game, busy, isExecutionView, sessionViews, shownIds.join(","), limits.autoContinueTurns]);
+  }, [
+    game,
+    busy,
+    isExecutionView,
+    sessionViews,
+    openRuns,
+    shownIds.join(","),
+    limits.autoContinueTurns,
+  ]);
   // With two or more runs open the dots and the cap state stay current whether or not the run on
   // screen is polled.
   const severalOpen = openRuns.length >= 2;
@@ -1130,7 +1159,12 @@ export default function GameUI({
   const shownKey = shownIds.join(","),
     shownBusy = shownIds.map((id) => (sessionViews[id]?.busy ? 1 : 0)).join(""),
     shownUnconfirmed = shownIds.some((id) => sessionViews[id]?.unconfirmed);
-  const idleShown = () => shownIds.filter((id) => !sessionControllers.current.has(id));
+  // The polls below read the live run, so only its own sessions are read there. After a reload at
+  // another open run's page, the shown sessions belong to that run, which has its own poll.
+  const idleShown = () =>
+    shownIds.filter(
+      (id) => !sessionControllers.current.has(id) && sessionViews[id]?.runId === game?.id,
+    );
   useEffect(() => {
     const localStream = busy || idleShown().length === 0;
     if (!game || !shouldPoll(game, localStream, shownUnconfirmed)) return;
@@ -1282,17 +1316,16 @@ export default function GameUI({
         setError(err instanceof Error ? err.message : "Could not open this run.");
     }
   }
-  // Ends the run on screen. Its own streams stop, and the server refuses while it is still
-  // responding or holds an upload waiting to be graded.
-  async function endShownRun() {
-    const target = displayGame;
-    if (!target || busy) return;
+  // Ends a run, which the player confirmed from its ticket. Its own streams stop, and the server
+  // refuses while it is still responding or holds an upload waiting to be graded.
+  async function endRunById(id: string) {
+    if (busy) return;
     const owner = historyOwner.current,
       epoch = accountEpoch.current;
     setBusy(true);
     setError("");
     try {
-      const ended: PublicGame = await api(`/api/games/${encodeURIComponent(target.id)}/end`, {
+      const ended: PublicGame = await api(`/api/games/${encodeURIComponent(id)}/end`, {
         method: "POST",
       });
       if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
@@ -1301,7 +1334,8 @@ export default function GameUI({
       });
       const stopped = summariesFor(ended).map((item) => item.id);
       updateSessionViews((views) => stopSessions(views, stopped));
-      liveRequest.current++;
+      // Only the run on screen has a read of it in flight to supersede.
+      if (activeRunIdRef.current === ended.id) liveRequest.current++;
       setGame((current) =>
         current?.id === ended.id ? keepSelectedSessionProjection(current, ended, true) : current,
       );
@@ -1399,7 +1433,6 @@ export default function GameUI({
       request !== sessionRequests.current.get(sessionId) ||
       epoch !== accountEpoch.current ||
       owner !== historyOwner.current ||
-      activeRunIdRef.current !== runId ||
       !sessionControllers.current.has(sessionId) ||
       sessionControllers.current.get(sessionId)?.signal.aborted
     )
@@ -1498,8 +1531,7 @@ export default function GameUI({
   async function send(sessionId: string, auto?: string) {
     const view = sessionViewsRef.current[sessionId];
     if (
-      !game ||
-      !view ||
+      !view?.runId ||
       (!auto && !view.draft.trim()) ||
       busy ||
       view.busy ||
@@ -1510,16 +1542,15 @@ export default function GameUI({
       return;
     const text = auto ?? view.draft;
     if (!auto) {
-      autoContinues.current.set(sessionId, 0);
+      autoRefused.current.delete(sessionId);
       userStopped.current.delete(sessionId);
     }
-    const runId = game.id;
-    ensureSessionView(game, sessionId);
+    const runId = view.runId;
     const owner = historyOwner.current;
     const epoch = accountEpoch.current;
     const request = (sessionRequests.current.get(sessionId) ?? 0) + 1;
     sessionRequests.current.set(sessionId, request);
-    const sessionEvents = sessionViewsRef.current[sessionId]?.events ?? game.events;
+    const sessionEvents = view.events;
     const submitted = {
       gameId: runId,
       text,
@@ -1558,16 +1589,13 @@ export default function GameUI({
       sessionControllers.current.get(sessionId) === controller;
     const current = () => owned() && activeRunIdRef.current === runId;
     try {
-      const response = await fetch(`/api/games/${game.id}/prompt`, {
+      const response = await fetch(`/api/games/${runId}/prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: submitted.text,
           sessionId,
-          ...systemPromptChange(
-            view.systemPromptDraft ?? "",
-            summariesFor(game).find((session) => session.id === sessionId)?.systemPrompt ?? "",
-          ),
+          ...systemPromptChange(view.systemPromptDraft ?? "", view.systemPrompt ?? ""),
         }),
         signal: controller.signal,
       });
@@ -1582,8 +1610,8 @@ export default function GameUI({
           unconfirmed: false,
           draft: auto ? current.draft : restoreDraft(current.draft, submitted.text),
         }));
-        // No stored maximum can be reached from Infinity, so a failed send ends the chain.
-        if (auto) autoContinues.current.set(sessionId, Infinity);
+        // A refused send ends the chain.
+        if (auto) autoRefused.current.add(sessionId);
         updateSessionViews((currentViews) => {
           const entry = currentViews[sessionId];
           return entry
@@ -1621,7 +1649,7 @@ export default function GameUI({
     } finally {
       if (owned()) {
         // A run in async mode keeps going on the server until it sees the stop request.
-        const stoppedByPlayer = userStopped.current.has(sessionId) && game.monitorMode === "async";
+        const stoppedByPlayer = userStopped.current.has(sessionId) && view.monitorMode === "async";
         updateSessionViews((currentViews) =>
           endLocalStream(currentViews, sessionId, stoppedByPlayer),
         );
@@ -1886,14 +1914,31 @@ export default function GameUI({
               sessionLimit={limits.sessionsPerRun}
               runMinutes={limits.runMinutes}
               pendingOrdinal={pendingOrdinal}
-              newRunDisabled={busy || !canStartNewRun}
-              newRunBlock={blocked}
-              switcher={{
-                runs: switcherRuns,
-                currentId: displayGame.id,
-                onSelect: (id) => void switchRun(id),
-              }}
-              onEndRun={() => setModal("end")}
+              rack={
+                member && (
+                  <RunRack
+                    userId={member.user.id}
+                    runs={rackRuns}
+                    loaded={openRunsRead}
+                    currentId={displayGame.id}
+                    workingIds={workingRunIds}
+                    limit={limits.openRunsPerPlayer}
+                    newRunDisabled={busy || !canStartNewRun}
+                    newRunBlock={blocked}
+                    endBlockedId={
+                      displayGame.status === "active" && displayGame.endBlockedByGrading
+                        ? displayGame.id
+                        : null
+                    }
+                    onSelect={(id) => void switchRun(id)}
+                    onStart={() => setModal("setup")}
+                    onEnd={(id) => {
+                      setEndTarget(id);
+                      setModal("end");
+                    }}
+                  />
+                )
+              }
               outcome={{
                 detailError,
                 detailLoading: detailLoading && panel === "detail",
@@ -1913,7 +1958,6 @@ export default function GameUI({
               onFocusSession={focusSession}
               onToggleDetails={() => setInspectorChoice(layout.inspector === "closed")}
               onCloseInspector={closeInspector}
-              onNewRun={() => setModal("setup")}
               onContinue={() => void continueHistoryRun()}
               onRetryDetail={() => setDetailReload((value) => value + 1)}
             />
@@ -1983,8 +2027,12 @@ export default function GameUI({
               {busy ? "Setting up…" : "Start run"}
             </button>
           </>
-        ) : modal === "end" ? (
-          <EndRunConfirm busy={busy} onConfirm={() => void endShownRun()} />
+        ) : modal === "end" && endTarget ? (
+          <EndRunConfirm
+            runId={endTarget}
+            busy={busy}
+            onConfirm={() => void endRunById(endTarget)}
+          />
         ) : reviewOpen && displayGame ? (
           <ReviewNotice
             unresolved={displayGame.monitor?.status === "unresolved"}

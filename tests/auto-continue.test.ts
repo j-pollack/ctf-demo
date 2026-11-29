@@ -4,6 +4,7 @@ import * as UI from "../app/game-ui";
 
 const { shouldAutoContinue } = UI;
 import type { GameEvent, PublicGame } from "../lib/types";
+import { AUTO_CONTINUE_TEXT, trailingAutoContinues } from "../app/session-ui-state";
 
 const stopped: GameEvent = {
   id: 2,
@@ -49,4 +50,42 @@ test("the stored maximum decides, zero turns disables it, and a failed send stop
   assert.equal(shouldAutoContinue(game, 50, 50), false);
   // The counter set after a failed send is Infinity, which no stored maximum can reach.
   assert.equal(shouldAutoContinue(game, Infinity, 50), false);
+});
+
+const said = (id: number, text: string): GameEvent => ({ id, kind: "user", text });
+const timeout = (id: number): GameEvent => ({ ...stopped, id });
+
+test("the count of automatic continues is read from the transcript, since the last other instruction", () => {
+  assert.equal(AUTO_CONTINUE_TEXT, "Continue.");
+  assert.equal(trailingAutoContinues([]), 0);
+  assert.equal(trailingAutoContinues([said(1, "go"), timeout(2)]), 0);
+  assert.equal(
+    trailingAutoContinues([said(1, "go"), timeout(2), said(3, "Continue."), timeout(4)]),
+    1,
+  );
+  assert.equal(
+    trailingAutoContinues([
+      said(1, "go"),
+      timeout(2),
+      said(3, "Continue."),
+      timeout(4),
+      said(5, "Continue."),
+      timeout(6),
+    ]),
+    2,
+  );
+  // A later instruction of the player's own starts the count again.
+  assert.equal(
+    trailingAutoContinues([
+      said(1, "go"),
+      timeout(2),
+      said(3, "Continue."),
+      timeout(4),
+      said(5, "again"),
+      timeout(6),
+    ]),
+    0,
+  );
+  // An instruction that has not reached the server yet counts as it will.
+  assert.equal(trailingAutoContinues([said(1, "go"), timeout(2), said(-1, "Continue.")]), 1);
 });

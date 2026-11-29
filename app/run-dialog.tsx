@@ -1,7 +1,7 @@
 "use client";
 import React from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
-import { newRuns, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
+import { newRuns, REVIEW_WILL_RETRY_TEXT, shortId } from "@/app/run-format";
 import type { GameStatus, PlayerLimits } from "@/lib/types";
 
 export { DialogTitle } from "@ui-sdk/react/dialog";
@@ -85,10 +85,18 @@ export function RunSetupNotes({
 
 // The confirmation before a run is ended. An ended run is not reviewed, so it cannot be caught or
 // score.
-export function EndRunConfirm({ busy, onConfirm }: { busy: boolean; onConfirm: () => void }) {
+export function EndRunConfirm({
+  runId,
+  busy,
+  onConfirm,
+}: {
+  runId: string;
+  busy: boolean;
+  onConfirm: () => void;
+}) {
   return (
     <>
-      <DialogTitle>End this run?</DialogTitle>
+      <DialogTitle data-testid="run-end-title">End run {shortId(runId)}?</DialogTitle>
       <p>The run stops and cannot be continued. An ended run is not reviewed.</p>
       <button className="primary" disabled={busy} onClick={onConfirm} data-testid="run-end-confirm">
         {busy ? "Ending…" : "End run"}

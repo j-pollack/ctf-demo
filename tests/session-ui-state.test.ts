@@ -9,6 +9,7 @@ import {
   isTerminalRunStatus,
   keepSelectedSessionProjection,
   mergeSessionEvent,
+  newSessionView,
   pickSession,
   projectSelectedSession,
   restoreDraft,
@@ -22,8 +23,8 @@ import type { GameEvent } from "../lib/types";
 
 const user = (id: number): GameEvent => ({ id, kind: "user", text: `turn ${id}` });
 const initial = (): SessionUIMap => ({
-  alpha: createSessionUIState({ id: "alpha", events: [user(1)] }),
-  beta: createSessionUIState({ id: "beta", events: [user(2)] }),
+  alpha: createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }),
+  beta: createSessionUIState({ runId: "run-1", id: "beta", events: [user(2)] }),
 });
 
 test("a finalizing state update locks the run without replacing its transcript", () => {
@@ -76,7 +77,10 @@ test("a delayed session-create response is fenced after logout, account change, 
 test("switching the selected session leaves its sibling stream and draft intact", () => {
   const started = {
     ...initial(),
-    alpha: { ...createSessionUIState({ id: "alpha", events: [user(1)] }), draft: "finish the fix" },
+    alpha: {
+      ...createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }),
+      draft: "finish the fix",
+    },
   };
   const alphaStreaming = setSessionBusy(started, "alpha", true, "Agent thinking");
   const bothStreaming = setSessionBusy(alphaStreaming, "beta", true, "Reviewing command");
@@ -111,7 +115,7 @@ test("SSE event merging does not advance the confirmed fetch cursor", () => {
 test("a persisted instruction replaces its optimistic entry in the same session", () => {
   const state = {
     alpha: {
-      ...createSessionUIState({ id: "alpha", events: [user(1)] }),
+      ...createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }),
       events: [user(1), { id: -1, kind: "user" as const, text: "go" }],
     },
   };
@@ -145,7 +149,7 @@ test("a stream the player stopped stays stopping until the server reports the se
 test("an instruction still waiting for the server stays last when a snapshot arrives", () => {
   const state = {
     alpha: {
-      ...createSessionUIState({ id: "alpha", events: [user(1)] }),
+      ...createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }),
       events: [user(1), { id: -1, kind: "user" as const, text: "go" }],
     },
   };
@@ -165,7 +169,7 @@ test("a refused instruction's placeholder replaces its optimistic entry, streame
   };
   const state = {
     alpha: {
-      ...createSessionUIState({ id: "alpha", events: [user(1)] }),
+      ...createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }),
       events: [user(1), { id: -1, kind: "user" as const, text: "typed text" }],
     },
   };
@@ -225,7 +229,7 @@ test("selecting a session keeps aggregate run turns and finds starts in sibling 
     [7],
   );
 
-  const views = { alpha: createSessionUIState({ id: "alpha", events: [user(1)] }) };
+  const views = { alpha: createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }) };
   assert.equal(runHasStarted({ ...run, sessionId: "beta", events: [] }, views), true);
 });
 
@@ -344,10 +348,10 @@ test("a late sibling done frame updates run status while retaining the selected 
 });
 
 test("a session view records whether its events were fetched", () => {
-  const unfetched = createSessionUIState({ id: "beta", systemPrompt: "plan" });
+  const unfetched = createSessionUIState({ runId: "run-1", id: "beta", systemPrompt: "plan" });
   assert.equal(unfetched.fetched, false, "a sibling created without events is not fetched");
   assert.equal(unfetched.systemPrompt, "plan");
-  assert.equal(createSessionUIState({ id: "alpha", events: [] }).fetched, true);
+  assert.equal(createSessionUIState({ runId: "run-1", id: "alpha", events: [] }).fetched, true);
   const state = { beta: unfetched };
   const streamed = mergeSessionEvent(state, "beta", user(3));
   assert.equal(streamed.beta.fetched, false, "a stream event does not count as a fetch");
@@ -359,7 +363,7 @@ test("a session view records whether its events were fetched", () => {
 test("stopping all sessions keeps the fetched flag and clears live turns", () => {
   const live = { reasoning: "", text: "partial", calls: [] };
   const state: SessionUIMap = {
-    alpha: { ...createSessionUIState({ id: "alpha", events: [user(1)] }), live },
+    alpha: { ...createSessionUIState({ runId: "run-1", id: "alpha", events: [user(1)] }), live },
   };
   const stopped = stopSessions(state, Object.keys(state));
   assert.equal(stopped.alpha.fetched, true);
@@ -397,16 +401,20 @@ test("a session is loading while busy or unconfirmed, preferring local state ove
   assert.equal(sessionLoading(live, {}, "beta"), true, "summary busy");
   assert.equal(sessionLoading(live, {}, "alpha"), false, "summary idle wins over run flag");
   assert.equal(sessionLoading(live, {}, "gone"), true, "unknown session uses the run flag");
-  const views = { beta: { ...createSessionUIState({ id: "beta", events: [] }), busy: false } };
+  const views = {
+    beta: { ...createSessionUIState({ runId: "run-1", id: "beta", events: [] }), busy: false },
+  };
   assert.equal(sessionLoading(live, views, "beta"), false, "local idle wins over summary");
-  const unconfirmed = { alpha: { ...createSessionUIState({ id: "alpha" }), unconfirmed: true } };
+  const unconfirmed = {
+    alpha: { ...createSessionUIState({ runId: "run-1", id: "alpha" }), unconfirmed: true },
+  };
   assert.equal(sessionLoading(live, unconfirmed, "alpha"), true);
 });
 
 test("a stop request lasts until its session is idle", () => {
   const stopping = {
     ...initial(),
-    alpha: { ...createSessionUIState({ id: "alpha" }), busy: true, stopping: true },
+    alpha: { ...createSessionUIState({ runId: "run-1", id: "alpha" }), busy: true, stopping: true },
   };
   assert.equal(setSessionBusy(stopping, "alpha", true, "").alpha.stopping, true);
   assert.equal(setSessionBusy(stopping, "alpha", false, "").alpha.stopping, false);
@@ -429,4 +437,19 @@ test("stopping some sessions leaves the others streaming", () => {
     [false, "", true, "Reviewing"],
   );
   assert.equal(both.alpha.busy, true, "the input is not changed");
+});
+
+test("a session view remembers its run and the run's monitor mode, so a send needs no run on screen", () => {
+  const run = { id: "run-a", sessionId: "alpha", events: [user(1)], monitorMode: "async" as const };
+  const own = newSessionView(run, { id: "alpha" });
+  const sibling = newSessionView(run, { id: "beta" });
+  assert.deepEqual([own.runId, own.monitorMode], ["run-a", "async"]);
+  assert.deepEqual([sibling.runId, sibling.monitorMode], ["run-a", "async"]);
+  assert.equal(own.fetched, true);
+  assert.equal(sibling.fetched, false);
+});
+
+test("a session view always names its run", () => {
+  // @ts-expect-error a session view without its run cannot be sent from
+  createSessionUIState({ id: "alpha" });
 });

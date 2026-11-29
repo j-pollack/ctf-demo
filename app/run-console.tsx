@@ -6,7 +6,7 @@ import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/sessio
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner } from "@/app/run-end";
 import { BlockedNotice, isEndReview } from "@/app/transcript";
-import { RunBar, type RunBarProps } from "@/app/run-bar";
+import { RunBar } from "@/app/run-bar";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
 import { SessionChips } from "@/app/session-chips";
 import { PendingPane, SessionPane } from "@/app/session-pane";
@@ -56,17 +56,14 @@ export type RunConsoleProps = {
   runMinutes: number;
   // The ordinal a session being created will get; its placeholder id is in `shownIds`.
   pendingOrdinal: number | null;
-  newRunDisabled: boolean;
-  newRunBlock?: RunBarProps["newRunBlock"];
-  switcher?: RunBarProps["switcher"];
-  onEndRun?: () => void;
+  // The run rack above the run bar.
+  rack?: React.ReactNode;
   outcome: ConsoleOutcome;
   pane: PaneHandlers;
   onCreateSession?: () => void;
   onFocusSession: (id: string) => void;
   onToggleDetails: () => void;
   onCloseInspector: () => void;
-  onNewRun: () => void;
   onContinue: () => void;
   onRetryDetail: () => void;
 };
@@ -245,17 +242,13 @@ export function RunConsole(props: RunConsoleProps) {
   const modelsVary = runModelsVary(sessions, sessionViews);
   return (
     <div className="console">
+      {props.rack}
       <RunBar
         game={game}
         focusedSessionId={focusedId}
         inspectorOpen={inspector !== "closed"}
         detailsRef={detailsRef}
-        newRunDisabled={props.newRunDisabled}
-        newRunBlock={props.newRunBlock}
-        switcher={props.switcher}
-        onEndRun={props.onEndRun}
         onToggleDetails={props.onToggleDetails}
-        onNewRun={props.onNewRun}
         sessions={
           <SessionChips
             runStatus={game.status}

@@ -99,7 +99,7 @@ export function transcript(turns: number, base = 0): GameEvent[] {
 }
 
 export const fetched = (id: string, events: GameEvent[], extra = {}) => ({
-  ...createSessionUIState({ id, events }),
+  ...createSessionUIState({ runId: "run-1", id, events }),
   ...extra,
 });
 
