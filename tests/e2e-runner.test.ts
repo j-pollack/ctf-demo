@@ -180,7 +180,7 @@ test("A7: the tests are told where the server log and its cursor are", () => {
 
 test("E1: names follow the grammar of the dotenv that Next loads", () => {
   const text = [
-    "FLY_API_TOKEN: colon-form",
+    "API_TOKEN: colon-form",
     "DOTTED.NAME=1",
     "HYPHEN-NAME=1",
     "export EXPORTED_NAME=1",
@@ -189,9 +189,9 @@ test("E1: names follow the grammar of the dotenv that Next loads", () => {
     "# COMMENTED=1",
   ].join("\n");
   assert.deepEqual(envFileNames({ ".env.preview": text }), [
+    "API_TOKEN",
     "DOTTED.NAME",
     "EXPORTED_NAME",
-    "FLY_API_TOKEN",
     "HYPHEN-NAME",
   ]);
 });

@@ -57,8 +57,7 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 
-- Stop creating HTTP or asynchronous runs before reverting to code that predates them. Let a compatible worker finish pending reviews and submissions, or preserve the unresolved status of affected runs. Keep their stored submission transport. Once the Fly worker is shut down, a deployment from before the work route has no worker. Do not roll back past it until a worker is running somewhere.
-- Code from before Vercel Sandbox runs Fly Sprite calls against runs that live in sandboxes, and the reverse. End every open run before rolling back past that release, and again after rolling forward from it.
+- Stop creating HTTP or asynchronous runs before reverting to code that predates them. Let a compatible worker finish pending reviews and submissions, or preserve the unresolved status of affected runs. Keep their stored submission transport. Fly is shut down, so a deployment from before the work route (#74) has no worker, and one from before Vercel Sandbox (#77) has no run environments. Do not roll back past them.
 - Code before `009-monitor-choice` expects a season ID. End active or creating seasonless runs before reverting that far. Their pages remain unreadable to that version.
 - Migration `002-dollar-seasons` preserves the old uncertain charges in `ctf.schema_migrations.billing_backup`. Coordinate any return to a token-based writer with ledger reconciliation. Preserve confirmed charges recorded since migration.
 
@@ -74,19 +73,7 @@ The monitor worker is the route `/api/monitor/work`. It answers 202 at once and 
 
 A deploy does not stop a drain in flight: the old deployment keeps running it until it ends, and its slot lease outlasts it. `npm run monitor:worker` runs one pass against the selected database, for a manual check.
 
-The Fly worker from before this change keeps running from its last deploy, with its `worker_wake` row in `ctf.settings`, until it is shut down by hand. While both run, the shared database claims keep at most eight reviews open at once. Shut Fly down only after the new worker has been seen reviewing in production.
-
-Two Fly apps are left from before this change, and nothing deploys or removes them any more:
-
-- `ctf-monitor-worker`: production's worker. It stays until the new worker has been seen reviewing in production, as the rollback path.
-- `ctf-monitor-worker-preview`: the preview and staging workers. Its machine tagged `staging` still claims jobs on the `preview/staging` database. Until it is destroyed, a staging check does not prove that the work route did the reviews, and it runs old code against new migrations. Destroy it first.
-
-Shutting down Fly means four steps:
-
-1. Destroy the machines of both apps, then the apps.
-2. Delete the GitHub secrets `FLY_API_TOKEN_PROD` and `FLY_API_TOKEN_PREVIEW`.
-3. Delete the `worker_wake` row from `ctf.settings` in production.
-4. Remove the `worker_wake` leak check in `tests/integration/game-rules.test.ts`.
+The Fly workers, both Fly apps and the remaining Sprites were shut down on 2026-11-29. Their GitHub and Vercel tokens and the `worker_wake` setting are gone too. Nothing in this repository talks to Fly any more.
 
 ## Administrator access
 
@@ -126,7 +113,7 @@ Each of the fourteen settings reads a stored admin value first. Without one, it 
 | `CTF_AGENT_EFFORT`                        | `low`      | `low`, `medium`, `high` |
 | `CTF_INVESTIGATOR_EFFORT`                 | `high`     | `low`, `medium`, `high` |
 
-Both the web app and the monitor worker read the variables from Vercel. Until the Fly worker is shut down, it reads Fly secrets, which can differ.
+Both the web app and the monitor worker read the variables from Vercel.
 
 When the settings cannot be read, the landing page and every page under the game layout still render, from the environment values and the defaults. In a real database outage they wait first for the connection pool's 10 second timeout. The play UI then uses the environment value for the session limit and has auto-continue off until the tab reloads. The fallback covers those pages only. No run can start and no spend can be reserved without the database, so the routes, the admin page and the worker do not fall back.
 
