@@ -84,6 +84,9 @@ jobs:
         uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # 1.6
       # Building first keeps the time with no worker to the drain plus the machine's restart.
       - name: Build and push the worker image
+        # A build takes under a minute. Fly's builder has hung after pushing its layers, and
+        # without a limit that held the job until its own limit.
+        timeout-minutes: 10
         run: flyctl deploy --build-only --push --remote-only --image-label "$HEAD_SHA"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PROD }}

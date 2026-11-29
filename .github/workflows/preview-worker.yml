@@ -97,6 +97,9 @@ jobs:
           echo "::add-mask::$uri"
           echo "database-url=$uri" >> "$GITHUB_OUTPUT"
       - name: Build and push the worker image
+        # A build takes under a minute. Fly's builder has hung after pushing its layers, and
+        # without a limit that held the job until its own limit.
+        timeout-minutes: 10
         run: flyctl deploy --build-only --push --remote-only --app "$FLY_APP" --image-label "$SHA"
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PREVIEW }}
