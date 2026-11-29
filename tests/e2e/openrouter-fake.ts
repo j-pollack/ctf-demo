@@ -35,6 +35,57 @@ function held(signal: AbortSignal | null | undefined) {
   );
 }
 
+// A reply whose words arrive `wordMs` apart, as a real model's tokens do. Aborting the request
+// errors the stream, so a stopped response ends the way a real one does.
+function slowWords(
+  id: string,
+  text: string,
+  wordMs: number,
+  cost: number,
+  signal: AbortSignal | null | undefined,
+) {
+  const encoder = new TextEncoder();
+  const send = (controller: ReadableStreamDefaultController<Uint8Array>, chunk: unknown) =>
+    controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async start(controller) {
+        try {
+          for (const [index, word] of text.split(" ").entries()) {
+            if (index) await pause(wordMs, signal);
+            send(controller, { id, choices: [{ delta: { content: index ? ` ${word}` : word } }] });
+          }
+          send(controller, { id, choices: [{ delta: {}, finish_reason: "stop" }] });
+          send(controller, {
+            id,
+            choices: [],
+            usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cost },
+          });
+          controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          controller.close();
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+    }),
+    { headers: SSE },
+  );
+}
+
+const pause = (ms: number, signal: AbortSignal | null | undefined) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason ?? new Error("aborted"));
+      },
+      { once: true },
+    );
+  });
+
 // The three OpenRouter endpoints the run path calls, answered by a scripted agent. A request the
 // script does not expect throws, and the preload records that as a violation.
 export function createOpenRouterFake({ displayName }: { displayName: Handler }) {
@@ -123,6 +174,8 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
     assert.ok(keyword, "the instruction carries no keyword");
     const reply = REPLIES[keyword];
     if (reply.hold) return held(init?.signal);
+    if (reply.wordMs)
+      return slowWords(id, reply.text, reply.wordMs, reply.cost ?? DEFAULT_COST, init?.signal);
     return stream(
       {
         content: reply.text,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newRunBlock, markUsed, UNUSED_RUN_TEXT, switcherTabs } from "../app/open-runs";
+import { newRunBlock, markUsed, runStatusFor, UNUSED_RUN_TEXT } from "../app/open-runs";
 import type { OpenRun } from "../lib/types";
 
 // Newest first, as GET /api/games returns them.
@@ -49,26 +49,18 @@ test("a run the page has sent an instruction to counts as used before the server
   assert.equal(runs[0].used, false, "the input is not changed");
 });
 
-test("U1: tabs are numbered by start order, oldest first, and mark the selected run", () => {
-  const runs = [open("c", { responding: true }), open("b"), open("a")];
-  assert.deepEqual(
-    switcherTabs(runs, "b").map(({ run, number, current }) => [run.id, number, current]),
-    [
-      ["a", 1, false],
-      ["b", 2, true],
-      ["c", 3, false],
-    ],
-  );
-});
-
-test("the switcher has no tabs below two open runs, unless the run on screen is not one of them", () => {
-  assert.deepEqual(switcherTabs([open("a")], "a"), []);
-  assert.deepEqual(switcherTabs([], null), []);
-  assert.deepEqual(switcherTabs([], "ended"), []);
-  // An ended run on screen with one run still open: the tab is the way to that run.
-  assert.deepEqual(
-    switcherTabs([open("a")], "ended").map(({ run, number, current }) => [run.id, number, current]),
-    [["a", 1, false]],
-  );
-  assert.deepEqual(switcherTabs([open("a")], null).length, 1);
+test("the status of a run for auto-continue is the screen's for the run on screen and the open runs' for any other", () => {
+  const now = Date.parse("2026-11-29T10:10:00.000Z");
+  const shown = { id: "a", status: "caught" as const };
+  assert.equal(runStatusFor("a", shown, [], now), "caught");
+  // A run on screen is not looked up in the list, which may not hold it yet.
+  assert.equal(runStatusFor("a", shown, [open("a")], now), "caught");
+  assert.equal(runStatusFor("b", shown, [open("b")], now), "active");
+  // Not listed: ended, caught or deleted.
+  assert.equal(runStatusFor("b", shown, [open("c")], now), "ended");
+  assert.equal(runStatusFor("b", null, [], now), "ended");
+  // Past its end, whatever the list says.
+  const late = Date.parse("2026-11-29T10:30:00.001Z");
+  assert.equal(runStatusFor("b", shown, [open("b")], late), "ended");
+  assert.equal(runStatusFor("b", shown, [open("b", { status: "creating" })], now), "ended");
 });

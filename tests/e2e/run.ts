@@ -70,16 +70,16 @@ async function endable(page: Page, run: OpenRun) {
   return !waiting.endBlockedByGrading;
 }
 
-// Starts a run through the setup dialog, opened from /play or, while a run is open, by its New run
-// button. Open runs stay open, so nothing is replaced. From "any", /play is opened first and the
+// Starts a run through the setup dialog, opened from /play or, while a run is open, by the rack's
+// Start a run control. Open runs stay open, so nothing is replaced. From "any", /play is opened first and the
 // member's open runs decide:
 // - none open: the page opens the dialog itself, so only the confirm button is used. Looking for the
-//   New run button instead would race the dialog's opening.
-// - one open that has had no instruction: New run stays disabled, so that run is used as it is. One
+//   Start a run control instead would race the dialog's opening.
+// - one open that has had no instruction: the start control stays disabled, so that run is used as it is. One
 //   with little time left would end mid-journey, so it is ended through End run first.
 // - `creating`: the app refuses a start, so this fails instead of waiting on a button.
 // - at the cap on open runs: the oldest run that can be ended is ended, and when none can, this fails.
-// - otherwise New run is clicked.
+// - otherwise the start control is clicked.
 // Returns the run's id.
 export async function startRun(page: Page, from: "play" | "run" | "any" = "play") {
   const previous = new URL(page.url()).pathname;
@@ -131,10 +131,63 @@ async function mustEnd(page: Page, runId: string) {
   if (!(await endRunInApp(page, runId))) throw new Error(`Run ${runId} could not be ended.`);
 }
 
-// The New run and End run steps of a member who ends the run on screen: End run, its confirmation,
-// and the page showing the run as ended.
+// The data-state of every ticket in the rack, in the rack's order.
+export async function ticketStates(page: Page) {
+  const tickets = page.getByTestId("run-ticket");
+  return Promise.all((await tickets.all()).map((ticket) => ticket.getAttribute("data-state")));
+}
+
+// Waits for the rack to show exactly these ticket states, in order.
+export async function waitTickets(page: Page, expected: string[], within?: number) {
+  let actual: (string | null)[] = [];
+  await waitFor(
+    `the tickets ${expected.join(", ")}`,
+    async () => {
+      actual = await ticketStates(page);
+      return actual.join() === expected.join();
+    },
+    within,
+  ).catch((error) => {
+    throw new Error(`${error.message} They are ${actual.join(", ")}.`);
+  });
+}
+
+// The ticket of a run, found by the run id the rack puts on it. Waits for the ticket to appear.
+export async function ticketOf(page: Page, runId: string) {
+  const tickets = page.getByTestId("run-ticket");
+  let position = -1;
+  await waitFor(`the ticket of run ${runId}`, async () => {
+    const ids = await Promise.all(
+      (await tickets.all()).map((ticket) => ticket.getAttribute("data-run-id")),
+    );
+    position = ids.indexOf(runId);
+    return position >= 0;
+  });
+  return tickets.nth(position);
+}
+
+// The position in the rack of the ticket for the run on screen.
+async function shownPosition(page: Page) {
+  const tickets = await page.getByTestId("run-ticket").all();
+  for (const [position, ticket] of tickets.entries())
+    if ((await ticket.getAttribute("aria-current")) === "true") return position;
+  throw new Error("No ticket is the run on screen.");
+}
+
+// Opens one of the player's runs from its ticket.
+export async function showRun(page: Page, runId: string) {
+  await (await ticketOf(page, runId)).click();
+  await page.waitForURL(`**/runs/${runId}`);
+}
+
+// The × on the ticket of the run on screen.
+export const shownClose = async (page: Page) =>
+  page.getByTestId("run-ticket-close").nth(await shownPosition(page));
+
+// The End run steps of a member who ends the run on screen: × on its ticket, the confirmation, and
+// the page showing the run as ended. Its ticket stays, as ended.
 export async function endShownRun(page: Page) {
-  await page.getByTestId("run-end").click();
+  await (await shownClose(page)).click();
   await page.getByTestId("run-end-confirm").click();
   await waitStatus(page, "ended");
   // The dialog is modal, so the page is inert until it is gone.
@@ -293,10 +346,14 @@ export async function entries(pane: Locator) {
   );
 }
 
-// Polls until the check holds, within the suite's timeout. For a database row or a directory, which
+// Polls until the check holds, within the suite's timeout or the longer time given. For a database row or a directory, which
 // have no test id to wait on.
-export async function waitFor(what: string, check: () => boolean | Promise<boolean>) {
-  const deadline = Date.now() + TIMEOUT;
+export async function waitFor(
+  what: string,
+  check: () => boolean | Promise<boolean>,
+  within = TIMEOUT,
+) {
+  const deadline = Date.now() + within;
   while (Date.now() < deadline) {
     if (await check()) return;
     await sleep(100);

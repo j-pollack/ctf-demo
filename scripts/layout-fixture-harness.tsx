@@ -65,9 +65,9 @@ function fixture(name: FixtureName): Fixture {
             ],
           },
         }),
-        "session-3": createSessionUIState({ id: "session-3" }),
+        "session-3": createSessionUIState({ runId: "run-1", id: "session-3" }),
         "session-4": {
-          ...createSessionUIState({ id: "session-4" }),
+          ...createSessionUIState({ runId: "run-1", id: "session-4" }),
           error: "Could not load this session.",
         },
       },
@@ -200,7 +200,6 @@ export function Harness({ name, width, choice, dialog, review }: HarnessProps) {
         creatingSession={creating}
         runMinutes={30}
         pendingOrdinal={pendingOrdinal}
-        newRunDisabled={false}
         outcome={{
           detailError: "",
           detailLoading: false,
@@ -225,7 +224,6 @@ export function Harness({ name, width, choice, dialog, review }: HarnessProps) {
         }}
         onToggleDetails={() => setInspectorChoice(layout.inspector === "closed")}
         onCloseInspector={closeInspector}
-        onNewRun={() => setDialogOpen(!!dialog)}
         onContinue={() => {}}
         onRetryDetail={() => {}}
       />

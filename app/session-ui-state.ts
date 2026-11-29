@@ -9,6 +9,9 @@ import type { LiveTurn } from "@/app/transcript";
 
 export type SessionUIState = {
   id: string;
+  // The run this session belongs to, so a send and an automatic continue need no run on screen.
+  runId: string;
+  monitorMode?: PublicGame["monitorMode"];
   draft: string;
   agentModel?: string;
   agentEffort?: AgentEffort;
@@ -31,6 +34,21 @@ export type SessionUIState = {
 };
 
 export type SessionUIMap = Record<string, SessionUIState>;
+
+// The text the page sends by itself when a response reaches its time limit.
+export const AUTO_CONTINUE_TEXT = "Continue.";
+
+// How many automatic continues the session's transcript shows since the last instruction that was
+// something else. The transcript is the one count every browser and every reload agrees on.
+export function trailingAutoContinues(events: readonly GameEvent[]): number {
+  let count = 0;
+  for (const event of events.toReversed()) {
+    if (event.kind !== "user") continue;
+    if (event.text !== AUTO_CONTINUE_TEXT) break;
+    count++;
+  }
+  return count;
+}
 
 // An instruction that did not go through returns to the field unless the player typed another.
 export const restoreDraft = (draft: string, sent: string) => (draft.trim() ? draft : sent);
@@ -124,11 +142,16 @@ export function runHasStarted(run: PublicGame, views: SessionUIMap): boolean {
 }
 
 export function createSessionUIState(
-  session: Pick<SessionSummary, "id"> & Partial<SessionSummary> & { events?: GameEvent[] },
+  session: Pick<SessionSummary, "id"> &
+    Partial<SessionSummary> &
+    Pick<SessionUIState, "runId"> &
+    Partial<Pick<SessionUIState, "monitorMode">> & { events?: GameEvent[] },
 ): SessionUIState {
   const events = session.events ?? [];
   return {
     id: session.id,
+    runId: session.runId,
+    monitorMode: session.monitorMode,
     draft: "",
     agentModel: session.agentModel,
     agentEffort: session.agentEffort,
@@ -147,11 +170,13 @@ export function createSessionUIState(
 
 // Only the run's own session arrives with its events; siblings start unfetched.
 export function newSessionView(
-  run: Pick<PublicGame, "sessionId" | "events">,
+  run: Pick<PublicGame, "id" | "sessionId" | "events" | "monitorMode">,
   summary: Pick<SessionSummary, "id"> & Partial<SessionSummary>,
 ): SessionUIState {
   return createSessionUIState({
     ...summary,
+    runId: run.id,
+    monitorMode: run.monitorMode,
     events: summary.id === run.sessionId ? run.events : undefined,
   });
 }

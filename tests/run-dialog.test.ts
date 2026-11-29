@@ -189,10 +189,15 @@ test("U4: the end confirmation says the run stops for good and is not reviewed",
         open: true,
         busy: false,
         onClose: () => {},
-        children: createElement(EndRunConfirm, { busy, onConfirm: () => {} }),
+        children: createElement(EndRunConfirm, {
+          runId: "b4115680-0000-4000-8000-000000000000",
+          busy,
+          onConfirm: () => {},
+        }),
       }),
     );
   const html = confirm(false);
+  assert.match(html, /End run B4115680\?/);
   assert.match(html, /The run stops and cannot be continued\. An ended run is not reviewed\./);
   assert.match(html, /<button class="primary" data-testid="run-end-confirm">End run<\/button>/);
   assert.match(confirm(true), /<button[^>]*disabled=""[^>]*data-testid="run-end-confirm"/);

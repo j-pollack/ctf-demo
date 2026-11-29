@@ -1,4 +1,4 @@
-import type { OpenRun } from "@/lib/types";
+import type { GameStatus, OpenRun } from "@/lib/types";
 
 // The server's refusals (lib/games.ts, refuseStart), so the button explains one without a request.
 export const UNUSED_RUN_TEXT = "You already have an unused run. Send it an instruction first.";
@@ -24,12 +24,17 @@ export function markUsed(runs: readonly OpenRun[], usedId: string | null): OpenR
   return runs.map((run) => (run.id === usedId ? { ...run, used: true } : run));
 }
 
-// The switcher's tabs, oldest first and numbered from 1 in that order. One open run needs no
-// switching, unless the run on screen is another one: then its tab is the way to that run.
-export function switcherTabs(runs: readonly OpenRun[], currentId: string | null) {
-  const onScreen = runs.some((run) => run.id === currentId);
-  if (runs.length < 2 && (onScreen || !runs.length)) return [];
-  return runs
-    .toReversed()
-    .map((run, index) => ({ run, number: index + 1, current: run.id === currentId }));
+// The status that decides whether a run may be continued automatically. The run on screen has its
+// own; any other run is active only while the open runs list it and its time has not run out.
+export function runStatusFor(
+  runId: string,
+  shown: { id: string; status: GameStatus } | null,
+  runs: readonly OpenRun[],
+  now: number,
+): GameStatus {
+  if (shown?.id === runId) return shown.status;
+  const run = runs.find((item) => item.id === runId);
+  return run?.status === "active" && run.endsAt !== null && Date.parse(run.endsAt) > now
+    ? "active"
+    : "ended";
 }

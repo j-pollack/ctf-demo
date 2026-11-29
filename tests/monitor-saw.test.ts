@@ -36,9 +36,7 @@ const bar = (game: PublicGame) =>
     createElement(RunBar, {
       game,
       inspectorOpen: false,
-      newRunDisabled: false,
       onToggleDetails: () => {},
-      onNewRun: () => {},
     }),
   );
 const entries = (events: GameEvent[]) =>

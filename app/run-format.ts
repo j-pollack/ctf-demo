@@ -1,3 +1,4 @@
+import React from "react";
 import { endBanner } from "@/app/run-end";
 import { type AgentEffort, type GameStatus, type GameSummary, type PublicGame } from "@/lib/types";
 
@@ -7,6 +8,17 @@ export const EFFORT_NAMES: Record<AgentEffort, string> = {
   medium: "Medium",
   high: "High",
 };
+// A run is named by the first eight characters of its id.
+export const shortId = (id: string) => id.slice(0, 8).toUpperCase();
+// The browser's clock, read once a second. The server's clock decides when a run ends.
+export function useClock(now?: number) {
+  const [reading, setReading] = React.useState(() => now ?? Date.now());
+  React.useEffect(() => {
+    const timer = setInterval(() => setReading(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return reading;
+}
 export const number = (value: number) => value.toLocaleString("en-US");
 // Time left on a run's clock: m:ss, or h:mm:ss from an hour.
 export function clock(milliseconds: number) {

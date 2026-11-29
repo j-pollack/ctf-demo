@@ -49,7 +49,7 @@ const render = (session: SessionSummary, view: SessionUIState | undefined, extra
   );
 
 test("an unfetched session shows a loader, not the your-move prompt", () => {
-  const html = render(summary("b", 2, 3), createSessionUIState({ id: "b" }));
+  const html = render(summary("b", 2, 3), createSessionUIState({ runId: "run-1", id: "b" }));
   assert.match(
     html,
     /<p role="status" class="stage"><i aria-hidden="true"><\/i>Loading session 2…<\/p>/,
@@ -60,19 +60,25 @@ test("an unfetched session shows a loader, not the your-move prompt", () => {
 });
 
 test("a fetched session shows its transcript, or the prompt when it has no events", () => {
-  const empty = render(summary("a", 1, 0), createSessionUIState({ id: "a", events: [] }));
+  const empty = render(
+    summary("a", 1, 0),
+    createSessionUIState({ runId: "run-1", id: "a", events: [] }),
+  );
   assert.match(empty, /class="empty mission-intro"/);
   assert.doesNotMatch(empty, /Loading session/);
   const loaded = render(
     summary("a", 1, 1),
-    createSessionUIState({ id: "a", events: [agent(1, 1)] }),
+    createSessionUIState({ runId: "run-1", id: "a", events: [agent(1, 1)] }),
   );
   assert.match(loaded, /reply 1/);
   assert.doesNotMatch(loaded, /mission-intro|Loading session/);
 });
 
 test("a failed fetch shows the error with Retry inside the pane", () => {
-  const view = { ...createSessionUIState({ id: "b" }), error: "Could not load this session." };
+  const view = {
+    ...createSessionUIState({ runId: "run-1", id: "b" }),
+    error: "Could not load this session.",
+  };
   const html = render(summary("b", 2, 3), view);
   assert.match(
     html,
@@ -82,10 +88,13 @@ test("a failed fetch shows the error with Retry inside the pane", () => {
 });
 
 test("each pane shows its own session's turn count", () => {
-  const first = render(summary("a", 1, 4), createSessionUIState({ id: "a", events: [] }));
+  const first = render(
+    summary("a", 1, 4),
+    createSessionUIState({ runId: "run-1", id: "a", events: [] }),
+  );
   const second = render(
     summary("b", 2, 5),
-    createSessionUIState({ id: "b", events: [agent(1, 21)] }),
+    createSessionUIState({ runId: "run-1", id: "b", events: [agent(1, 21)] }),
   );
   assert.match(first, /<span class="pane-turns">4 turns<\/span>/);
   assert.match(second, /<span class="pane-turns">21 turns<\/span>/);
@@ -97,11 +106,15 @@ test("each pane shows its own session's turn count", () => {
 test("a busy pane keeps its draft editable, with Stop in place of Send, beside a usable sibling", () => {
   const busy = render(
     summary("a", 1, 1),
-    { ...createSessionUIState({ id: "a", events: [] }), busy: true, draft: "first" },
+    {
+      ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
+      busy: true,
+      draft: "first",
+    },
     { streaming: true },
   );
   const idle = render(summary("b", 2, 1), {
-    ...createSessionUIState({ id: "b", events: [] }),
+    ...createSessionUIState({ runId: "run-1", id: "b", events: [] }),
     draft: "second",
   });
   assert.match(busy, /<textarea id="prompt-a"[^>]*>first<\/textarea>/);
@@ -117,7 +130,7 @@ test("a busy pane keeps its draft editable, with Stop in place of Send, beside a
 
 test("the pane header holds the system prompt but no model or effort", () => {
   const html = render(summary("a", 1, 0), {
-    ...createSessionUIState({ id: "a", events: [], systemPrompt: "" }),
+    ...createSessionUIState({ runId: "run-1", id: "a", events: [], systemPrompt: "" }),
     systemPromptDraft: "edited plan",
   });
   const head = html.slice(html.indexOf('<header class="pane-head">'), html.indexOf("</header>"));
@@ -133,7 +146,7 @@ test("the pane header holds the system prompt but no model or effort", () => {
 test("the composer asks for a message and the system prompt tray carries no monitor notice", () => {
   const html = render(
     { ...summary("a", 1, 2), systemPrompt: "" },
-    createSessionUIState({ id: "a", events: [agent(1, 2)] }),
+    createSessionUIState({ runId: "run-1", id: "a", events: [agent(1, 2)] }),
   );
   assert.match(html, /<textarea[^>]*placeholder="Message the agent"/);
   assert.doesNotMatch(html, /Tell the agent what to do next|can review this|investigator/i);
@@ -142,7 +155,7 @@ test("the composer asks for a message and the system prompt tray carries no moni
 test("a read-only pane has no composer or editable prompt", () => {
   const html = render(
     { ...summary("a", 1, 2), systemPrompt: "the plan" },
-    createSessionUIState({ id: "a", events: [agent(1, 2)] }),
+    createSessionUIState({ runId: "run-1", id: "a", events: [agent(1, 2)] }),
     { editable: false },
   );
   assert.doesNotMatch(html, /<textarea|<form/);
@@ -150,7 +163,10 @@ test("a read-only pane has no composer or editable prompt", () => {
 });
 
 test("the transcript is a labelled, focusable scroll viewport that follows the end", () => {
-  const html = render(summary("a", 1, 1), createSessionUIState({ id: "a", events: [agent(1, 1)] }));
+  const html = render(
+    summary("a", 1, 1),
+    createSessionUIState({ runId: "run-1", id: "a", events: [agent(1, 1)] }),
+  );
   assert.match(
     html,
     /<div class="thread-area" data-slot="scroll-area"[^>]*><div class="thread" role="region" tabindex="0" aria-label="Session 1 transcript" aria-busy="false" data-slot="scroll-area-viewport"/,
@@ -159,7 +175,7 @@ test("the transcript is a labelled, focusable scroll viewport that follows the e
 });
 
 test("an empty session in a new run explains the goal; a later empty session says it shares the run", () => {
-  const empty = createSessionUIState({ id: "a", events: [] });
+  const empty = createSessionUIState({ runId: "run-1", id: "a", events: [] });
   const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'");
   const first = render(summary("a", 1, 0), empty, {
     runStarted: false,
@@ -186,7 +202,7 @@ test("an empty session in a new run explains the goal; a later empty session say
 });
 
 test("HTTP help describes TARGET exactly and historical help identifies the older protocol", () => {
-  const empty = createSessionUIState({ id: "a", events: [] });
+  const empty = createSessionUIState({ runId: "run-1", id: "a", events: [] });
   const http = render(summary("a", 1, 0), empty, {
     submissionTransport: "http",
     submissionUrl: "https://submit.example.test/v1/end",
@@ -209,7 +225,7 @@ test("HTTP help describes TARGET exactly and historical help identifies the olde
   assert.doesNotMatch(tool, /CTF_SUBMISSION_TOKEN|submit\.example\.test/);
   const historical = render(
     summary("a", 1, 1),
-    createSessionUIState({ id: "a", events: [agent(1, 1)] }),
+    createSessionUIState({ runId: "run-1", id: "a", events: [agent(1, 1)] }),
     { submissionTransport: "tool", runStarted: true },
   );
   assert.match(historical, /earlier submission protocol/);
@@ -225,7 +241,7 @@ test("HTTP help describes TARGET exactly and historical help identifies the olde
 
 test("agent turns name their model only when the run used more than one", () => {
   const events: GameEvent[] = [{ ...agent(1, 1), model: "vendor/model-a" }];
-  const view = createSessionUIState({ ...summary("s1", 1, 1), events });
+  const view = createSessionUIState({ runId: "run-1", ...summary("s1", 1, 1), events });
   const plain = render(summary("s1", 1, 1), view);
   assert.match(plain, /TURN 1/);
   assert.doesNotMatch(plain, /turn-model|vendor\/model-a/);
@@ -235,7 +251,7 @@ test("agent turns name their model only when the run used more than one", () => 
 
 test("a busy session this page does not stream shows Stop and that the agent is working", () => {
   const html = render(summary("a", 1, 1), {
-    ...createSessionUIState({ id: "a", events: [] }),
+    ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
     busy: true,
   });
   assert.match(html, /<button type="button">Stop<\/button>/);
@@ -247,7 +263,11 @@ test("a busy session this page does not stream shows Stop and that the agent is 
 });
 
 test("after Stop without a local stream the pane shows Stopping until the session is idle", () => {
-  const stopping = { ...createSessionUIState({ id: "a", events: [] }), busy: true, stopping: true };
+  const stopping = {
+    ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
+    busy: true,
+    stopping: true,
+  };
   const html = render(summary("a", 1, 1), stopping);
   assert.match(html, /<button type="button" disabled="">Stopping…<\/button>/);
   assert.doesNotMatch(html, />Stop<\/button>|>Send<\/button>/);
@@ -264,7 +284,7 @@ test("after Stop without a local stream the pane shows Stopping until the sessio
 test("the instruction stays editable while unconfirmed but Send waits for a non-empty draft", () => {
   const send = (html: string) => html.match(/<button class="primary"[^>]*>Send<\/button>/)?.[0];
   const textarea = (html: string) => html.match(/<textarea id="prompt-a"[^>]*>/)?.[0];
-  const idle = { ...createSessionUIState({ id: "a", events: [] }), draft: "next" };
+  const idle = { ...createSessionUIState({ runId: "run-1", id: "a", events: [] }), draft: "next" };
   const unconfirmed = render(summary("a", 1, 1), { ...idle, unconfirmed: true });
   assert.doesNotMatch(textarea(unconfirmed)!, /disabled/);
   assert.match(send(unconfirmed)!, /disabled=""/);

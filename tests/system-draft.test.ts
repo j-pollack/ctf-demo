@@ -34,9 +34,9 @@ test("a whitespace-only draft counts as empty, matching what the server stores",
 
 test("each session's draft follows its own stored prompt only while untouched", () => {
   const views = {
-    alpha: createSessionUIState({ id: "alpha", systemPrompt: "old" }),
+    alpha: createSessionUIState({ runId: "run-1", id: "alpha", systemPrompt: "old" }),
     beta: {
-      ...createSessionUIState({ id: "beta", systemPrompt: "old" }),
+      ...createSessionUIState({ runId: "run-1", id: "beta", systemPrompt: "old" }),
       systemPromptDraft: "mine",
     },
   };

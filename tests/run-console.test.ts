@@ -27,7 +27,6 @@ const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConso
   creatingSession: false,
   runMinutes: 30,
   pendingOrdinal: null,
-  newRunDisabled: false,
   outcome: {
     detailError: "",
     detailLoading: false,
@@ -47,7 +46,6 @@ const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConso
   onFocusSession: noop,
   onToggleDetails: noop,
   onCloseInspector: noop,
-  onNewRun: noop,
   onContinue: noop,
   onRetryDetail: noop,
   ...extra,
@@ -233,7 +231,10 @@ test("an unfetched pane shows its loader beside loaded panes", () => {
   const game = run(sessions(2));
   const base = props(game);
   const html = render(game, {
-    sessionViews: { ...base.sessionViews, "session-2": createSessionUIState({ id: "session-2" }) },
+    sessionViews: {
+      ...base.sessionViews,
+      "session-2": createSessionUIState({ runId: "run-1", id: "session-2" }),
+    },
   });
   assert.match(html, /Loading session 2…/);
   assert.equal(count(html, /mission-intro/g), 0);
@@ -280,7 +281,7 @@ test("only an overlay inspector has a footer, and it only closes the inspector",
   );
 });
 
-test("New run is offered once, in the run bar, whatever the run state or inspector mode", () => {
+test("the run bar offers neither New run nor End run, whatever the run state or inspector mode", () => {
   const caught = run(sessions(2), {
     status: "caught",
     caughtSessionOrdinal: 1,
@@ -292,10 +293,16 @@ test("New run is offered once, in the run bar, whatever the run state or inspect
     render(caught),
     render(caught, { inspector: "overlay" }),
   ]) {
-    assert.equal((html.match(/>New run<\/button>/g) ?? []).length, 1);
-    const bar = html.slice(html.indexOf('class="run-actions"'), html.indexOf('class="workbench"'));
-    assert.match(bar, /class="new-run"[^>]*>New run<\/button>/);
+    assert.doesNotMatch(html, /New run|End run|class="new-run"|class="end-run"/);
   }
+});
+
+test("the rack sits above the run bar", () => {
+  const html = render(run(sessions(2)), { rack: "<RACK>" });
+  assert.ok(
+    html.indexOf("&lt;RACK&gt;") >= 0 &&
+      html.indexOf("&lt;RACK&gt;") < html.indexOf('class="run-bar"'),
+  );
 });
 
 test("the current chip and the focused pane always name the same session while one is pending", () => {

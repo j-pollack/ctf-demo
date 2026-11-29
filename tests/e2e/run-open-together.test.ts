@@ -9,10 +9,13 @@ import {
   memberWithName,
   runScripted,
   runStatus,
+  showRun,
   startRun,
+  ticketOf,
   waitFor,
   waitForReviews,
   waitIdle,
+  waitTickets,
 } from "./run";
 import { baseUrl, pool } from "./stack";
 
@@ -49,40 +52,37 @@ journey(
   async ({ page }) => {
     await memberWithName(page, "r13");
     const pane = page.getByTestId("session-pane");
-    const tabs = page.getByTestId("run-switcher-tab");
     const newRun = page.getByTestId("run-new");
-    const waitForTabs = (count: number) =>
-      waitFor(`${count} open runs in the switcher`, async () => (await tabs.count()) === count);
     const runs: string[] = [];
     try {
       runs.push(await startRun(page));
       const [first] = runs;
       await runScripted(pane, "list");
-      assert.equal(await page.getByTestId("run-switcher").count(), 0, "one open run, no switcher");
-      assert.equal(await page.getByTestId("run-end").isEnabled(), true);
+      // The rack shows the first run from the start, with room for more.
+      await waitTickets(page, ["waiting"]);
+      await waitForAttribute(page.getByTestId("run-ticket").first(), "aria-current", "true");
+      await waitForAttribute(newRun, "data-state", "ready");
 
-      // U1: New run from a used run opens a second run, and the first stays open.
+      // U1: Start a run from a used run opens a second run, and the first stays open.
       runs.push(await startRun(page, "run"));
       const second = runs[1];
-      await waitForTabs(2);
+      await waitTickets(page, ["waiting", "new"]);
       assert.equal(await runStatus(first), "active");
       assert.equal(await runStatus(second), "active");
-      // U3: the second run has had no instruction, so New run is disabled and says why.
+      // U3: the second run has had no instruction, so starting another is disabled and says why.
       await waitForAttribute(newRun, "data-state", "unused");
       assert.equal(await newRun.isDisabled(), true);
 
       // U2: a response in the second run goes on while the first is on screen.
       await startLongResponse(page, second, 1);
-      await tabs.nth(0).click();
-      await page.waitForURL(`**/runs/${first}`);
-      await waitForAttribute(tabs.nth(0), "aria-current", "true");
-      await waitForAttribute(tabs.nth(1), "data-state", "responding");
+      await showRun(page, first);
+      await waitForAttribute(await ticketOf(page, first), "aria-current", "true");
+      await waitTickets(page, ["waiting", "working"]);
 
-      // U2b: New run while the second run responds does not stop that response.
+      // U2b: Start a run while the second run responds does not stop that response.
       runs.push(await startRun(page, "run"));
       const third = runs[2];
-      await waitForTabs(3);
-      await waitForAttribute(tabs.nth(1), "data-state", "responding");
+      await waitTickets(page, ["waiting", "working", "new"]);
       await runScripted(pane, "list");
       // U3: three used runs are open, which is the limit.
       await waitForAttribute(newRun, "data-state", "cap");
@@ -92,22 +92,20 @@ journey(
         assert.equal(errors, 0, "the response was cut off");
         return finished === 1;
       });
-      await waitForAttribute(tabs.nth(1), "data-state", "idle");
+      await waitTickets(page, ["waiting", "waiting", "waiting"]);
 
       // U2: its events show when the player switches back.
-      await tabs.nth(1).click();
-      await page.waitForURL(`**/runs/${second}`);
+      await showRun(page, second);
       await pane.getByTestId("transcript-entry").filter({ hasText: AFTER_TOOL_TEXT }).waitFor();
       await waitIdle(pane);
 
       // U2b: ending the run on screen does not stop a response in another open run, and U4: End
-      // run frees a place.
+      // run frees a place. The ended run keeps its ticket, in place.
       await startLongResponse(page, second, 1);
-      await tabs.nth(0).click();
-      await page.waitForURL(`**/runs/${first}`);
+      await showRun(page, first);
       await endShownRun(page);
       assert.equal(await runStatus(first), "ended");
-      await waitForTabs(2);
+      await waitTickets(page, ["ended", "working", "waiting"]);
       await waitForAttribute(newRun, "data-state", "ready");
       await waitFor("the second run's response to finish", async () => {
         const { finished, errors } = await finishedResponses(second);
@@ -120,19 +118,15 @@ journey(
       // Play opens the newest open run, not the ended one on screen.
       await page.getByTestId("nav-play").click();
       await page.waitForURL("**/play");
-      await waitForAttribute(tabs.nth(1), "aria-current", "true");
-      assert.equal(await tabs.count(), 2);
+      await waitForAttribute(await ticketOf(page, third), "aria-current", "true");
+      await waitTickets(page, ["ended", "waiting", "waiting"]);
 
-      // With one run left open, the ended run on screen still shows the way to it.
-      await tabs.nth(0).click();
-      await page.waitForURL(`**/runs/${second}`);
+      // With one run left open, the ended runs on screen still show the way to it.
+      await showRun(page, second);
       await waitIdle(pane);
       await endShownRun(page);
-      await waitForTabs(1);
-      await tabs.nth(0).click();
-      await page.waitForURL(`**/runs/${third}`);
-      // The last open run is on screen, so there is nothing left to switch between.
-      await waitForTabs(0);
+      await waitTickets(page, ["ended", "ended", "waiting"]);
+      await showRun(page, third);
       for (const run of runs) await waitForReviews(run);
     } finally {
       for (const run of runs) await endRun(run);
@@ -147,7 +141,7 @@ journey("R14: the open runs are read again at most every 10 seconds", async ({ p
     runs.push(await startRun(page));
     await runScripted(page.getByTestId("session-pane"), "list");
     runs.push(await startRun(page, "run"));
-    await page.getByTestId("run-switcher-tab").nth(1).waitFor();
+    await page.getByTestId("run-ticket").nth(1).waitFor();
     // The run on screen polls every 3 seconds, and each poll used to read the open runs too.
     let reads = 0;
     page.on("request", (request) => {
@@ -166,7 +160,6 @@ journey(
   async ({ page, expectFailure }) => {
     await memberWithName(page, "r15");
     const pane = page.getByTestId("session-pane");
-    const tabs = page.getByTestId("run-switcher-tab");
     const runs: string[] = [];
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -177,7 +170,7 @@ journey(
       runs.push(await startRun(page, "run"));
       const [first, second] = runs;
       expectFailure(409, `/api/games/${second}/prompt`);
-      await page.getByTestId("run-switcher-tab").nth(1).waitFor();
+      await (await ticketOf(page, second)).waitFor();
       const { rows } = await pool().query(
         `SELECT id FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1`,
         [second],
@@ -215,8 +208,7 @@ journey(
       });
 
       // Leave the run before the held instruction's headers arrive.
-      await tabs.nth(0).click();
-      await page.waitForURL(`**/runs/${first}`);
+      await showRun(page, first);
       const answered = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
@@ -226,8 +218,7 @@ journey(
       assert.equal((await answered).status(), 409);
 
       // The refusal was recorded for the run left behind: its draft comes back, with no echo.
-      await tabs.nth(1).click();
-      await page.waitForURL(`**/runs/${second}`);
+      await showRun(page, second);
       const instruction = pane.getByTestId("session-instruction");
       await waitFor("the refused instruction to return to the field", async () =>
         (await instruction.inputValue()).includes(prompt),
