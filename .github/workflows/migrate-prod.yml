@@ -38,7 +38,7 @@ jobs:
     name: migrate prod
     # A failed or cancelled staging check skips this job and, through it, the promotion.
     needs: staging
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    if: needs.staging.result == 'success' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
