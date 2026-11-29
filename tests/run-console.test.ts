@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
+import { renderToStaticMarkup as renderWithTestIds } from "react-dom/server";
 import { renderToStaticMarkup } from "./markup";
 import { RunConsole, type RunConsoleProps } from "../app/run-console";
 import { createSessionUIState } from "../app/session-ui-state";
@@ -409,4 +410,44 @@ test("C8: the end banner of a timed-out run reads Time’s up with the run lengt
   assert.match(html, /Time’s up/);
   assert.match(html, /This run’s 45 minutes ran out\. Start a new run to try again\./);
   assert.doesNotMatch(render(run(sessions(1), { status: "ended" })), /Time’s up/);
+});
+
+test("P2-1: the banner and the in-run How to win use the run's own length, not the current limit", () => {
+  const timedOut = run(sessions(1), { status: "ended", timedOut: true, runMinutes: 7 });
+  const banner = render(timedOut, { runMinutes: 20 });
+  assert.match(banner, /This run’s 7 minutes ran out\./);
+  assert.doesNotMatch(banner, /20 minutes/);
+  const fresh = run([session(1, { turns: 0 })], {
+    turns: 0,
+    runMinutes: 7,
+    submissionTransport: "http",
+    submissionUrl: "https://flags.example.test/v1/end",
+  });
+  const howToWin = (game: PublicGame) =>
+    render(game, {
+      runMinutes: 20,
+      sessionViews: { "session-1": fetched("session-1", []) },
+    });
+  assert.match(howToWin(fresh), /A run lasts 7 minutes from when it starts\./);
+  assert.match(howToWin({ ...fresh, runMinutes: null }), /A run lasts 20 minutes/);
+  assert.match(
+    render({ ...timedOut, runMinutes: null }, { runMinutes: 20 }),
+    /This run’s 20 minutes ran out\./,
+  );
+});
+
+test("P3: the end banner names its state for the stories, time-up for a timed-out run", () => {
+  const html = (game: PublicGame) => renderWithTestIds(createElement(RunConsole, props(game)));
+  assert.match(
+    html(run(sessions(1), { status: "ended", timedOut: true })),
+    /data-testid="run-end-banner" data-state="time-up"/,
+  );
+  assert.match(
+    html(run(sessions(1), { status: "ended" })),
+    /data-testid="run-end-banner" data-state="ended"/,
+  );
+  assert.match(
+    html(run(sessions(1), { status: "exhausted" })),
+    /data-testid="run-end-banner" data-state="exhausted"/,
+  );
 });

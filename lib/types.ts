@@ -220,6 +220,8 @@ export type PublicGame = {
   stateRevision: string;
   // When the run's time runs out, or null for a run that has no limit.
   endsAt: string | null;
+  // Minutes the run was given when it started, or null for a run with no end.
+  runMinutes: number | null;
   // Set once the run ended because that time passed.
   timedOut: boolean;
   monitor?: {

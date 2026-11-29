@@ -114,7 +114,7 @@ function OutcomeStrip({
           ? { correct: game.submissionCorrect, submissionTransport: "http" }
           : events.findLast((event) => event.kind === "submit"),
         game.endReason,
-        game.timedOut ? { runMinutes } : undefined,
+        game.timedOut ? { runMinutes: game.runMinutes ?? runMinutes } : undefined,
       )
     : null;
   return (
@@ -142,7 +142,11 @@ function OutcomeStrip({
         />
       )}
       {banner && (
-        <div className={banner.className}>
+        <div
+          className={banner.className}
+          data-testid="run-end-banner"
+          data-state={game.timedOut ? "time-up" : game.status}
+        >
           <h2>{banner.heading}</h2>
           <p>
             {banner.win
@@ -318,7 +322,7 @@ export function RunConsole(props: RunConsoleProps) {
                 submissionTransport={game.submissionTransport}
                 submissionUrl={game.submissionUrl}
                 rules={game.rules}
-                runMinutes={props.runMinutes}
+                runMinutes={game.runMinutes ?? props.runMinutes}
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}

@@ -169,6 +169,23 @@ test("A run ends when its time is up unless an upload reached it first", async (
     },
   );
 
+  await t.test(
+    "P2-1: a run reports the minutes it was given, whatever the limit is now",
+    async () => {
+      const given = await seed({ endsAt: "+7 minutes" });
+      await pool.query(
+        "INSERT INTO ctf.settings(key,value) VALUES('run_minutes','20') ON CONFLICT (key) DO UPDATE SET value='20'",
+      );
+      try {
+        const game = await read(given.gameId);
+        assert.equal(game.runMinutes, 7);
+        assert.equal((await read((await seed()).gameId)).runMinutes, null);
+      } finally {
+        await pool.query("DELETE FROM ctf.settings WHERE key='run_minutes'");
+      }
+    },
+  );
+
   await t.test("C2: a run with no end, or one still ahead, is never ended", async () => {
     const open = await seed();
     const ahead = await seed({ endsAt: "+5 minutes" });

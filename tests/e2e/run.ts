@@ -36,11 +36,15 @@ async function latestRun(page: Page) {
   return result.body.game as {
     id: string;
     status: string;
+    endsAt: string | null;
     turns: number;
     events: { id: number; kind: string }[];
     sessions: { turns: number; busy: boolean }[];
   } | null;
 }
+
+// A run with less time left than this is not reused: it could end during the journey.
+const MIN_REUSE_MS = 15 * 60_000;
 
 // Starts a run through the setup dialog, opened from /play or, while a run is open, by its New run
 // button. From "any", /play is opened first and the member's latest run decides, as the page does
@@ -66,8 +70,17 @@ export async function startRun(page: Page, from: "play" | "run" | "any" = "play"
         game.turns > 0 ||
         game.events.some((event) => event.id > 0 && event.kind === "user") ||
         game.sessions.some((session) => session.turns > 0 || session.busy);
-      if (!started) return game.id;
-      await page.getByTestId("run-new").click();
+      const shortOfTime = !!game.endsAt && Date.parse(game.endsAt) - Date.now() < MIN_REUSE_MS;
+      if (!started && !shortOfTime) return game.id;
+      if (started) await page.getByTestId("run-new").click();
+      else {
+        // New run is disabled until an instruction, and this run would end mid-journey. A run the
+        // member never used is the test's own setup, so it is ended in SQL and /play opens the dialog.
+        await pool().query(`UPDATE ctf.games SET status='ended' WHERE id=$1 AND status='active'`, [
+          game.id,
+        ]);
+        await page.goto("/play");
+      }
     }
   }
   await confirm.click();

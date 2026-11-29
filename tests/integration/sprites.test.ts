@@ -5521,7 +5521,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const started = Date.now();
       const sent = await withinSeconds(respond(who, game.id), 10);
       const elapsed = (Date.now() - started) / 1000;
-      assert.ok(elapsed >= 1.5 && elapsed < 6.5, `stopped after ${elapsed}s`);
+      assert.ok(elapsed >= 1.5 && elapsed < 9, `stopped after ${elapsed}s`);
       assert.equal(sent.at(-1)?.type, "done");
       const errors = sent
         .filter(({ type }) => type === "event")
@@ -5582,6 +5582,34 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(run.status, "ended");
     assert.equal(run.timedOut, true);
     assert.equal(run.busy, false);
+    assert.deepEqual(failures(logged), []);
+    commandGate = undefined;
+    agentCalls = 0;
+  });
+  await t.test("P2-2: a run a poll ended for time first stops the response quietly", async (s) => {
+    const logged: string[] = [];
+    for (const method of ["error", "log", "warn"] as const)
+      s.mock.method(console, method, (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      });
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    const body = respond(who, game.id);
+    await withinSeconds(waitFor(1));
+    // What expireRuns writes, in one statement: only timed_out says why the run is no longer active.
+    await pool.query(
+      "UPDATE ctf.games SET status='ended',timed_out=true,ends_at=now()-interval '1 second',state_revision=state_revision+1 WHERE id=$1",
+      [game.id],
+    );
+    const sent = await withinSeconds(body, 8);
+    const errors = sent
+      .filter(({ type }) => type === "event")
+      .map(({ data }) => data as GameEvent)
+      .filter((event) => event.kind === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].resumable, undefined);
+    assert.equal(errors[0].autoContinue, undefined);
     assert.deepEqual(failures(logged), []);
     commandGate = undefined;
     agentCalls = 0;

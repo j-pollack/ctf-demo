@@ -283,6 +283,7 @@ export async function publicGame(
   } = await db.query<{
     status: GameStatus;
     ends_at: Date | null;
+    run_minutes: number | null;
     timed_out: boolean;
     monitor_mode: "legacy" | "async";
     state_revision: string;
@@ -301,7 +302,7 @@ export async function publicGame(
     submission_pending: boolean;
     submitted_flag_correct: boolean | null;
   }>(
-    `SELECT g.status,g.ends_at,g.timed_out,g.monitor_mode,g.state_revision::text,g.finalization_error,g.submitted_flag_correct,
+    `SELECT g.status,g.ends_at,(extract(epoch FROM g.ends_at-g.created_at)/60)::int AS run_minutes,g.timed_out,g.monitor_mode,g.state_revision::text,g.finalization_error,g.submitted_flag_correct,
       EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NULL) AS submission_pending,
       EXISTS(SELECT 1 FROM ctf.sprite_operations o
         WHERE o.game_id=g.id AND o.kind='command' AND o.status='unknown') AS settling_command,
@@ -418,6 +419,7 @@ export async function publicGame(
     }),
     stateRevision: monitorState.state_revision,
     endsAt: monitorState.ends_at?.toISOString() ?? null,
+    runMinutes: monitorState.run_minutes,
     timedOut: monitorState.timed_out,
     ...(monitor && { monitor }),
     ...(unverified && {

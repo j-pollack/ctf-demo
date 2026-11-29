@@ -144,3 +144,26 @@ if (!realStack)
       }
     },
   );
+
+// An open run that would end during the journey is not reused: the gate starts a new one.
+if (!realStack)
+  journey("G4: the gate does not reuse an open run with little time left", async ({ page }) => {
+    const email = await memberWithName(page, "g4");
+    const first = await startRun(page);
+    try {
+      await pool().query(`UPDATE ctf.games SET ends_at=now()+interval '5 minutes' WHERE id=$1`, [
+        first,
+      ]);
+      await gate(page);
+      const { rows } = await pool().query(
+        `SELECT g.id, g.status FROM ctf.games g JOIN ctf."user" u ON u.id=g.owner_id
+         WHERE u.email=$1 ORDER BY g.created_at`,
+        [email],
+      );
+      assert.equal(rows.length, 2, "the member has two runs");
+      assert.equal(rows[0].id, first);
+      assert.equal(rows[0].status, "ended", "the short run was replaced");
+    } finally {
+      await endRun(first);
+    }
+  });

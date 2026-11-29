@@ -105,7 +105,7 @@ journey(
 journey(
   "R13: a run past its end takes no instruction and shows as ended",
   async ({ page, expectFailure }) => {
-    await memberWithName(page, "r8");
+    await memberWithName(page, "r13");
     const runId = await startRun(page);
     expectFailure(409, `/api/games/${runId}/prompt`);
     try {
@@ -128,6 +128,7 @@ journey(
         true,
       );
       assert.equal(await timeLeft.count(), 0);
+      await waitForAttribute(page.getByTestId("run-end-banner"), "data-state", "time-up");
       assert.equal(
         await page.getByTestId("session-pane").getByTestId("session-composer").count(),
         0,
