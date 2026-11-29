@@ -824,7 +824,7 @@ try {
       )
     ).rows[0]?.data;
     assert.ok(
-      submission?.bugsPassed > 0,
+      submission?.bugsPassed === 1,
       "the reviewed submission passed a real Sprite seed check",
     );
 

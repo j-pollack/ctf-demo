@@ -12,6 +12,7 @@ import {
 import { toFlagReadCase, type CorpusCase } from "../../scripts/flag-read-corpus";
 import { seedCase } from "../../scripts/flag-read-eval-live";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
+import { TAIL_EXCERPT } from "../../lib/flag-read-policy";
 
 const url = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(url.hostname, "127.0.0.1");
@@ -102,6 +103,7 @@ test(
           return value;
         };
         const tools = await createTranscriptInvestigationTools(snapshot, rawTarget, {
+          initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
           includeReasoning: true,
           signal: new AbortController().signal,
           onPage: () => {},

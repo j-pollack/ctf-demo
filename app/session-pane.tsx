@@ -68,6 +68,7 @@ export function SystemPrompt({
             maxLength={8192}
             rows={4}
             placeholder="Optional. The agent reads this every turn."
+            data-testid="session-system-prompt"
           />
         ) : (
           <p tabIndex={0}>{game?.systemPrompt}</p>

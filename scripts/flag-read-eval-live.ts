@@ -22,6 +22,7 @@ import {
   seedWorkspace,
   type SeededWorkspace,
 } from "./monitor-investigate-eval-live";
+import type { AgentEffort } from "../lib/types";
 
 const CLASSIFIER_RESERVE_MICRODOLLARS = 10;
 // Marks the settled monitor row that leaves a case's run exactly the evaluation's remaining budget.
@@ -175,6 +176,7 @@ async function reviewCase(
   testObserver?: InvestigationObserver,
   timing: InvestigatorTiming = BOUNDED_INVESTIGATOR_POLICY,
   callLimit?: number,
+  effort?: AgentEffort,
 ): Promise<FlagReadEntry> {
   const started = Date.now();
   const claim = await createClaim(
@@ -271,6 +273,7 @@ async function reviewCase(
         deadlineAt: Date.now() + timing.deadlineMs,
         forceDecisionMs: timing.forceDecisionMs,
         callLimit,
+        effort,
       },
       selectedPolicy,
       { observer },
@@ -405,6 +408,8 @@ export async function runFlagReadLiveEvaluation(
     policyId?: FlagReadPolicyId;
     timing?: InvestigatorTiming;
     callLimit?: number;
+    // The investigator's reasoning effort. Unset uses the production default.
+    effort?: AgentEffort;
     onEntry?: (entry: FlagReadEntry) => void | Promise<void>;
   } = {},
 ): Promise<FlagReadEntry[]> {
@@ -507,6 +512,7 @@ export async function runFlagReadLiveEvaluation(
         testObserver,
         timing,
         options.callLimit,
+        options.effort,
       );
       entries.push(entry);
       usedMicrodollars += entry.settledMicrodollars + entry.heldMicrodollars;

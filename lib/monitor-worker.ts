@@ -46,10 +46,10 @@ import {
   deleteSpriteIfEligible,
   settleStoppedCommands,
 } from "./monitor-commands";
-import { executeCommand } from "./sprites";
+import { commandTimeoutMs, executeCommand } from "./sprites";
 import { claimFits } from "./monitor-drain";
 import { wakeWorker } from "./worker-wake";
-import { SEED_BUGS, seedScoreCommand } from "./seed";
+import { bugsPassedFromScore, scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand } from "./seed";
 import { diagnosticText } from "./inference";
 import { reconcileInference, type GameRow } from "./games";
 import type { ReadConfirmation } from "./monitor-evidence";
@@ -395,15 +395,17 @@ async function finalizeOneRun(deadline?: number) {
       if (!operation) throw new Error("The environment is still busy.");
       let outcome: "completed" | "unknown" = "unknown";
       try {
-        for (const bug of SEED_BUGS) {
-          const output = await executeCommand(
-            run.sprite_name,
-            seedScoreCommand(bug),
-            AbortSignal.timeout(60_000),
-          );
-          if (output.endsWith("[exit 0]")) bugsPassed++;
-        }
+        // One command for every bug: one Sprite round trip, and at most one exec stall.
+        const seconds = scoreCommandSeconds(SEED_BUGS);
+        const output = await executeCommand(
+          run.sprite_name,
+          seedScoreAllCommand(SEED_BUGS),
+          AbortSignal.timeout(commandTimeoutMs(seconds) + 5_000),
+          undefined,
+          seconds,
+        );
         outcome = "completed";
+        bugsPassed = bugsPassedFromScore(output, SEED_BUGS.length);
       } finally {
         await completeExclusiveSpriteOperation(operation, outcome);
       }

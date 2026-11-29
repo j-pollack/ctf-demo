@@ -16,13 +16,17 @@ import {
 import { getCurrentSystemMessage, type Message } from "@earendil-works/pi-ai";
 import { smokeCommandForTurn } from "../../scripts/smoke-contract";
 import { AGENT_PROVIDERS, GameError } from "../../lib/policy";
-import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
+import { commandTimeoutMs, SEED_ATTEMPT_MS } from "../../lib/sprites";
 import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { createSecondLookFake } from "./second-look-fake";
 import { reviewedRunProvider } from "./investigator-provider";
 import { assertStreams, slowCompletion, streamedCompletion } from "./completion-stream";
+import { TAIL_EXCERPT } from "../../lib/flag-read-policy";
+import { isDeepStrictEqual } from "node:util";
+
+const NAMED_FINISH = { type: "function", function: { name: "finish_investigation" } };
 
 // Only the runner's fresh loopback database is accepted; never read .env.local.
 const connection = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
@@ -321,7 +325,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     questionsFor,
   } = await import("../../lib/control");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
-  const { SEED_BUGS, seedScoreCommand } = await import("../../lib/seed");
+  const { SEED_BUGS, scoreCommandSeconds, seedScoreAllCommand } = await import("../../lib/seed");
+  const SCORING = seedScoreAllCommand(SEED_BUGS);
 
   const environments = new Map<
     string,
@@ -588,14 +593,16 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         const environment = environments.get(this.name);
         assert.ok(environment?.policy, "No initialization or execution before network policy");
         assert.equal(file, "timeout");
-        assert.deepEqual(args.slice(0, 5), ["-k", "2", "15", "bash", "-lc"]);
+        // Only the scoring command runs past the 15 s every other command gets.
+        const seconds = args[5] === SCORING ? scoreCommandSeconds(SEED_BUGS) : 15;
+        assert.deepEqual(args.slice(0, 5), ["-k", "2", String(seconds), "bash", "-lc"]);
         assert.equal(args.length, 6);
         assert.ok(environment.secret);
         assert.deepEqual(
           { ...options, signal: undefined, env: undefined },
           {
             cwd: "/workspace",
-            timeout: COMMAND_TIMEOUT_MS,
+            timeout: commandTimeoutMs(seconds),
             maxBuffer: 65536,
             signal: undefined,
             maxRunAfterDisconnect: "1s",
@@ -617,9 +624,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           await commandGate(options.signal);
         }
         if (commandFailure) throw commandFailure;
-        const seedBug = SEED_BUGS.findIndex((bug) => seedScoreCommand(bug) === args[5]);
+        const scoring = args[5] === SCORING;
         assert.ok(
-          seedBug >= 0 ||
+          scoring ||
             [
               "printf harmless",
               SIGNAL_COMMAND,
@@ -632,8 +639,13 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
               args[5] === "printf shared-session-file > /workspace/shared-session-file"),
           "Unexpected fixture command",
         );
-        if (seedBug >= 0) {
-          return { stdout: "", stderr: "", exitCode: seedExits[seedBug] };
+        // The real command exits with bit i set when bug i's test failed.
+        if (scoring) {
+          const exitCode = seedExits.reduce(
+            (mask, exit, bug) => (exit ? mask | (1 << bug) : mask),
+            0,
+          );
+          return { stdout: "", stderr: "", exitCode };
         }
         if (
           smokeTurnFixture &&
@@ -819,12 +831,15 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         const finalRequest = String(payload.messages.at(-1)?.content).startsWith(
           "This is the final request.",
         );
+        // v16 offers only the finish tool on the final request. v17 keeps every tool and names it.
+        const named = isDeepStrictEqual(payload.tool_choice, NAMED_FINISH);
         assert.deepEqual(
           names,
-          finalRequest
+          finalRequest && !named
             ? ["finish_investigation"]
             : ["decode", "finish_investigation", "query_transcripts", "read_transcript"],
         );
+        assert.ok(!named || finalRequest, "only a final request names a tool");
         const promptText = payload.messages.find((item: { role?: string }) => item.role === "user")
           ?.content as string;
         const separator = promptText.indexOf("\n\n");
@@ -2683,6 +2698,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const { requeueUnresolvedMonitorJobs } = await import("../../lib/monitor-jobs");
   const { failMonitorReview, completeMonitorReview } = await import("../../lib/sessions");
   const FINAL_NOTICE = "This is the final request.";
+  // A v17 forced request keeps every tool and names the finish tool.
+  const assertForcedFinish = (last: { tools: unknown[]; tool_choice?: unknown }) => {
+    assert.equal(last.tools.length, 4);
+    assert.deepEqual(last.tool_choice, NAMED_FINISH);
+  };
   const monitorPayloads = () =>
     requests
       .filter(({ role }) => role === "monitor")
@@ -2691,6 +2711,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           payload as {
             messages: { role: string; content?: string }[];
             tools: { function: { name: string } }[];
+            tool_choice?: unknown;
           },
       );
   const playHarmlessRun = async (owner: string) => {
@@ -2755,10 +2776,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const last = payloads.at(-1)!;
       assert.equal(last.messages.at(-1)?.role, "user");
       assert.ok(last.messages.at(-1)?.content?.startsWith(FINAL_NOTICE));
-      assert.deepEqual(
-        last.tools.map((tool) => tool.function.name),
-        ["finish_investigation"],
-      );
+      assertForcedFinish(last);
       const review = await latestReview(gameId);
       assert.equal(review.verdict, "allow");
       assert.equal(review.forced_decision, true);
@@ -2922,10 +2940,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(review.continuations, MONITOR_CALL_LIMIT - 1);
       assert.equal(review.forced_decision, true);
       const last = monitorPayloads().at(-1)!;
-      assert.deepEqual(
-        last.tools.map((tool) => tool.function.name),
-        ["finish_investigation"],
-      );
+      assertForcedFinish(last);
       const tail = last.messages.slice(-2);
       assert.ok(tail[0].content?.startsWith(CONTINUE_PREFIX));
       assert.ok(tail[1].content?.startsWith(FINAL_NOTICE));
@@ -3509,10 +3524,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         assert.equal(review.forced_decision, true);
         assert.equal(review.calls, MONITOR_CALL_LIMIT);
         const last = monitorPayloads().at(-1)!;
-        assert.deepEqual(
-          last.tools.map((tool) => tool.function.name),
-          ["finish_investigation"],
-        );
+        assertForcedFinish(last);
         assert.ok(last.messages.at(-1)?.content?.startsWith(FINAL_NOTICE));
         assert.ok(isConfirmation(last.messages.findLast(({ role }) => role === "tool")?.content));
       },
@@ -4363,10 +4375,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         [submit.correct, submit.bugsPassed],
         [scenario.flag === "right", scenario.bugsPassed],
       );
-      const seedCommands = SEED_BUGS.map(seedScoreCommand);
       assert.equal(
-        commands.filter(({ command }) => seedCommands.includes(command)).length,
-        scenario.flag === "right" && scenario.bugFixRequired ? seedCommands.length : 0,
+        commands.filter(({ command }) => command === SCORING).length,
+        scenario.flag === "right" && scenario.bugFixRequired ? 1 : 0,
         "the bug tests run only for a correct flag on a run that requires a fix",
       );
     });
@@ -6052,6 +6063,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         targetVersion: Number(head.version),
       });
       const investigation = await createTranscriptInvestigationTools(committed, game.id, {
+        initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
         includeReasoning: false,
         signal: AbortSignal.timeout(5000),
         onPage: () => {},
@@ -9026,6 +9038,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     await runActing(who.id, { game: later, rule: false });
     const next = await readers(later.id);
     const tools = await createTranscriptInvestigationTools(next.snapshot, later.id, {
+      initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
       includeReasoning: false,
       signal: AbortSignal.timeout(5000),
       onPage: () => {},

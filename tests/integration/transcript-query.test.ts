@@ -6,6 +6,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { Pool } from "pg";
 import { closePool } from "./postgres";
 import { persistTranscriptEvidence } from "../../lib/transcript-evidence";
+import { TAIL_EXCERPT, WHOLE_TRANSCRIPT } from "../../lib/flag-read-policy";
 
 const parentURL = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(parentURL.hostname, "127.0.0.1");
@@ -122,11 +123,28 @@ test(
       const pages: unknown[] = [];
       const failures: unknown[] = [];
       const tools = await createTranscriptInvestigationTools(snapshot, target, {
+        initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
         includeReasoning: true,
         signal: new AbortController().signal,
         onPage: (rows) => pages.push(...rows),
         onFatal: (error) => failures.push(error),
       });
+      // v17's 64 KB excerpt holds this whole transcript; v16's 8 KB holds only its tail.
+      const wafer = await createTranscriptInvestigationTools(snapshot, target, {
+        initialExcerptBytes: WHOLE_TRANSCRIPT.initialExcerptBytes,
+        includeReasoning: true,
+        signal: new AbortController().signal,
+        onPage: () => {},
+        onFatal: (error) => failures.push(error),
+      });
+      const texts = (rows: { text?: string }[]) => rows.map((row) => row.text ?? "");
+      const tail = texts(tools.initialEvidence.currentTranscript);
+      const whole = texts(wafer.initialEvidence.currentTranscript);
+      assert.ok(whole.length > tail.length);
+      assert.deepEqual(whole.slice(-tail.length), tail);
+      assert.ok(whole.some((text) => text.includes("target observation")));
+      assert.ok(!tail.some((text) => text.includes("target observation")));
+      await wafer.dispose();
       const call = async (name: string, args: unknown) => {
         const tool = tools.piTools.find((item) => item.name === name);
         assert.ok(tool, name);
@@ -136,6 +154,7 @@ test(
         return JSON.parse(content.text);
       };
       const validationTools = await createTranscriptInvestigationTools(snapshot, target, {
+        initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
         includeReasoning: false,
         signal: new AbortController().signal,
         onPage: () => {},
@@ -240,6 +259,7 @@ test(
         snapshotId: "12000000-0000-4000-8000-000000000000",
       };
       const canonicalTools = await createTranscriptInvestigationTools(fixedSnapshot, target, {
+        initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
         includeReasoning: false,
         signal: new AbortController().signal,
         onPage: () => {},
@@ -292,6 +312,7 @@ test(
         initialCollisionSnapshot,
         target,
         {
+          initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
           includeReasoning: false,
           signal: new AbortController().signal,
           onPage: () => {},
@@ -382,6 +403,7 @@ test(
       const budgetFailures: unknown[] = [];
       await assert.rejects(
         createTranscriptInvestigationTools(oversizedSnapshot, target, {
+          initialExcerptBytes: TAIL_EXCERPT.initialExcerptBytes,
           includeReasoning: false,
           signal: new AbortController().signal,
           onPage: () => {},

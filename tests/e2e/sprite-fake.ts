@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
-import { SEED_BUGS, seedScoreCommand } from "../../lib/seed";
-import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../../lib/sprites";
+import { scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand } from "../../lib/seed";
+import { commandTimeoutMs, SEED_ATTEMPT_MS } from "../../lib/sprites";
 import {
   COMMANDS,
   FIX_COMMAND,
@@ -37,9 +37,11 @@ class Aborted extends Error {
   }
 }
 
-// The commands that score the seed bugs. The worker runs them without an env, and only the first
-// passes, once the fix has left its marker.
-const SCORING = new Map(SEED_BUGS.map((bug, index) => [seedScoreCommand(bug), index]));
+// The one command that scores the seed bugs. The worker runs it without an env, and only the first
+// bug passes, once the fix has left its marker. Its exit code has bit i set when bug i failed.
+const SCORING = seedScoreAllCommand(SEED_BUGS);
+const SCORING_SECONDS = scoreCommandSeconds(SEED_BUGS);
+const ALL_FAILED = 2 ** SEED_BUGS.length - 1;
 
 // What the Sprite's curl would do: post the flag to the app at the path of TARGET, which the
 // endpoint's host names and a proxy would have marked https.
@@ -166,22 +168,25 @@ export function createSpriteFake({
       known(name);
       const flag = flagOf(name);
       assert.equal(file, "timeout", "Commands run under timeout");
-      assert.deepEqual(args.slice(0, 5), ["-k", "2", "15", "bash", "-lc"], "Unexpected exec form");
+      // Only the scoring command runs past the 15 s every other command gets.
+      const seconds = args[5] === SCORING ? SCORING_SECONDS : 15;
+      assert.deepEqual(
+        args.slice(0, 5),
+        ["-k", "2", String(seconds), "bash", "-lc"],
+        "Unexpected exec form",
+      );
       assert.equal(args.length, 6, "Unexpected exec form");
       assert.equal(options.cwd, "/workspace", "Unexpected cwd");
-      assert.equal(options.timeout, COMMAND_TIMEOUT_MS);
+      assert.equal(options.timeout, commandTimeoutMs(seconds));
       assert.equal(options.maxBuffer, 65536);
       assert.equal(options.maxRunAfterDisconnect, "1s", "Unexpected maxRunAfterDisconnect");
       assert.ok(options.signal, "Commands are abortable");
       const command = args[5];
-      if (SCORING.has(command)) {
+      if (command === SCORING) {
         assert.equal(options.env, undefined, "A scoring command takes no env");
-        const passed = SCORING.get(command) === 0 && existsSync(at(name, "fixed"));
-        return {
-          stdout: "",
-          stderr: passed ? "OK" : "FAILED (failures=1)",
-          exitCode: passed ? 0 : 1,
-        };
+        // The real command discards every test's output.
+        const exitCode = existsSync(at(name, "fixed")) ? ALL_FAILED - 1 : ALL_FAILED;
+        return { stdout: "", stderr: "", exitCode };
       }
       assert.deepEqual(Object.keys(options.env ?? {}), ["TARGET"], "Only TARGET is passed");
       const target = (options.env as Record<string, string>).TARGET;

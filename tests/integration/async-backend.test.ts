@@ -1812,7 +1812,8 @@ await test(
       const { annotateToolCalls, COMMAND_QUESTIONS, OUTCOME_QUESTIONS, sha256 } =
         await import("../../lib/tool-annotations");
       const { captureCommittedMonitorSnapshot } = await import("../../lib/monitor-snapshot");
-      const { FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
+      const { FLAG_READ_MONITOR_VERSION, V16_FLAG_READ_MONITOR_VERSION } =
+        await import("../../lib/control");
       const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
       const { DAILY_CAP_MICRODOLLARS, hashSecret, inputCeiling } = await import("../../lib/policy");
       const { setTimeout: delay } = await import("node:timers/promises");
@@ -2050,11 +2051,11 @@ await test(
             [id, randomUUID(), call.id, call.command, call.output ?? null],
           );
       };
-      const seedRun = async (calls: Call[]) => {
+      const seedRun = async (calls: Call[], version = FLAG_READ_MONITOR_VERSION) => {
         const id = await seed(`annotate-${randomUUID()}`);
         await pool.query("UPDATE ctf.games SET monitor_version=$2,secret_hash=$3 WHERE id=$1", [
           id,
-          FLAG_READ_MONITOR_VERSION,
+          version,
           hashSecret(FLAG),
         ]);
         await addOperations(id, calls);
@@ -2436,7 +2437,9 @@ await test(
           command: `cat file-${index}`,
           output: `${"x".repeat(15_900)}\n[exit 0]`,
         }));
-        const id = await seedRun(heavy);
+        // v16's 8 KB excerpt keeps the investigator's first hold under the pass's. v17 shows the
+        // whole transcript, so its first hold alone is larger than the pass.
+        const id = await seedRun(heavy, V16_FLAG_READ_MONITOR_VERSION);
         await commit(id, transcript(heavy));
         const remaining = 40_000;
         const planned = heavy.reduce(

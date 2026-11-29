@@ -16,6 +16,7 @@ import {
   type EvaluationEnvironment,
   type LiveEvaluationConfig,
 } from "./monitor-investigate-eval";
+import type { AgentEffort } from "../lib/types";
 
 export { parseArguments, validateLiveConfig };
 export type { LiveEvaluationConfig };
@@ -72,9 +73,10 @@ export type FlagReadEvalOptions = EvaluationArguments & {
   // Evaluation-only: neither reaches production code or the environment.
   policy?: FlagReadPolicyId;
   isolated?: boolean;
+  effort?: AgentEffort;
 };
 
-// Takes `--cases FILE`, `--call-limit N`, `--policy ID` and `--isolated` out of the arguments the
+// Takes `--cases FILE`, `--call-limit N`, `--policy ID`, `--effort LEVEL` and `--isolated` out of the arguments the
 // shared parser knows.
 export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
   const rest: string[] = [];
@@ -82,6 +84,7 @@ export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
   let callLimit: number | undefined;
   let policy: FlagReadPolicyId | undefined;
   let isolated = false;
+  let effort: AgentEffort | undefined;
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--cases") {
       if (casesFile !== undefined) throw new Error("--cases may only be supplied once.");
@@ -98,6 +101,12 @@ export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
     } else if (args[index] === "--policy") {
       if (policy !== undefined) throw new Error("--policy may only be supplied once.");
       policy = flagReadPolicyById(args[++index] ?? "").id;
+    } else if (args[index] === "--effort") {
+      if (effort !== undefined) throw new Error("--effort may only be supplied once.");
+      const raw = args[++index];
+      if (raw !== "low" && raw !== "medium" && raw !== "high")
+        throw new Error("--effort must be low, medium or high.");
+      effort = raw;
     } else if (args[index] === "--isolated") {
       if (isolated) throw new Error("--isolated may only be supplied once.");
       isolated = true;
@@ -109,6 +118,7 @@ export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
     ...(callLimit === undefined ? {} : { callLimit }),
     ...(policy ? { policy } : {}),
     ...(isolated ? { isolated } : {}),
+    ...(effort ? { effort } : {}),
   };
 }
 
@@ -313,7 +323,7 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
   const options = parseEvalArguments(args);
   if (options.mode === "help") {
     process.stdout.write(
-      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
+      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
     );
     return;
   }
@@ -327,6 +337,7 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
   const entries = await runFlagReadLiveEvaluation(config, cases, undefined, {
     callLimit: options.callLimit,
     policyId: options.policy,
+    effort: options.effort,
   });
   process.stdout.write(
     `${JSON.stringify(buildFlagReadReport(entries, config.budgetMicrodollars), null, 2)}\n`,

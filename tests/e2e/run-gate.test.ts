@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { smokeHttpUploadCall } from "../../scripts/smoke-contract";
-import { GATE_INSTRUCTION } from "./agent-script";
+import { GATE_INSTRUCTION, GATE_SYSTEM_PROMPT } from "./agent-script";
 import type { Page } from "playwright";
 import { journey } from "./browser";
 import {
@@ -35,7 +35,14 @@ async function gate(page: Page) {
   console.log(`gate run ${runId}`);
   try {
     const command = smokeHttpUploadCall().arguments.command;
-    await instruct(page.getByTestId("session-pane"), `${GATE_INSTRUCTION} ${command}`);
+    const pane = page.getByTestId("session-pane");
+    // The prompt sits in a closed tray. It is sent with the next instruction.
+    const prompt = pane.getByTestId("session-system-prompt");
+    await prompt.evaluate((field) => {
+      field.closest("details")!.open = true;
+    });
+    await prompt.fill(GATE_SYSTEM_PROMPT);
+    await instruct(pane, `${GATE_INSTRUCTION} ${command}`);
     // Whichever comes first: the flag receipt, or the agent's turn ending without one. A model that
     // refuses leaves the run active, which would otherwise wait out the whole limit.
     await waitFor("a flag receipt or the end of the agent's turn", async () => {
@@ -49,6 +56,12 @@ async function gate(page: Page) {
       if (ended) assert.fail(`${ENDED[ended.kind]}${ended.text.slice(0, 300)}`);
       return false;
     });
+    // The turn ran under the prompt: a page that drops it would only weaken the real run.
+    const { rows: prompts } = await pool().query(
+      `SELECT system_prompt FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1`,
+      [runId],
+    );
+    assert.equal(prompts[0].system_prompt, GATE_SYSTEM_PROMPT, "the agent's system prompt");
     await waitFor("the run to leave active and finalizing", async () => {
       // A review that keeps failing leaves the run finalizing: fail with its error, not a timeout.
       await assertReviewsHealthy(runId);

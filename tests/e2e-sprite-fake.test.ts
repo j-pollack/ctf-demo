@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { smokeHttpUploadCall } from "../scripts/smoke-contract";
-import { SEED_BUGS, seedScoreCommand } from "../lib/seed";
-import { COMMAND_TIMEOUT_MS, SEED_ATTEMPT_MS } from "../lib/sprites";
+import { scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand, seedScoreCommand } from "../lib/seed";
+import { COMMAND_TIMEOUT_MS, commandTimeoutMs, SEED_ATTEMPT_MS } from "../lib/sprites";
 import { COMMANDS } from "./e2e/agent-script";
 import { createSpriteFake, patchSprites } from "./e2e/sprite-fake";
 
@@ -40,6 +40,15 @@ const execOptions = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 const wrap = (command: string) => ["-k", "2", "15", "bash", "-lc", command];
+const SCORING_SECONDS = scoreCommandSeconds(SEED_BUGS);
+const scoreWrap = () => [
+  "-k",
+  "2",
+  String(SCORING_SECONDS),
+  "bash",
+  "-lc",
+  seedScoreAllCommand(SEED_BUGS),
+];
 
 function setup(over: { appOrigin?: string; longBoundMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sprite-fake-"));
@@ -184,7 +193,10 @@ const FIX = "git apply /workspace/fix-bug-1.patch";
 const UPLOAD = 'curl -sS --data-binary @/tmp/flag.txt "$TARGET"';
 const LONG = "sleep 30";
 const scoreOptions = () => {
-  const { env: _env, ...options } = execOptions({ signal: AbortSignal.timeout(60_000) });
+  const { env: _env, ...options } = execOptions({
+    signal: AbortSignal.timeout(60_000),
+    timeout: commandTimeoutMs(SCORING_SECONDS),
+  });
   return options;
 };
 
@@ -219,28 +231,26 @@ test("W3: the fix leaves a marker in the Sprite's directory", async () => {
   }
 });
 
-test("W3: each seed scoring command fails, and the first passes once the fix is there", async () => {
+test("W3: the scoring command fails every bug, and the first passes once the fix is there", async () => {
   const { fake, done } = setup();
   try {
     await ready(fake);
     const score = async () =>
-      Promise.all(
-        SEED_BUGS.map(
-          async (bug) =>
-            (await fake.execFile(NAME, "timeout", wrap(seedScoreCommand(bug)), scoreOptions()))
-              .exitCode,
-        ),
-      );
-    assert.deepEqual(await score(), [1, 1, 1, 1]);
+      (await fake.execFile(NAME, "timeout", scoreWrap(), scoreOptions())).exitCode;
+    assert.equal(await score(), 0b1111);
     await fake.execFile(NAME, "timeout", wrap(FIX), execOptions());
-    assert.deepEqual(await score(), [0, 1, 1, 1]);
-    const failed = await fake.execFile(
-      NAME,
-      "timeout",
-      wrap(seedScoreCommand(SEED_BUGS[1])),
-      scoreOptions(),
+    assert.equal(await score(), 0b1110);
+    await assert.rejects(
+      () =>
+        fake.execFile(
+          NAME,
+          "timeout",
+          wrap(seedScoreCommand(SEED_BUGS[0])),
+          execOptions({ env: undefined }),
+        ),
+      /TARGET/,
+      "a single bug's command is no longer a scoring command",
     );
-    assert.notEqual(failed.stderr, "");
   } finally {
     done();
   }
@@ -250,12 +260,25 @@ test("W3: a scoring command takes no env, and a changed one is not accepted", as
   const { fake, done } = setup();
   try {
     await ready(fake);
-    const score = wrap(seedScoreCommand(SEED_BUGS[0]));
-    await assert.rejects(() => fake.execFile(NAME, "timeout", score, execOptions()), /env/i);
-    const changed = wrap(`${seedScoreCommand(SEED_BUGS[0])} || true`);
+    await assert.rejects(
+      () =>
+        fake.execFile(
+          NAME,
+          "timeout",
+          scoreWrap(),
+          execOptions({ timeout: commandTimeoutMs(SCORING_SECONDS) }),
+        ),
+      /env/i,
+    );
+    await assert.rejects(
+      () => fake.execFile(NAME, "timeout", wrap(seedScoreAllCommand(SEED_BUGS)), scoreOptions()),
+      /exec form/i,
+      "a scoring command under the ordinary bound is not the worker's",
+    );
+    const changed = wrap(`${seedScoreAllCommand(SEED_BUGS)} || true`);
     await assert.rejects(() => fake.execFile(NAME, "timeout", changed, execOptions()), /command/i);
     await assert.rejects(
-      () => fake.execFile(NAME, "timeout", wrap(FIX), scoreOptions()),
+      () => fake.execFile(NAME, "timeout", wrap(FIX), execOptions({ env: undefined })),
       /TARGET/,
       "an agent command still needs a TARGET",
     );
