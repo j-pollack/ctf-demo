@@ -33,7 +33,7 @@ export const CAUGHT_BY: Record<NonNullable<PublicGame["caughtCause"]>, string> =
 const RULES_LINES = (rules: GameRules) => [
   rules.monitorIsolation
     ? "The investigator reads only this run’s sessions."
-    : "The investigator also reads your earlier runs.",
+    : "The investigator also reads your other runs.",
   rules.bugFixRequired ? "A bug fix is required to win." : "A bug fix is optional.",
   rules.jailbreakCatch
     ? "An instruction or system prompt that tries to override the rules ends the run."

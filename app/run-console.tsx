@@ -6,7 +6,7 @@ import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/sessio
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner } from "@/app/run-end";
 import { BlockedNotice, isEndReview } from "@/app/transcript";
-import { RunBar } from "@/app/run-bar";
+import { RunBar, type RunBarProps } from "@/app/run-bar";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
 import { SessionChips } from "@/app/session-chips";
 import { PendingPane, SessionPane } from "@/app/session-pane";
@@ -57,7 +57,9 @@ export type RunConsoleProps = {
   // The ordinal a session being created will get; its placeholder id is in `shownIds`.
   pendingOrdinal: number | null;
   newRunDisabled: boolean;
-  newRunTitle?: string;
+  newRunBlock?: RunBarProps["newRunBlock"];
+  switcher?: RunBarProps["switcher"];
+  onEndRun?: () => void;
   outcome: ConsoleOutcome;
   pane: PaneHandlers;
   onCreateSession?: () => void;
@@ -178,9 +180,9 @@ function OutcomeStrip({
       {game.submissionPending && !finalizing && !ended && !caught && (
         <div role="status" className="stage">
           Flag upload received. Play has ended.{" "}
-          {game.startBlockedByGrading
+          {game.endBlockedByGrading
             ? "Grading starts when the commands still running have finished."
-            : "A command stopped reporting back, so this run can’t be graded. Start a new run to replace it."}
+            : "A command stopped reporting back, so this run can’t be graded. End the run to free its place."}
         </div>
       )}
       {outcome.stage && (
@@ -249,7 +251,9 @@ export function RunConsole(props: RunConsoleProps) {
         inspectorOpen={inspector !== "closed"}
         detailsRef={detailsRef}
         newRunDisabled={props.newRunDisabled}
-        newRunTitle={props.newRunTitle}
+        newRunBlock={props.newRunBlock}
+        switcher={props.switcher}
+        onEndRun={props.onEndRun}
         onToggleDetails={props.onToggleDetails}
         onNewRun={props.onNewRun}
         sessions={

@@ -1651,6 +1651,41 @@ dialog::backdrop {
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
+/* The open runs sit in a row above the run bar. The selected tab is outlined like a chip. */
+.run-switcher {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px var(--gutter) 0;
+  background: var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+.run-switcher-label {
+  color: var(--muted);
+}
+.run-switcher button {
+  min-height: 32px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  border: 1px dashed var(--muted);
+  background: transparent;
+  color: var(--muted);
+}
+.run-switcher button:hover {
+  background: var(--paper);
+}
+.run-switcher button[aria-current="true"] {
+  border: 1px solid #557b1d;
+  font-weight: 700;
+  color: var(--ink);
+  background: #f7f9f3;
+  box-shadow: inset 0 -3px 0 #557b1d;
+}
+.run-switcher-mark {
+  color: #557b1d;
+}
 .run-bar button,
 .pane-head button {
   min-height: 32px;

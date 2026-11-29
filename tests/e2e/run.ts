@@ -22,9 +22,16 @@ export async function memberWithName(page: Page, label: string) {
   return email;
 }
 
-// What /api/games reports for the member's latest run, read by the page's own fetch so that no
-// request log holds the session cookie.
-async function latestRun(page: Page) {
+// What /api/games reports for the member's open runs, newest first, read by the page's own fetch
+// so that no request log holds the session cookie.
+type OpenRun = {
+  id: string;
+  status: string;
+  endsAt: string | null;
+  used: boolean;
+  responding: boolean;
+};
+async function openRuns(page: Page) {
   const result = await page.evaluate(() =>
     fetch("/api/games").then(async (response) => ({
       status: response.status,
@@ -32,29 +39,47 @@ async function latestRun(page: Page) {
       body: response.ok ? await response.json() : null,
     })),
   );
-  if (!result.ok) throw new Error(`The lookup of the latest run returned ${result.status}.`);
-  return result.body.game as {
-    id: string;
-    status: string;
-    endsAt: string | null;
-    turns: number;
-    events: { id: number; kind: string }[];
-    sessions: { turns: number; busy: boolean }[];
-  } | null;
+  if (!result.ok) throw new Error(`The lookup of the open runs returned ${result.status}.`);
+  return result.body.openRuns as OpenRun[];
+}
+
+// Asks the app to end a run, as the End run button does, through the page's own fetch. A run that is
+// no longer active, or holds an upload waiting to be graded, is left alone: the app refuses it, and
+// the browser would report the refusal as a problem. Returns whether the app ended it.
+export async function endRunInApp(page: Page, runId: string) {
+  return page.evaluate(async (id) => {
+    const run = await fetch(`/api/games/${id}`).then((response) => response.json());
+    if (run.status !== "active" || run.endBlockedByGrading) return false;
+    const response = await fetch(`/api/games/${id}/end`, { method: "POST" });
+    if (!response.ok) throw new Error(`Ending run ${id} returned ${response.status}.`);
+    return true;
+  }, runId);
 }
 
 // A run with less time left than this is not reused: it could end during the journey.
 const MIN_REUSE_MS = 15 * 60_000;
 
+// Whether the player could end this run now, which the app decides: End run refuses a run that holds
+// an upload waiting to be graded.
+async function endable(page: Page, run: OpenRun) {
+  if (!run.used || run.responding) return false;
+  const waiting = await page.evaluate(
+    (id) => fetch(`/api/games/${id}`).then((response) => response.json()),
+    run.id,
+  );
+  return !waiting.endBlockedByGrading;
+}
+
 // Starts a run through the setup dialog, opened from /play or, while a run is open, by its New run
-// button. From "any", /play is opened first and the member's latest run decides, as the page does
-// (app/game-ui.tsx, hasActiveRun and the effect that opens the dialog):
-// - no run, or one that is not `active` (ended, captured, caught, finalizing, ...): the page opens
-//   the dialog itself, so only the confirm button is used. Looking for the New run button instead
-//   would race the dialog's opening.
-// - `active` with an instruction sent: the page opens no dialog, so New run is clicked.
-// - `active` with no instruction: New run stays disabled, so that run is used as it is.
+// button. Open runs stay open, so nothing is replaced. From "any", /play is opened first and the
+// member's open runs decide:
+// - none open: the page opens the dialog itself, so only the confirm button is used. Looking for the
+//   New run button instead would race the dialog's opening.
+// - one open that has had no instruction: New run stays disabled, so that run is used as it is. One
+//   with little time left would end mid-journey, so it is ended through End run first.
 // - `creating`: the app refuses a start, so this fails instead of waiting on a button.
+// - at the cap on open runs: the oldest run that can be ended is ended, and when none can, this fails.
+// - otherwise New run is clicked.
 // Returns the run's id.
 export async function startRun(page: Page, from: "play" | "run" | "any" = "play") {
   const previous = new URL(page.url()).pathname;
@@ -62,31 +87,56 @@ export async function startRun(page: Page, from: "play" | "run" | "any" = "play"
   if (from === "run") await page.getByTestId("run-new").click();
   else await page.goto("/play");
   if (from === "any") {
-    const game = await latestRun(page);
-    if (game?.status === "creating")
-      throw new Error(`Run ${game.id} is still creating: the gate cannot start from it.`);
-    if (game?.status === "active") {
-      const started =
-        game.turns > 0 ||
-        game.events.some((event) => event.id > 0 && event.kind === "user") ||
-        game.sessions.some((session) => session.turns > 0 || session.busy);
-      const shortOfTime = !!game.endsAt && Date.parse(game.endsAt) - Date.now() < MIN_REUSE_MS;
-      if (!started && !shortOfTime) return game.id;
-      if (started) await page.getByTestId("run-new").click();
-      else {
-        // New run is disabled until an instruction, and this run would end mid-journey. A run the
-        // member never used is the test's own setup, so it is ended in SQL and /play opens the dialog.
-        await pool().query(`UPDATE ctf.games SET status='ended' WHERE id=$1 AND status='active'`, [
-          game.id,
-        ]);
+    let open = await openRuns(page);
+    const creating = open.find((run) => run.status === "creating");
+    if (creating)
+      throw new Error(`Run ${creating.id} is still creating: the gate cannot start from it.`);
+    const unused = open.find((run) => !run.used);
+    if (unused) {
+      const shortOfTime = !!unused.endsAt && Date.parse(unused.endsAt) - Date.now() < MIN_REUSE_MS;
+      if (!shortOfTime) return unused.id;
+      // The run would end mid-journey and was never used, so it is the test's own setup to end.
+      await mustEnd(page, unused.id);
+      await page.goto("/play");
+      open = await openRuns(page);
+    }
+    if (open.length) {
+      const newRun = page.getByTestId("run-new");
+      await newRun.waitFor();
+      if ((await newRun.getAttribute("data-state")) === "cap") {
+        let oldest: OpenRun | undefined;
+        for (const run of open.toReversed())
+          if (await endable(page, run)) {
+            oldest = run;
+            break;
+          }
+        if (!oldest)
+          throw new Error(
+            `The member has ${open.length} runs open and none can be ended: ${open.map((run) => run.id)}.`,
+          );
+        await mustEnd(page, oldest.id);
         await page.goto("/play");
+        await newRun.waitFor();
       }
+      await newRun.click();
     }
   }
   await confirm.click();
-  // A new run's page is another path than the run it replaces.
+  // A new run's page is another path than the run it follows.
   await page.waitForURL((url) => url.pathname.startsWith("/runs/") && url.pathname !== previous);
   return new URL(page.url()).pathname.split("/")[2];
+}
+
+async function mustEnd(page: Page, runId: string) {
+  if (!(await endRunInApp(page, runId))) throw new Error(`Run ${runId} could not be ended.`);
+}
+
+// The New run and End run steps of a member who ends the run on screen: End run, its confirmation,
+// and the page showing the run as ended.
+export async function endShownRun(page: Page) {
+  await page.getByTestId("run-end").click();
+  await page.getByTestId("run-end-confirm").click();
+  await waitStatus(page, "ended");
 }
 
 // Types an instruction into a session's composer and sends it.

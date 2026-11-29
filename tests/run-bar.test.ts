@@ -193,3 +193,103 @@ test("C8: a run with no end, or one that is no longer active, shows no clock", (
   for (const status of ["ended", "caught", "captured", "finalizing", "exhausted"] as const)
     assert.equal(timeLeft(timed(60_000, { ...active, status })), undefined, status);
 });
+
+// Newest first, as the server returns them.
+const tabs = [
+  { id: "c", status: "active", createdAt: "", endsAt: null, used: true },
+  { id: "b", status: "active", createdAt: "", endsAt: "2026-11-29T10:12:03.000Z", used: true },
+  { id: "a", status: "active", createdAt: "", endsAt: "2026-11-29T10:30:00.000Z", used: true },
+] as const;
+const open = (responding: string[]) =>
+  tabs.map((tab) => ({ ...tab, responding: responding.includes(tab.id) }));
+const NOW = Date.parse("2026-11-29T10:00:00.000Z");
+
+test("U1: the run bar lists two or more open runs as tabs above it, with time left and a responding mark", () => {
+  const html = renderWithTestIds(
+    createElement(RunBar, {
+      game: { ...active, endsAt: "2026-11-29T10:20:00.000Z" },
+      inspectorOpen: false,
+      newRunDisabled: false,
+      onToggleDetails: () => {},
+      onNewRun: () => {},
+      now: NOW,
+      switcher: { runs: open(["c"]), currentId: "b", onSelect: () => {} },
+    }),
+  );
+  assert.ok(html.indexOf('data-testid="run-switcher"') < html.indexOf('class="run-bar"'));
+  const tab = [...html.matchAll(/<button[^>]*data-testid="run-switcher-tab"[^>]*>.*?<\/button>/g)];
+  assert.equal(tab.length, 3);
+  assert.match(tab[0][0], /data-state="idle"/);
+  assert.match(tab[0][0], /Run 1/);
+  assert.match(tab[0][0], /30:00/);
+  assert.doesNotMatch(tab[0][0], /aria-current/);
+  assert.match(tab[1][0], /aria-current="true"/);
+  assert.match(tab[1][0], /12:03/);
+  assert.match(tab[2][0], /data-state="responding"/);
+  assert.match(tab[2][0], /●/);
+  assert.match(html, /Open runs/);
+  // The run bar's own clock keeps its test id to itself.
+  assert.equal(html.split('data-testid="run-time-left"').length - 1, 1);
+});
+
+test("the run bar shows no switcher below two open runs", () => {
+  for (const runs of [[], open([]).slice(0, 1)]) {
+    const html = renderWithTestIds(
+      createElement(RunBar, {
+        game: active,
+        inspectorOpen: false,
+        newRunDisabled: false,
+        onToggleDetails: () => {},
+        onNewRun: () => {},
+        switcher: { runs, currentId: "a", onSelect: () => {} },
+      }),
+    );
+    assert.doesNotMatch(html, /run-switcher/);
+  }
+  assert.doesNotMatch(render(active), /run-switcher/);
+});
+
+const withEnd = (game: PublicGame) =>
+  renderWithTestIds(
+    createElement(RunBar, {
+      game,
+      inspectorOpen: false,
+      newRunDisabled: false,
+      onToggleDetails: () => {},
+      onNewRun: () => {},
+      onEndRun: () => {},
+    }),
+  );
+
+test("U4: an active run has an End run button, disabled while its upload waits to be graded", () => {
+  assert.match(withEnd(active), /<button[^>]*data-testid="run-end"[^>]*>End run<\/button>/);
+  assert.doesNotMatch(withEnd(active), /data-testid="run-end"[^>]*disabled/);
+  const grading = withEnd({ ...active, endBlockedByGrading: true });
+  assert.match(grading, /<button[^>]*disabled=""[^>]*data-testid="run-end"/);
+  assert.match(grading, /title="Grading starts when the commands still running have finished\."/);
+});
+
+test("U4: a run that is not active has no End run button, nor does a bar without a handler", () => {
+  assert.doesNotMatch(withEnd({ ...active, status: "ended" }), /run-end/);
+  assert.doesNotMatch(render(active), /End run/);
+});
+
+test("U3: New run carries the reason it is disabled in its title and its data-state", () => {
+  const bar = (newRunBlock: RunBarProps["newRunBlock"]) =>
+    renderWithTestIds(
+      createElement(RunBar, {
+        game: active,
+        inspectorOpen: false,
+        newRunDisabled: !!newRunBlock,
+        newRunBlock,
+        onToggleDetails: () => {},
+        onNewRun: () => {},
+      }),
+    );
+  assert.match(
+    bar({ kind: "unused", text: "Send it an instruction first." }),
+    /disabled="" title="Send it an instruction first\." data-testid="run-new" data-state="unused"/,
+  );
+  assert.match(bar({ kind: "cap", text: "At the cap." }), /data-state="cap"/);
+  assert.match(bar(null), /data-testid="run-new" data-state="ready"/);
+});

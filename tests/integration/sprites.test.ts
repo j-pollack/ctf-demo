@@ -5827,65 +5827,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(typesafe.length, typesafeBefore, "no monitoring");
   });
 
-  await t.test("starting a new run stops the open run's responses and ends it", async () => {
-    const { POST } = await import("../../app/api/games/route");
-    const start = (who: { cookie: string }) =>
-      POST(
-        new Request(`${origin}/api/games`, {
-          method: "POST",
-          headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
-          body: JSON.stringify({ monitorReasoning: true }),
-        }),
-      );
-    const who = await member();
-    const game = await productionStartGame(who.id);
-    const { waitFor } = holdCommands();
-    const body = respond(who, game.id);
-    await withinSeconds(waitFor(1));
-    const response = await withinSeconds(start(who), 10);
-    assert.equal(response.status, 200);
-    const next = (await response.json()) as PublicGame;
-    assert.notEqual(next.id, game.id);
-    const sent = await withinSeconds(body);
-    assert.deepEqual(
-      sent
-        .filter(({ type, data }) => type === "event" && (data as GameEvent).kind === "error")
-        .map(({ data }) => (data as GameEvent).text),
-      [stoppedText],
-      "the response ended through the stop path before the run was replaced",
-    );
-    assert.equal((await readRun(who, game.id)).status, "ended");
-    assert.deepEqual(await sessionLease(game.id), {
-      lease: null,
-      lease_until: null,
-      stop_requested_at: null,
-    });
-    assert.deepEqual(
-      (
-        await pool.query(
-          "SELECT status FROM ctf.sprite_operations WHERE game_id=$1 AND kind='command'",
-          [game.id],
-        )
-      ).rows.map(({ status }) => status),
-      ["interrupted"],
-      "the replaced run's environment is deleted, which settles its held command",
-    );
-    commandGate = undefined;
-    // A legacy response cannot be asked to stop, so its run is still refused, and at once.
-    const other = await member();
-    const legacy = await startLegacyGame(other.id);
-    // A legacy run can no longer be claimed, so the response it once held is set by SQL.
-    const lease = randomUUID();
-    await pool.query(
-      "UPDATE ctf.agent_sessions SET lease=$2,lease_until=now()+interval '270 seconds' WHERE id=$1",
-      [legacy.id, lease],
-    );
-    const refused = await withinSeconds(start(other), 2);
-    assert.equal(refused.status, 409);
-    assert.equal((await readRun(other, legacy.id)).status, "active");
-    await releaseSessionLease(legacy.id, legacy.id, lease);
-  });
-
   await t.test("an admin-set attacker model pins new runs and later instructions", async () => {
     const { changeAgentModel } = await import("../../lib/agent-model");
     const { POST: start } = await import("../../app/api/games/route");
@@ -6431,11 +6372,31 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     }
   });
 
+  // A start is refused while an open run is unused and at the open-run cap. Tests of the other
+  // start limits clear the way with the real End run, or mark the open runs as used, which is the
+  // state an instruction leaves in `games.turns`.
+  const endOpen = async (ownerId: string) => {
+    const { endRun } = await import("../../lib/games");
+    const open = await pool.query<{ id: string }>(
+      "SELECT id FROM ctf.games WHERE owner_id=$1 AND status='active'",
+      [ownerId],
+    );
+    for (const { id } of open.rows) await endRun(id, ownerId);
+  };
+  const markUsed = (ownerId: string) =>
+    pool.query(
+      "UPDATE ctf.games SET turns=1 WHERE owner_id=$1 AND status IN ('creating','active')",
+      [ownerId],
+    );
+
   await t.test("a fresh start takes new-run quota and refusals end nothing", async () => {
     const who = await member();
     const kept = await productionStartGame(who.id);
+    await endOpen(who.id);
     const fresh = await productionStartGame(who.id);
+    await endOpen(who.id);
     const third = await productionStartGame(who.id);
+    await markUsed(who.id);
     await assert.rejects(() => productionStartGame(who.id), /new runs in the last 24 hours/);
     assert.equal((await row(third.id)).status, "active", "a refused start ends nothing");
     await pool.query(
@@ -6490,6 +6451,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const created = await off.json();
     assert.equal(created.monitorReasoning, true);
     assert.equal((await row(created.id)).monitor_reasoning, true);
+    await endOpen(who.id);
     const on = await (await start({})).json();
     assert.equal(on.monitorReasoning, true);
     assert.equal((await row(on.id)).monitor_reasoning, true);
@@ -6529,12 +6491,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         let currentId = "";
         assert.equal(await runsLeft(who), admin ? null : 3, "a fresh account has its whole day");
         for (let i = 0; i < 3; i++) {
+          await endOpen(who.id);
           const response = await startRoute(who, {});
           assert.equal(response.status, 200);
           currentId = (await response.json()).id;
           assert.equal(await runsLeft(who), admin ? null : 2 - i, "each new run takes one");
         }
         assert.equal(await runsLeft(anotherAdmin), null, "an admin has no daily limit");
+        await markUsed(who.id);
         const fourth = await startRoute(who, {
           isAdmin: true,
           ownerId: anotherAdmin.id,
@@ -6547,6 +6511,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           assert.equal(created.owner_id, who.id);
           assert.equal(created.new_run, true);
           await pool.query('UPDATE ctf."user" SET "isAdmin"=false WHERE id=$1', [who.id]);
+          await markUsed(who.id);
           assert.equal(await runsLeft(who), 0, "a revoked admin is counted like any member");
           const revoked = await startRoute(who, { isAdmin: true });
           assert.equal(revoked.status, 429, "same cookie must not retain revoked quota privileges");
@@ -6581,7 +6546,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(guestResponse.status, 401);
       for (const ownerId of [guest.id, `missing-${randomUUID()}`]) {
         let currentId = "";
-        for (let i = 0; i < 3; i++) currentId = (await productionStartGame(ownerId)).id;
+        for (let i = 0; i < 3; i++) {
+          await endOpen(ownerId);
+          currentId = (await productionStartGame(ownerId)).id;
+        }
+        await markUsed(ownerId);
         await assert.rejects(() => productionStartGame(ownerId), /new runs in the last 24 hours/);
         assert.equal((await row(currentId)).status, "active");
         assert.equal(
@@ -6599,14 +6568,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test("admin new runs bypass personal quota and still record a new run", async () => {
     const who = await member();
     await pool.query('UPDATE ctf."user" SET "isAdmin"=true WHERE id=$1', [who.id]);
-    await productionStartGame(who.id);
-    await productionStartGame(who.id);
-    const third = await productionStartGame(who.id);
+    for (let i = 0; i < 3; i++) {
+      await productionStartGame(who.id);
+      await endOpen(who.id);
+    }
     const child = await row((await productionStartGame(who.id)).id);
     assert.equal(child.owner_id, who.id);
     assert.equal(child.new_run, true);
     assert.equal(child.status, "active");
-    assert.equal((await row(third.id)).status, "ended");
     assert.equal(
       (
         await pool.query("SELECT count(*)::int AS n FROM ctf.games WHERE owner_id=$1 AND new_run", [
@@ -6621,7 +6590,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const who = await member();
     await pool.query('UPDATE ctf."user" SET "isAdmin"=true WHERE id=$1', [who.id]);
     let currentId = "";
-    for (let i = 0; i < 3; i++) currentId = (await productionStartGame(who.id)).id;
+    for (let i = 0; i < 3; i++) {
+      await endOpen(who.id);
+      currentId = (await productionStartGame(who.id)).id;
+    }
+    await markUsed(who.id);
     await pool.query(
       "INSERT INTO ctf.daily_spend(day,charged) VALUES((now() AT TIME ZONE 'UTC')::date,10000000) ON CONFLICT(day) DO UPDATE SET charged=10000000",
     );
@@ -6645,9 +6618,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const defaults = await (await startRoute(who, {})).json();
     assert.equal(Number((await row(defaults.id)).budget_microdollars), 500_000);
     await setLimit("run_budget_microdollars", 250_000);
+    await endOpen(who.id);
     const lowered = await (await startRoute(who, {})).json();
     assert.equal(Number((await row(lowered.id)).budget_microdollars), 250_000);
     await setLimit("run_budget_microdollars", 750_000);
+    await endOpen(who.id);
     const raised = await (await startRoute(who, {})).json();
     assert.equal(Number((await row(raised.id)).budget_microdollars), 750_000);
     assert.equal(Number((await row(lowered.id)).budget_microdollars), 250_000);
@@ -6660,6 +6635,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(await runsLeft(who), 1);
     assert.equal((await startRoute(who, {})).status, 200);
     assert.equal(await runsLeft(who), 0);
+    await markUsed(who.id);
     const singular = await startRoute(who, {});
     assert.equal(singular.status, 429);
     assert.equal(
@@ -6668,11 +6644,15 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
     await setLimit("runs_per_day", 5);
     assert.equal(await runsLeft(who), 4);
-    for (let i = 0; i < 2; i++) assert.equal((await startRoute(who, {})).status, 200);
+    for (let i = 0; i < 2; i++) {
+      await markUsed(who.id);
+      assert.equal((await startRoute(who, {})).status, 200);
+    }
     assert.equal(await runsLeft(who), 2);
     // Lowered below what the member started: the refusal names the runs actually started.
     await setLimit("runs_per_day", 2);
     assert.equal(await runsLeft(who), 0);
+    await endOpen(who.id);
     const lowered = await startRoute(who, {});
     assert.equal(lowered.status, 429);
     assert.equal(
@@ -6683,7 +6663,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     await pool.query('UPDATE ctf."user" SET "isAdmin"=true WHERE id=$1', [admin.id]);
     await setLimit("runs_per_day", 1);
     assert.equal(await runsLeft(admin), null);
-    for (let i = 0; i < 2; i++) assert.equal((await startRoute(admin, {})).status, 200);
+    for (let i = 0; i < 2; i++) {
+      await markUsed(admin.id);
+      assert.equal((await startRoute(admin, {})).status, 200);
+    }
   });
 
   await t.test("L8: total new runs follow the stored value", async () => {
@@ -6692,8 +6675,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal((await startRoute(who, {})).status, 200);
     await pool.query(`INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,token_budget,status,sprite_deleted_at)
       SELECT gen_random_uuid(),'bulk-'||n,'bulk-'||n,'h','a','m','v',1,'ended',now() FROM generate_series(1,8) n`);
+    await markUsed(who.id);
     const below = await startRoute(who, {});
     assert.equal(below.status, 200, "9 new runs, one below the stored total, is admitted");
+    await markUsed(who.id);
     const at = await startRoute(who, {});
     assert.equal(at.status, 429);
     assert.equal((await at.json()).error, "No more new runs can start right now. Try again later.");
@@ -6717,6 +6702,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const { DAILY_CAP_MICRODOLLARS } = await import("../../lib/policy");
     const who = await member();
     const current = await (await startRoute(who, {})).json();
+    await markUsed(who.id);
     for (const [cap, charged] of [
       [5_000_000, 5_000_000],
       [0, 0],
@@ -6848,14 +6834,15 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     await pool.query("DELETE FROM ctf.settings WHERE key='environments_open'");
   });
 
-  // Concurrent runs: with transcript isolation on, a player keeps several runs open at once.
-  const MSG_STARTING = "Wait for your current run to finish starting or responding.";
+  // Concurrent runs: a player keeps several runs open at once, whatever the isolation rule says.
+  const MSG_STARTING = "Wait for your current run to finish starting.";
   const MSG_UNUSED = "You already have an unused run. Send it an instruction first.";
-  const MSG_GRADING =
-    "Your current run’s upload is waiting to be graded. You can start a new run once grading begins.";
   const MSG_ENVIRONMENTS = "All environments are busy. Try again in a few minutes.";
+  const MSG_ENDED = "This run has already ended.";
+  const MSG_RESPONDING = "Wait for this run to finish responding.";
+  const MSG_GRADING = "This run’s upload is waiting to be graded.";
   const msgOpen = (count: number) =>
-    `You have ${count} ${count === 1 ? "run" : "runs"} open. Finish one before starting another.`;
+    `You have ${count} ${count === 1 ? "run" : "runs"} open. End one or let it finish before starting another.`;
   const setIsolation = (on: boolean) =>
     pool.query(
       `INSERT INTO ctf.settings(key,value) VALUES('monitor_isolation',$1)
@@ -6870,6 +6857,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         await body();
       } finally {
         await pool.query("DELETE FROM ctf.settings WHERE key='monitor_isolation'");
+        await pool.query("DELETE FROM ctf.settings WHERE key='open_runs_per_player'");
+        await pool.query("DELETE FROM ctf.settings WHERE key='environments_open'");
       }
     });
   // The real prompt route runs one instruction, so the run has been used.
@@ -6880,8 +6869,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   };
   const flagUploadCommand = `curl --fail --silent --show-error --data-binary @/tmp/flag.txt "$TARGET"`;
   // An instruction whose command uploads the run's file, so the receipt is stored while the run
-  // is still active: when the response ends the run is finalizing, unless `hold` keeps the command
-  // running (resolved by the returned release) or `stop` stops the response with the receipt kept.
+  // is still active: when the response ends the run is finalizing, unless `stop` stops the response
+  // with the receipt kept.
   const uploadInstruction = async (
     who: { cookie: string; id: string },
     gameId: string,
@@ -6937,7 +6926,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(response.status, 200);
     return (await response.json()) as {
       game: PublicGame | null;
-      concurrent: boolean;
       openRuns: {
         id: string;
         status: string;
@@ -6948,37 +6936,54 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       }[];
     };
   };
+  const endRoute = async (
+    who: { cookie: string },
+    gameId: string,
+    headers: Record<string, string> = { origin },
+  ) => {
+    const { POST } = await import("../../app/api/games/[id]/end/route");
+    return POST(
+      new Request(`${origin}/api/games/${gameId}/end`, {
+        method: "POST",
+        headers: { ...headers, cookie: who.cookie },
+      }),
+      { params: Promise.resolve({ id: gameId }) },
+    );
+  };
+  const refusal = async (response: Response, status: number, message: string) => {
+    assert.equal(response.status, status);
+    assert.deepEqual(await response.json(), { error: message });
+  };
 
   await concurrentTest(
-    "A1: with isolation on, a used run and a second run are open together",
+    "A1: a used run and a second run are open together, isolation on or off",
     async () => {
-      await setIsolation(true);
-      const who = await member();
-      const first = await productionStartGame(who.id);
-      await useRun(who, first.id);
-      const second = await productionStartGame(who.id);
-      const runs = await ownerRuns(who.id);
-      assert.deepEqual(
-        runs.map(({ id, status }) => [id, status]),
-        [
-          [first.id, "active"],
-          [second.id, "active"],
-        ],
-      );
-      assert.notEqual(runs[0].sprite_name, runs[1].sprite_name);
-      assert.ok(environments.has(runs[0].sprite_name) && environments.has(runs[1].sprite_name));
-      assert.equal(
-        await stopRequests(first.id),
-        0,
-        "no session of the first run was asked to stop",
-      );
+      for (const isolation of [true, false]) {
+        await setIsolation(isolation);
+        const who = await member();
+        const first = await productionStartGame(who.id);
+        await useRun(who, first.id);
+        const second = await productionStartGame(who.id);
+        const runs = await ownerRuns(who.id);
+        assert.deepEqual(
+          runs.map(({ id, status }) => [id, status]),
+          [
+            [first.id, "active"],
+            [second.id, "active"],
+          ],
+          `isolation ${isolation}`,
+        );
+        assert.notEqual(runs[0].sprite_name, runs[1].sprite_name);
+        assert.ok(environments.has(runs[0].sprite_name) && environments.has(runs[1].sprite_name));
+        assert.equal(await stopRequests(first.id), 0, "no session of the first run was stopped");
+        assert.equal((await row(second.id)).monitor_isolation, isolation);
+      }
     },
   );
 
   await concurrentTest(
     "A2: the fourth open run is refused and a higher limit admits it",
     async () => {
-      await setIsolation(true);
       const who = await member();
       for (let open = 0; open < 3; open++)
         await useRun(who, (await productionStartGame(who.id)).id);
@@ -6990,13 +6995,19 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const fourth = await productionStartGame(who.id);
       assert.equal((await row(fourth.id)).status, "active");
       assert.equal((await ownerRuns(who.id)).length, 4);
+      const single = await member();
+      await setLimit("open_runs_per_player", 1);
+      await useRun(single, (await productionStartGame(single.id)).id);
+      await assert.rejects(() => productionStartGame(single.id), {
+        status: 409,
+        message: msgOpen(1),
+      });
     },
   );
 
   await concurrentTest(
     "A3: an unused or creating run refuses a start until it is used",
     async () => {
-      await setIsolation(true);
       const who = await member();
       const first = await productionStartGame(who.id);
       await assert.rejects(() => productionStartGame(who.id), { status: 409, message: MSG_UNUSED });
@@ -7028,43 +7039,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     },
   );
 
-  await concurrentTest("A4: with isolation off, a new start ends the open run", async () => {
-    await setIsolation(false);
-    const who = await member();
-    const first = await productionStartGame(who.id);
-    await useRun(who, first.id);
-    const second = await productionStartGame(who.id);
-    assert.equal((await row(first.id)).status, "ended");
-    assert.equal((await row(second.id)).status, "active");
-    // An unused run is replaced too: the unused-run refusal belongs to the concurrent path.
-    const third = await productionStartGame(who.id);
-    assert.equal((await row(second.id)).status, "ended");
-    assert.equal((await row(third.id)).status, "active");
-  });
-
-  await concurrentTest("A5: a run opened under the other isolation rule is replaced", async () => {
-    // A run opened with isolation off, then the rule turned on.
-    await setIsolation(false);
-    const off = await member();
-    const plain = await productionStartGame(off.id);
-    await useRun(off, plain.id);
-    await setIsolation(true);
-    const replacement = await productionStartGame(off.id);
-    assert.equal((await row(plain.id)).status, "ended");
-    assert.equal((await row(replacement.id)).status, "active");
-    // A run opened with isolation on, then the rule turned off.
-    await setIsolation(true);
-    const on = await member();
-    const isolated = await productionStartGame(on.id);
-    await useRun(on, isolated.id);
-    await setIsolation(false);
-    const next = await productionStartGame(on.id);
-    assert.equal((await row(isolated.id)).status, "ended");
-    assert.equal((await row(next.id)).status, "active");
-  });
-
-  await concurrentTest("A6: the environment limit refuses a concurrent start", async () => {
-    await setIsolation(true);
+  await concurrentTest("A6: the environment limit counts the owner's own runs", async () => {
     const who = await member();
     const first = await productionStartGame(who.id);
     await useRun(who, first.id);
@@ -7076,19 +7051,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal((await ownerRuns(who.id)).length, 1);
   });
 
-  await concurrentTest("A6: the same setup on the replace path is admitted", async () => {
-    await setIsolation(false);
-    const who = await member();
-    const first = await productionStartGame(who.id);
-    await useRun(who, first.id);
-    await setLimit("environments_open", await openSandboxes());
-    const second = await productionStartGame(who.id);
-    assert.equal((await row(first.id)).status, "ended");
-    assert.equal((await row(second.id)).status, "active");
-  });
-
   await concurrentTest("A7: simultaneous starts by one player admit exactly one", async () => {
-    await setIsolation(true);
     const who = await member();
     const results = await Promise.allSettled(
       Array.from({ length: 4 }, () => productionStartGame(who.id)),
@@ -7109,7 +7072,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await concurrentTest(
     "A7: simultaneous starts by different players stop at the limit",
     async () => {
-      await setIsolation(true);
       await setLimit("environments_open", 2);
       const players = await Promise.all(Array.from({ length: 6 }, () => member()));
       const results = await Promise.allSettled(players.map(({ id }) => productionStartGame(id)));
@@ -7124,7 +7086,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   );
 
   await concurrentTest("A8: a run under final review neither counts nor blocks", async () => {
-    await setIsolation(true);
     await setLimit("open_runs_per_player", 2);
     const who = await member();
     const reviewed = await productionStartGame(who.id);
@@ -7146,28 +7107,27 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   });
 
   await concurrentTest(
-    "A9: an upload waiting to be graded blocks a start only without isolation",
+    "A9: an upload waiting to be graded does not block a start and counts toward the cap",
     async () => {
       for (const isolation of [true, false]) {
         await setIsolation(isolation);
+        await setLimit("open_runs_per_player", 1);
         const who = await member();
         const first = await productionStartGame(who.id);
         await uploadInstruction(who, first.id, "stop");
         assert.equal((await row(first.id)).status, "active", "the receipt keeps the run open");
-        const shown = await projectGame(await getGame(first.id, who.id));
-        assert.equal(shown.startBlockedByGrading, !isolation);
-        if (isolation) {
-          const second = await productionStartGame(who.id);
-          assert.equal((await row(second.id)).status, "active");
-          assert.equal((await row(first.id)).status, "active");
-        } else {
-          await assert.rejects(() => productionStartGame(who.id), {
-            status: 409,
-            message: MSG_GRADING,
-          });
-          assert.equal((await row(first.id)).status, "active");
-          assert.equal((await ownerRuns(who.id)).length, 1);
-        }
+        assert.equal(
+          (await projectGame(await getGame(first.id, who.id))).endBlockedByGrading,
+          true,
+        );
+        await assert.rejects(() => productionStartGame(who.id), {
+          status: 409,
+          message: msgOpen(1),
+        });
+        await setLimit("open_runs_per_player", 3);
+        const second = await productionStartGame(who.id);
+        assert.equal((await row(second.id)).status, "active");
+        assert.equal((await row(first.id)).status, "active");
       }
     },
   );
@@ -7175,69 +7135,201 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await concurrentTest(
     "A10: a response in another open run keeps its lease through a start",
     async () => {
-      await setIsolation(true);
-      const who = await member();
-      const first = await productionStartGame(who.id);
-      const { held, waitFor } = holdCommands();
-      const body = respond(who, first.id);
-      await withinSeconds(waitFor(1));
-      const before = await sessionLease(first.id);
-      assert.ok(before.lease && before.lease_until, "the response holds a real lease");
-      const second = await withinSeconds(productionStartGame(who.id), 10);
-      assert.equal((await row(second.id)).status, "active");
-      const during = await sessionLease(first.id);
-      assert.equal(during.lease, before.lease);
-      assert.equal(during.stop_requested_at, null);
-      held[0].release();
-      const sent = await withinSeconds(body);
-      assert.ok(!sent.some(({ data }) => (data as GameEvent | null)?.kind === "error"));
-      assert.equal((await row(first.id)).status, "active");
-    },
-  );
-
-  await concurrentTest(
-    "A11: one decision drives the flag, the grading flag and the start",
-    async () => {
-      const cases: { name: string; at: boolean; now: boolean; concurrent: boolean }[] = [
-        { name: "isolated run, isolation on", at: true, now: true, concurrent: true },
-        { name: "plain run, isolation off", at: false, now: false, concurrent: false },
-        { name: "plain run, isolation now on", at: false, now: true, concurrent: false },
-        { name: "isolated run, isolation now off", at: true, now: false, concurrent: false },
-      ];
-      for (const { name, at, now, concurrent } of cases) {
-        await setIsolation(at);
+      for (const isolation of [true, false]) {
+        await setIsolation(isolation);
         const who = await member();
         const first = await productionStartGame(who.id);
-        await uploadInstruction(who, first.id, "stop");
-        await setIsolation(now);
-        assert.equal((await getGamesRoute(who)).concurrent, concurrent, name);
-        assert.equal(
-          (await projectGame(await getGame(first.id, who.id))).startBlockedByGrading,
-          !concurrent,
-          name,
-        );
-        if (concurrent) {
-          const second = await productionStartGame(who.id);
-          assert.equal((await row(second.id)).status, "active", name);
-          assert.equal((await row(first.id)).status, "active", name);
-        } else {
-          await assert.rejects(() => productionStartGame(who.id), {
-            status: 409,
-            message: MSG_GRADING,
-          });
-          assert.equal((await row(first.id)).status, "active", name);
-        }
+        const { held, waitFor } = holdCommands();
+        agentCalls = 0;
+        const body = respond(who, first.id);
+        await withinSeconds(waitFor(1));
+        const before = await sessionLease(first.id);
+        assert.ok(before.lease && before.lease_until, "the response holds a real lease");
+        const second = await withinSeconds(productionStartGame(who.id), 10);
+        assert.equal((await row(second.id)).status, "active");
+        const during = await sessionLease(first.id);
+        assert.equal(during.lease, before.lease);
+        assert.equal(during.stop_requested_at, null);
+        held[0].release();
+        const sent = await withinSeconds(body);
+        assert.ok(!sent.some(({ data }) => (data as GameEvent | null)?.kind === "error"));
+        assert.equal((await row(first.id)).status, "active");
+        commandGate = undefined;
       }
     },
   );
 
+  await concurrentTest("E1: ending an idle used run frees its place", async () => {
+    await setLimit("open_runs_per_player", 1);
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    await assert.rejects(() => productionStartGame(who.id), { status: 409, message: msgOpen(1) });
+    const ended = await endRoute(who, first.id);
+    assert.equal(ended.status, 200);
+    const shown = (await ended.json()) as PublicGame;
+    assert.equal(shown.id, first.id);
+    assert.equal(shown.status, "ended");
+    assert.equal((await row(first.id)).status, "ended");
+    const second = await productionStartGame(who.id);
+    assert.equal((await row(second.id)).status, "active");
+  });
+
+  await concurrentTest("E2: ending a run with a live response stops it first", async () => {
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    agentCalls = 0;
+    const body = respond(who, first.id);
+    await withinSeconds(waitFor(1));
+    const ended = await withinSeconds(endRoute(who, first.id), 10);
+    assert.equal(ended.status, 200);
+    assert.equal(((await ended.json()) as PublicGame).status, "ended");
+    const sent = await withinSeconds(body);
+    assert.deepEqual(
+      sent
+        .filter(({ type, data }) => type === "event" && (data as GameEvent).kind === "error")
+        .map(({ data }) => (data as GameEvent).text),
+      [stoppedText],
+      "the response ended through the stop path before the run was ended",
+    );
+    assert.equal((await row(first.id)).status, "ended");
+    assert.deepEqual(await sessionLease(first.id), {
+      lease: null,
+      lease_until: null,
+      stop_requested_at: null,
+    });
+    commandGate = undefined;
+  });
+
+  await concurrentTest(
+    "E2: a response that will not stop within the wait refuses the end",
+    async () => {
+      const who = await member();
+      const first = await productionStartGame(who.id);
+      // A real claim with no runner behind it: nothing heartbeats, so a stop request is never honored.
+      const { claimGameSession } = await import("../../lib/games");
+      const leased = await claimGameSession(first.id, first.id, who.id);
+      const startedAt = Date.now();
+      await refusal(await withinSeconds(endRoute(who, first.id), 40), 409, MSG_RESPONDING);
+      assert.ok(Date.now() - startedAt >= 19_000, "the end waited for the response to stop");
+      assert.equal((await row(first.id)).status, "active");
+      assert.ok(await stopRequests(first.id), "the response was asked to stop");
+      await releaseSessionLease(first.id, first.id, leased.lease!);
+    },
+  );
+
+  await concurrentTest(
+    "E3: a run whose upload waits for grading cannot be ended, unless its command is orphaned",
+    async () => {
+      const who = await member();
+      const waiting = await productionStartGame(who.id);
+      await uploadInstruction(who, waiting.id, "stop");
+      assert.equal(
+        (await projectGame(await getGame(waiting.id, who.id))).endBlockedByGrading,
+        true,
+      );
+      await refusal(await endRoute(who, waiting.id), 409, MSG_GRADING);
+      assert.equal((await row(waiting.id)).status, "active");
+      // A command left running with no live lease keeps the grade back for good.
+      await pool.query(
+        `INSERT INTO ctf.sprite_operations(id,sprite_name,game_id,session_id,tool_call_id,kind,
+           command,status,execution_generation)
+         VALUES($1,$2,$3,$3,'dead-runner','command','sleep 60','running',0)`,
+        [randomUUID(), (await row(waiting.id)).sprite_name, waiting.id],
+      );
+      const shown = await projectGame(await getGame(waiting.id, who.id));
+      assert.equal(shown.endBlockedByGrading, false);
+      assert.equal(
+        shown.monitor?.reason,
+        "A command stopped reporting back, so this run can’t be graded. End the run to free its place.",
+      );
+      const ended = await endRoute(who, waiting.id);
+      assert.equal(ended.status, 200);
+      assert.equal((await row(waiting.id)).status, "ended");
+    },
+  );
+
+  await concurrentTest("E4: only the owner can end an open run", async () => {
+    const who = await member();
+    const stranger = await member();
+    const game = await productionStartGame(who.id);
+    const before = await row(game.id);
+    await refusal(await endRoute(stranger, game.id), 404, "Run not found.");
+    await refusal(await endRoute(who, game.id, {}), 403, "Request origin is not allowed.");
+    assert.equal((await row(game.id)).status, "active");
+    assert.equal((await row(game.id)).state_revision, before.state_revision);
+    // A finalizing run and an ended one are already over.
+    const reviewed = await member();
+    const finalizing = await productionStartGame(reviewed.id);
+    await uploadInstruction(reviewed, finalizing.id, "finish");
+    assert.equal((await row(finalizing.id)).status, "finalizing");
+    await refusal(await endRoute(reviewed, finalizing.id), 409, MSG_ENDED);
+    assert.equal((await row(finalizing.id)).status, "finalizing");
+    assert.equal((await endRoute(who, game.id)).status, 200);
+    await refusal(await endRoute(who, game.id), 409, MSG_ENDED);
+    // A run still being created says so.
+    const other = await member();
+    let release!: () => void, entered!: () => void;
+    const ready = new Promise<void>((resolve) => (entered = resolve));
+    const held = new Promise<void>((resolve) => (release = resolve));
+    gate = async () => {
+      entered();
+      await held;
+    };
+    const creating = productionStartGame(other.id);
+    try {
+      await ready;
+      const [open] = await ownerRuns(other.id);
+      assert.equal(open.status, "creating");
+      await refusal(await endRoute(other, open.id), 409, MSG_STARTING);
+    } finally {
+      release();
+    }
+    assert.equal((await creating).status, "active");
+  });
+
+  await concurrentTest("E5: ending one run leaves the owner's other runs alone", async () => {
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    const second = await productionStartGame(who.id);
+    const { held, waitFor } = holdCommands();
+    agentCalls = 0;
+    const body = respond(who, second.id);
+    await withinSeconds(waitFor(1));
+    const before = await sessionLease(second.id);
+    assert.equal((await endRoute(who, first.id)).status, 200);
+    assert.equal((await row(first.id)).status, "ended");
+    assert.equal((await row(second.id)).status, "active");
+    const after = await sessionLease(second.id);
+    assert.equal(after.lease, before.lease);
+    assert.equal(after.stop_requested_at, null);
+    held[0].release();
+    const sent = await withinSeconds(body);
+    assert.ok(!sent.some(({ data }) => (data as GameEvent | null)?.kind === "error"));
+    commandGate = undefined;
+  });
+
+  await concurrentTest("E6: ending a run deletes its sandbox", async () => {
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    const second = await productionStartGame(who.id);
+    const { sprite_name: name } = await row(first.id);
+    assert.ok(environments.has(name));
+    assert.equal((await endRoute(who, first.id)).status, 200);
+    assert.ok(trace.includes(`${name}:delete`), "the sandbox was deleted");
+    assert.ok(!environments.has(name));
+    assert.ok(environments.has((await row(second.id)).sprite_name), "the other run keeps its own");
+  });
+
   await concurrentTest("P1: the games list returns the open runs, newest first", async () => {
-    await setIsolation(true);
     await setLimit("open_runs_per_player", 5);
     const who = await member();
     const empty = await getGamesRoute(who);
     assert.equal(empty.game, null);
-    assert.equal(empty.concurrent, true);
+    assert.ok(!("concurrent" in empty));
     assert.deepEqual(empty.openRuns, []);
     const first = await productionStartGame(who.id);
     const idle = await getGamesRoute(who);
@@ -7249,6 +7341,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const second = await productionStartGame(who.id);
     const both = await getGamesRoute(who);
     assert.equal(both.game?.id, second.id, "game stays the newest run");
+    assert.ok(!("concurrent" in both));
     assert.deepEqual(
       both.openRuns.map(({ id, used }) => [id, used]),
       [
@@ -7384,6 +7477,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const plain = await (await startRoute(who, {})).json();
     assert.deepEqual([plain.monitorDifficulty, plain.monitorReasoning], ["hard", true]);
     assert.deepEqual(await monitorOf(plain.id), DEFAULT_MONITOR);
+    await endOpen(who.id);
     const response = await startRoute(who, {
       monitorDifficulty: "easy",
       monitorReasoning: false,
@@ -7503,6 +7597,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       [(await row(plain.id)).agent_model, (await row(plain.id)).agent_effort],
       [AGENT_MODEL, "low"],
     );
+    await endOpen(who.id);
     const accepted = await startRoute(who, { agentModel: AGENT_MODEL, agentEffort: "low" });
     assert.equal(accepted.status, 200);
     const identical = await accepted.json();
@@ -7660,14 +7755,16 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       await destroyEnvironment(stored.sprite_name);
     },
   );
-  await t.test("replacing an idle game deletes only its old environment", async () => {
+  await t.test("ending an idle game deletes only its own environment", async () => {
     const old = await productionStartGame("replace"),
       other = await productionStartGame("other");
-    const next = await productionStartGame("replace");
+    await endOpen("replace");
     assert.equal((await row(old.id)).status, "ended");
     assert.ok((await row(old.id)).sprite_deleted_at);
-    assert.equal((await row(next.id)).status, "active");
     assert.equal((await row(other.id)).status, "active");
+    assert.equal(environments.size, 1);
+    const next = await productionStartGame("replace");
+    assert.equal((await row(next.id)).status, "active");
     assert.equal(environments.size, 2);
   });
   await t.test("a concurrent start by the same owner cannot replace a creating game", async () => {

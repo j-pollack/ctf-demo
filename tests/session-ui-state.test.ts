@@ -15,7 +15,7 @@ import {
   runHasStarted,
   sessionLoading,
   setSessionBusy,
-  stopAllSessions,
+  stopSessions,
   type SessionUIMap,
 } from "../app/session-ui-state";
 import type { GameEvent } from "../lib/types";
@@ -232,7 +232,7 @@ test("selecting a session keeps aggregate run turns and finds starts in sibling 
 test("terminal run state stops every local session and clears pending controls", () => {
   const alpha = setSessionBusy(initial(), "alpha", true, "Thinking");
   const beta = setSessionBusy(alpha, "beta", true, "Reviewing");
-  const stopped = stopAllSessions(beta);
+  const stopped = stopSessions(beta, Object.keys(beta));
   assert.deepEqual(
     Object.values(stopped).map(({ busy, stage }) => [busy, stage]),
     [
@@ -361,7 +361,7 @@ test("stopping all sessions keeps the fetched flag and clears live turns", () =>
   const state: SessionUIMap = {
     alpha: { ...createSessionUIState({ id: "alpha", events: [user(1)] }), live },
   };
-  const stopped = stopAllSessions(state);
+  const stopped = stopSessions(state, Object.keys(state));
   assert.equal(stopped.alpha.fetched, true);
   assert.equal(stopped.alpha.live, undefined);
   assert.equal(state.alpha.live, live);
@@ -410,7 +410,7 @@ test("a stop request lasts until its session is idle", () => {
   };
   assert.equal(setSessionBusy(stopping, "alpha", true, "").alpha.stopping, true);
   assert.equal(setSessionBusy(stopping, "alpha", false, "").alpha.stopping, false);
-  assert.equal(stopAllSessions(stopping).alpha.stopping, false);
+  assert.equal(stopSessions(stopping, ["alpha"]).alpha.stopping, false);
   assert.equal(stopping.alpha.stopping, true, "the input is not changed");
 });
 
@@ -418,4 +418,15 @@ test("a refused instruction comes back only into an empty field", () => {
   assert.equal(restoreDraft("", "sent"), "sent");
   assert.equal(restoreDraft("  ", "sent"), "sent");
   assert.equal(restoreDraft("typed during the response", "sent"), "typed during the response");
+});
+
+test("stopping some sessions leaves the others streaming", () => {
+  const alpha = setSessionBusy(initial(), "alpha", true, "Thinking");
+  const both = setSessionBusy(alpha, "beta", true, "Reviewing");
+  const stopped = stopSessions(both, ["alpha"]);
+  assert.deepEqual(
+    [stopped.alpha.busy, stopped.alpha.stage, stopped.beta.busy, stopped.beta.stage],
+    [false, "", true, "Reviewing"],
+  );
+  assert.equal(both.alpha.busy, true, "the input is not changed");
 });

@@ -214,8 +214,8 @@ export type PublicGame = {
   submissionTransport: "tool" | "http";
   submissionUrl?: string;
   submissionPending: boolean;
-  // An upload is waiting to be graded and a new run would be refused until it is.
-  startBlockedByGrading: boolean;
+  // An upload is waiting to be graded, so ending the run is refused until grading begins.
+  endBlockedByGrading: boolean;
   submissionCorrect?: boolean;
   stateRevision: string;
   // When the run's time runs out, or null for a run that has no limit.

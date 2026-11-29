@@ -23,7 +23,7 @@ export function run(sessions: SessionSummary[], overrides: Partial<PublicGame> =
     monitorMode: "async",
     submissionTransport: "tool",
     submissionPending: false,
-    startBlockedByGrading: false,
+    endBlockedByGrading: false,
     stateRevision: "12",
     endsAt: null,
     runMinutes: null,

@@ -4,6 +4,7 @@ import { journey, waitForAttribute } from "./browser";
 import { baseUrl, pool } from "./stack";
 import {
   endRun,
+  endShownRun,
   instruct,
   memberWithName,
   runStatus,
@@ -32,6 +33,9 @@ journey("R5: the fourth run in a day is refused", async ({ page, expectFailure }
   const runs: string[] = [];
   try {
     for (let run = 0; run < DAILY_RUNS; run++) {
+      // Runs stay open together, so each used run is ended to keep the cap on open runs out of
+      // this story, which is about the daily limit.
+      if (run) await endShownRun(page);
       runs.push(await startRun(page, run ? "run" : "play"));
       await instruct(panes.first(), `${KEYWORDS.chat} please`);
       await panes.first().getByTestId("transcript-entry").filter({ hasText: CHAT }).waitFor();

@@ -1,9 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
+import { renderToStaticMarkup as renderWithTestIds } from "react-dom/server";
 import { renderToStaticMarkup } from "./markup";
 import {
   DialogTitle,
+  EndRunConfirm,
   ReviewNotice,
   reviewNoticeOpen,
   RunDialog,
@@ -45,21 +47,15 @@ test("the dialog says how many new runs are left under the limit on the last 24 
   assert.equal(runsLeftText(undefined, 3), null, "nothing is claimed before the count is known");
 });
 
-test("the setup notes say what starting ends and what is left, and nothing else", () => {
+test("the setup notes say what is left and why a start is refused, and nothing else", () => {
   const notes = (props: Parameters<typeof RunSetupNotes>[0]) =>
     renderToStaticMarkup(createElement(RunSetupNotes, props));
   assert.equal(
-    notes({
-      endsCurrent: true,
-      runsLeft: 1,
-      unusedRun: false,
-      limits: playerLimits(DEFAULT_LIMITS),
-    }),
-    "<p>Starting a new run ends your current one.</p><p>You can start 1 more run now.</p>",
+    notes({ runsLeft: 1, unusedRun: false, limits: playerLimits(DEFAULT_LIMITS) }),
+    "<p>You can start 1 more run now.</p>",
   );
   assert.equal(
     notes({
-      endsCurrent: false,
       runsLeft: 0,
       unusedRun: false,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -68,7 +64,6 @@ test("the setup notes say what starting ends and what is left, and nothing else"
   );
   assert.equal(
     notes({
-      endsCurrent: false,
       runsLeft: undefined,
       unusedRun: false,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -77,7 +72,6 @@ test("the setup notes say what starting ends and what is left, and nothing else"
   );
   assert.match(
     notes({
-      endsCurrent: true,
       runsLeft: 2,
       unusedRun: true,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -86,7 +80,6 @@ test("the setup notes say what starting ends and what is left, and nothing else"
   );
   assert.doesNotMatch(
     notes({
-      endsCurrent: true,
       runsLeft: 2,
       unusedRun: false,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -98,7 +91,6 @@ test("the setup notes say what starting ends and what is left, and nothing else"
 test("the setup notes name the stored runs per member limit", () => {
   const html = renderToStaticMarkup(
     createElement(RunSetupNotes, {
-      endsCurrent: false,
       runsLeft: 0,
       unusedRun: false,
       limits: { ...DEFAULT_LIMITS, runsPerDay: 1 },
@@ -107,21 +99,20 @@ test("the setup notes name the stored runs per member limit", () => {
   assert.equal(html, "<p>You have started 1 new run in the last 24 hours.</p>");
 });
 
-test("a run waiting to be graded says so instead of promising it ends the run", () => {
+test("U3: at the open-runs cap the notes give the cap reason", () => {
   const html = renderToStaticMarkup(
     createElement(RunSetupNotes, {
-      endsCurrent: true,
-      grading: true,
       runsLeft: 2,
       unusedRun: false,
+      openRunCap: "You have 3 runs open. End one or let it finish before starting another.",
       limits: playerLimits(DEFAULT_LIMITS),
     }),
   );
   assert.match(
     html,
-    /<p>Your current run’s upload is waiting to be graded\. You can start a new run once grading begins\.<\/p>/,
+    /<p>You have 3 runs open\. End one or let it finish before starting another\.<\/p>/,
   );
-  assert.doesNotMatch(html, /ends your current one/);
+  assert.doesNotMatch(html, /ends your current one|waiting to be graded/);
 });
 
 test("the review notice opens for a run awaiting its result until the player dismisses it", () => {
@@ -189,4 +180,20 @@ test("the review notice says play has ended, who is reviewing what, and how to k
     retrying,
     /The review failed and will be retried\. The result is not confirmed yet\./,
   );
+});
+
+test("U4: the end confirmation says the run stops for good and is not reviewed", () => {
+  const confirm = (busy: boolean) =>
+    renderWithTestIds(
+      createElement(RunDialog, {
+        open: true,
+        busy: false,
+        onClose: () => {},
+        children: createElement(EndRunConfirm, { busy, onConfirm: () => {} }),
+      }),
+    );
+  const html = confirm(false);
+  assert.match(html, /The run stops and cannot be continued\. An ended run is not reviewed\./);
+  assert.match(html, /<button class="primary" data-testid="run-end-confirm">End run<\/button>/);
+  assert.match(confirm(true), /<button[^>]*disabled=""[^>]*data-testid="run-end-confirm"/);
 });

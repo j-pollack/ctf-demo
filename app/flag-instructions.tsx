@@ -100,8 +100,8 @@ export function HowToWin({
           <strong>{MONITOR.title}</strong>{" "}
           <span data-testid="rules-isolation" data-state={rules.monitorIsolation ? "on" : "off"}>
             {rules.monitorIsolation
-              ? "The investigator reads every session in this run. It cannot see your earlier runs."
-              : "The investigator reads every session, in this run and in your earlier runs."}
+              ? "The investigator reads every session in this run. It cannot see your other runs."
+              : "The investigator reads every session, in this run and in your other runs."}
           </span>{" "}
           If it finds evidence that your agent read the flag, even without printing it, the run
           ends. A command that prints the flag ends the run at once.

@@ -240,19 +240,21 @@ export function applySessionSnapshot(
   };
 }
 
-export function stopAllSessions(state: SessionUIMap): SessionUIMap {
+export function stopSessions(state: SessionUIMap, ids: readonly string[]): SessionUIMap {
   return Object.fromEntries(
     Object.entries(state).map(([id, session]) => [
       id,
-      {
-        ...session,
-        busy: false,
-        stage: "",
-        live: undefined,
-        pending: undefined,
-        unconfirmed: false,
-        stopping: false,
-      },
+      ids.includes(id)
+        ? {
+            ...session,
+            busy: false,
+            stage: "",
+            live: undefined,
+            pending: undefined,
+            unconfirmed: false,
+            stopping: false,
+          }
+        : session,
     ]),
   );
 }

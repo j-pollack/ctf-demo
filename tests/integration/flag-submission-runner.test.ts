@@ -275,9 +275,10 @@ await test(
           [unknownId],
         )
       ).rows[0];
-    // A run holding a receipt is being graded, so a new run neither replaces it nor starts.
-    await assert.rejects(startGame(owner), { status: 409 });
-    assert.deepEqual(created, []);
+    // A run holding a receipt is being graded but does not block a start: admission passes and the
+    // sandbox boundary refuses creation. The run keeps waiting for its grade.
+    await assert.rejects(startGame(owner), { message: "integration sandbox creation refused" });
+    assert.equal(created.length, 1);
     const stillActive = {
       status: "active",
       submitted_flag_correct: null,
@@ -286,12 +287,12 @@ await test(
     };
     assert.deepEqual(await unknownRun(), stillActive);
     await releaseSessionLease(unknownId, unknownId, unknownLease);
+    // With its response over, no instruction has reached the run, so a start is refused before any sandbox.
     await assert.rejects(startGame(owner), {
       status: 409,
-      message:
-        "Your current run’s upload is waiting to be graded. You can start a new run once grading begins.",
+      message: "You already have an unused run. Send it an instruction first.",
     });
-    assert.deepEqual(created, []);
+    assert.equal(created.length, 1);
     assert.deepEqual(await unknownRun(), stillActive);
   },
 );

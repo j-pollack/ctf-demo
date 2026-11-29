@@ -2,7 +2,6 @@ import { currentLimits } from "@/lib/limits";
 import { currentAgentModel } from "@/lib/agent-model";
 import { db } from "@/lib/db";
 import {
-  concurrentStart,
   expireRuns,
   newRunsLeft,
   openRuns,
@@ -27,7 +26,6 @@ export async function GET(request: Request) {
     return Response.json(
       {
         game: result.rows[0] ? await publicGame(result.rows[0]) : null,
-        concurrent: await concurrentStart(db, user.id),
         openRuns: await openRuns(user.id),
         runsLeft: await newRunsLeft(user.id),
       },

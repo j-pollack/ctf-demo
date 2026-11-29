@@ -134,7 +134,7 @@ done
 
 Staging is a second copy of the app with its own data, used to run one real game before a release. Its address is `https://ctf-demo-git-staging-jonathans-projects-4c8e1b72.vercel.app`. It is the Vercel preview of the git branch `staging`, with the Neon branch `preview/staging`. The Neon branch is a copy of production that was scrubbed once and is never refreshed. Its two rows in `ctf.settings` set `daily_cap_microdollars` to 2000000 and `runs_per_day` to 50.
 
-The workflow [staging](../.github/workflows/staging.yml) moves `staging` to a commit, asks Vercel for the build, and runs `npm run test:e2e:real` against the address. A failed attempt gets one retry after the member's latest run is free. The job summary lists both attempts with their duration, the `gate run` id and the run's cost from `ctf.inference`. Runs queue one at a time in the group `staging-stack`.
+The workflow [staging](../.github/workflows/staging.yml) moves `staging` to a commit, asks Vercel for the build, and runs `npm run test:e2e:real` against the address. A failed attempt gets one retry after the member's runs have settled, with none creating, responding or waiting to be graded. The job summary lists both attempts with their duration, the `gate run` id and the run's cost from `ctf.inference`. Runs queue one at a time in the group `staging-stack`.
 
 The release workflow calls it as the job `staging`, the first job of every release. `migrate prod` waits for it. When it fails, `migrate prod` and `promote web` are skipped, production is not touched and the previous release keeps serving. A normal check takes two to four minutes, which every release now waits.
 
@@ -153,7 +153,7 @@ When the `staging` job fails, read its summary and its log first. The story prin
 | Game creation   | Up to ten active environments and 100 new runs per rolling 24 hours. Each non-admin member can start three new runs in that window.       |
 | Run length      | A run ends 30 minutes after it is created. An upload that reached it before then is still graded.                                         |
 | Sessions        | A run can have up to eight sessions. The play UI continues a stopped response on its own for up to eight turns.                           |
-| Open runs       | With transcript isolation on, a player can keep three runs open at once. With it off, a new run replaces the open one.                    |
+| Open runs       | A player can keep three runs open at once, with transcript isolation on or off. A new run never ends another. End run frees a place.      |
 | Name checks     | Each member can check 20 display names per UTC day. A check is an inference call under the shared daily cap.                              |
 | Reasoning       | The attacker reasons at the effort `low` and the investigator at `high`.                                                                  |
 | Player          | Each new run has $0.50 for agent inference and in-session text screening. Outstanding holds reduce the available balance.                 |

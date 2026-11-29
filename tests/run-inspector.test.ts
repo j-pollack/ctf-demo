@@ -287,7 +287,7 @@ test("run details list the rules the run started with", () => {
   const off = render({ game: withRules(false, false, false) });
   assert.match(off, /<h3>This run<\/h3>/);
   assert.doesNotMatch(off, /<h3>Rules<\/h3>/);
-  assert.match(off, /The investigator also reads your earlier runs\./);
+  assert.match(off, /The investigator also reads your other runs\./);
   assert.match(off, /A bug fix is optional\./);
   assert.match(off, /does not end the run\./);
   const on = render({ game: withRules(true, true, true) });

@@ -54,7 +54,7 @@ await test(
       await readFile(new URL("../../db/migrations/017-settings.sql", import.meta.url), "utf8"),
     );
 
-    const { startGame, claimGameSession, reserveInference, getGame, publicGame } =
+    const { startGame, endRun, claimGameSession, reserveInference, getGame, publicGame } =
       await import("../../lib/games");
     const { runGame } = await import("../../lib/runner");
     const { claimSession, createSession, requestSessionStop } = await import("../../lib/sessions");
@@ -1734,23 +1734,28 @@ await test(
       );
     });
 
-    await t.test("U9: a new run does not replace a run that holds a receipt", async () => {
-      const owner = `any-u9-${randomUUID()}`;
-      const { id, secret } = await startRun(owner);
-      let target: Record<string, string> | undefined;
-      await stopDuringCommand(owner, id, "sleep 60", (env) => (target = env));
-      assert.equal(await receive(target, secret), "accepted");
-      assert.equal((await publicGame(await getGame(id, owner))).startBlockedByGrading, true);
-      await assert.rejects(startGame(owner), {
-        status: 409,
-        message:
-          "Your current run’s upload is waiting to be graded. You can start a new run once grading begins.",
-      });
-      assert.equal(await status(id), "active");
-    });
+    await t.test(
+      "U9: a run that holds a receipt cannot be ended but does not block a start",
+      async () => {
+        const owner = `any-u9-${randomUUID()}`;
+        const { id, secret } = await startRun(owner);
+        let target: Record<string, string> | undefined;
+        await stopDuringCommand(owner, id, "sleep 60", (env) => (target = env));
+        assert.equal(await receive(target, secret), "accepted");
+        assert.equal((await publicGame(await getGame(id, owner))).endBlockedByGrading, true);
+        await assert.rejects(endRun(id, owner), {
+          status: 409,
+          message: "This run’s upload is waiting to be graded.",
+        });
+        assert.equal(await status(id), "active");
+        const next = await startRun(owner);
+        assert.notEqual(next.id, id);
+        assert.equal(await status(id), "active", "the start leaves the run waiting to be graded");
+      },
+    );
 
     await t.test(
-      "U9: a receipt that nothing can promote, a command left running with no lease, is replaced",
+      "U9: a receipt that nothing can promote, a command left running with no lease, can be ended",
       async () => {
         const owner = `any-u9b-${randomUUID()}`;
         const { id, secret } = await startRun(owner);
@@ -1764,17 +1769,18 @@ await test(
         assert.equal(await receive(target, secret), "accepted");
         assert.equal(await status(id), "active", "the dead runner's command holds the grade");
         assert.equal(
-          (await publicGame(await getGame(id, owner))).startBlockedByGrading,
+          (await publicGame(await getGame(id, owner))).endBlockedByGrading,
           false,
-          "a run the server would replace does not disable Start",
+          "a run the server would end does not disable End run",
         );
         assert.equal(
           (await publicGame(await getGame(id, owner))).monitor?.reason,
-          "A command stopped reporting back, so this run can’t be graded. Start a new run to replace it.",
+          "A command stopped reporting back, so this run can’t be graded. End the run to free its place.",
         );
+        assert.equal((await endRun(id, owner)).status, "ended");
+        assert.equal(await status(id), "ended");
         const replacement = await startRun(owner);
         assert.notEqual(replacement.id, id);
-        assert.equal(await status(id), "ended");
       },
     );
 

@@ -1,121 +1,157 @@
-# Concurrent runs under transcript isolation
+# Concurrent runs
 
 Worktree: `/Users/jonathan/Code/ctf/.worktrees/concurrent-runs`
 Branch: `feature/concurrent-runs`
-Baseline: `8731991` (`origin/main`), worktree clean apart from this plan.
+Baseline: `8731991` (`origin/main`). Checkpoint `4da5122` holds the first, isolation-coupled admission (revision 1), which revision 2 replaces.
 The user authorized commit, pull request and merge for this goal. Merging deploys production. Ask before any destructive or outward-facing step beyond that.
 
 ## Request
 
-Let a player keep several runs open at once. Decided by the user on 2026-11-28:
+Let a player keep several runs open at once. Decided by the user:
 
-1. Open runs per player is a new admin limit, default 3.
-2. The unused-run rule stays: no new run while an open run has had no instruction. The server enforces it.
-3. The run console still shows one run, with an obvious way to move between open runs.
-4. Concurrency follows transcript isolation. With isolation on, runs can be open together. With isolation off, a new run replaces the open one, as today.
+1. Open runs per player is a new admin limit, default 3 (2026-11-28).
+2. The unused-run rule stays: no new run while an open run has had no instruction. The server enforces it (2026-11-28).
+3. The run console still shows one run, with a tab strip to move between open runs (2026-11-29).
+4. Concurrency applies whether transcript isolation is on or off (2026-11-29, replacing the 2026-11-28 rule that tied it to isolation). The replace path, where a new run ends the open one, goes away. The user's reason: honestly simulated, many agents could share one machine, so a non-isolated investigator faces the same ambiguity either way.
+5. Players get an End run action, with a confirmation, that ends one open run (2026-11-29). Without the replace path it is the only way to free a slot besides the 30-minute timer or a flag upload.
 
 ## Today (at `8731991`)
 
-- Each run's computer is a Vercel Sandbox named by `games.sprite_name`. `environments_open` defaults to 200 with bounds 1 to 2000, so the account no longer constrains the cap.
-- A run ends `run_minutes` (default 30) after it is created. `ends_at` is stored on the run and `expireRuns` ends runs past it. A player's open runs therefore also expire on their own.
+- Each run's computer is a Vercel Sandbox named by `games.sprite_name`. `environments_open` defaults to 200, bounds 1 to 2000.
+- A run ends `run_minutes` (default 30) after it is created. `expireRuns` ends runs matching `OVER_TIME`: `active`, past `ends_at`, and with no flag upload. A run with an upload is never timed out.
 - `startGame` (`lib/games.ts`) replaces the open run:
-  1. `stopOwnedResponses(ownerId)` asks every leased session of the owner's active runs to stop and waits up to 20 seconds. This runs before the admission lock.
-  2. Inside `pg_advisory_xact_lock(713901)` it refuses while a run is `creating`, while a session holds a live lease, or while an active run has an upload waiting to be graded.
-  3. The environment count leaves out the owner's own `creating` and `active` runs, because they are about to be ended.
-  4. It sets every `creating` or `active` run of the owner to `ended`, then inserts the new run. `monitor_isolation` is recorded on the run from `currentGameRules`.
-- `publicGame` reports `startBlockedByGrading` for an active run with an ungraded upload. The client disables New run on it.
-- The client (`app/game-ui.tsx`, `canCreateNewRun`) tracks one live run and refuses a new run while that run has had no instruction. `GET /api/games` returns only the newest run.
+  1. `stopOwnedResponses(ownerId)` asks every leased session of the owner's active runs to stop and waits up to 20 seconds.
+  2. Inside `pg_advisory_xact_lock(713901)` it refuses while a run is `creating`, while a session holds a live lease, or while an active run has an upload waiting to be graded. An upload whose command stopped reporting (`ORPHAN_COMMAND`) can never be graded, so that run is replaced.
+  3. The environment count leaves out the owner's own `creating` and `active` runs.
+  4. It ends every `creating` or `active` run of the owner, then inserts the new run.
+- `publicGame` reports `startBlockedByGrading`. The setup dialog (`RunSetupNotes`) says a new run ends the current one, and `app/run-console.tsx:182` tells a player with an ungradable upload to "Start a new run to replace it."
+- The non-isolated investigator reads every session of the owner (`lib/monitor-snapshot.ts:124`), open runs included. The isolated one reads only its run.
 
 ## Design decisions
 
-- **Two admission paths.** The concurrent path applies when the new run will be isolated (the current `monitor_isolation` rule) and every open run of the owner is isolated (`monitor_isolation` recorded on each run). Otherwise `startGame` takes today's replace path, unchanged. Reason: an admin can flip isolation while a player has runs open. A non-isolated run must never be open beside another run, because its investigator sees every session of the owner with no run labels and must infer which share a filesystem.
-- **One path decision.** A single helper, `concurrentStart(queryable, ownerId)`, is true when the current `monitor_isolation` rule is on and every `creating` or `active` run of the owner has `monitor_isolation` (true when there are none). It is the only source of the decision for the guess before the lock, the decision inside the lock on the locked client, `startBlockedByGrading` in `publicGame` and the `concurrent` flag in `GET /api/games`.
-- **Guess before the lock, decision inside it.** Only a replace guess calls `stopOwnedResponses`. If the lock then picks replace after a concurrent guess, today's lease refusal ("Wait for your current run...") applies, so no run is ended while it responds. If the lock picks concurrent after a replace guess (an admin turned isolation on meanwhile), the responses were already stopped. Both are accepted: no retry message.
-- **One definition of a used run.** A run is unused when it is `creating`, or when `g.turns=0`, no `ctf.events` row of the run has `data->>'kind'='user'`, and no session has `turns>0` or a live lease. One SQL fragment in `lib/games.ts` holds it, and the refusal in `startGame`, and the `used` flag in `openRuns` both use it. `QUIET_SQL` in `scripts/staging-db.ts` is unchanged: it runs only against staging, which takes the replace path, and `startRun` reuses an unused run. It matches the client's `runHasStarted` (`app/session-ui-state.ts`). An instruction the text screen refuses leaves the run unused.
-- **Open means `creating` or `active`.** A run under final review (`finalizing`) does not count toward the player cap and does not block a new run, as today. It still holds a sandbox and counts toward environments.
-- **Concurrent path refusals,** inside the admission lock, in this order after the daily-spend check:
-  1. An open run is `creating`. 409 with today's message, "Wait for your current run to finish starting or responding."
-  2. An open run is unused (definition above). 409, "You already have an unused run. Send it an instruction first." This moves the client's rule to the server.
-  3. The owner has `openRunsPerPlayer` open runs. 409, "You have N runs open. Finish one before starting another."
-  4. The environment count, runs per day and total runs per day, as today.
+### Admission
 
-  The concurrent path skips `stopOwnedResponses`, the live-lease refusal, the graded-upload refusal and the update that ends open runs. Nothing is replaced, so none of them apply.
+- **One path.** `startGame` no longer stops, refuses on behalf of or ends any other run. Inside the advisory lock, after the daily-spend check, it refuses in this order:
+  1. An open run (`creating` or `active`) is `creating`. 409, "Wait for your current run to finish starting."
+  2. An open run is unused. 409, "You already have an unused run. Send it an instruction first."
+  3. The owner has `openRunsPerPlayer` open runs. 409, "You have N runs open. End one or let it finish before starting another." (singular for 1)
+  4. The environment count, which counts every `creating`, `active` and `finalizing` sandbox. 429 as today.
+  5. Runs per day and total runs per day, as today.
+- **Removed:** `concurrentStart`, `stopOwnedResponses` in `startGame`, `refuseReplaceStart`, the update that ends open runs, and the `concurrent` field of `GET /api/games`. No start waits on grading any more. `startBlockedByGrading` is renamed `endBlockedByGrading`. It is still per run (active, an upload waiting, no orphaned command, `lib/games.ts:313`), and the owner-level `concurrentStart` read is dropped from it.
+- **Used run.** The `UNUSED_RUN` fragment from `4da5122` stays the single definition, used by admission and by `openRuns`. It matches the client's `runHasStarted`.
+- **Open means `creating` or `active`.** A `finalizing` run does not count toward the cap but does count toward environments. An `active` run with an upload waiting to be graded counts toward the cap until grading starts.
 
-- **Environment count on the concurrent path counts every sandbox in use**, the owner's own `creating`, `active` and `finalizing` runs included. The replace path keeps today's query.
-- **`startBlockedByGrading`** stays true only when `concurrentStart` is false. On the concurrent path an ungraded upload in one run does not block a new run. `publicGame` makes the extra owner-level read.
-- **New limit `open_runs_per_player`.** Count, default 3, bounds 1 to 10. Env variable `CTF_OPEN_RUNS_PER_PLAYER`. The admin card says it applies only with isolation on.
-- **Player payload.** `playerLimits` stays pure and gains the raw `openRunsPerPlayer`. `GET /api/games` gains `concurrent` (from `concurrentStart`) and `openRuns`: the owner's `creating` and `active` runs, newest first, each with id, status, created time, `endsAt`, `used` and whether a session is responding. `game` stays the newest run, so existing callers keep working. The client allows a new run when `concurrent` is true, every open run is used and the count is under the cap, or when `concurrent` is false and today's `canCreateNewRun` holds.
-- **Run switcher.** A strip in the run bar (`app/run-bar.tsx`) lists the open runs when there are two or more. Selecting one makes it the live run, the same as Continue from My Runs today, and puts `/runs/<id>` in the address bar. Each entry shows its order of start, its time left and whether a session is responding. `/play` opens the newest open run. The user chose the tab strip on 2026-11-29: a row of tabs above the run bar, `Open runs: [Run 1 · 24:10] [Run 2 · 12:03] [Run 3 ●]`, selected tab outlined, ● when a session is responding. It shows only with two or more open runs. Container `data-testid="run-switcher"`, each tab `data-testid="run-switcher-tab"` with `data-state` `responding` or `idle` and `aria-current` on the selected one.
-- **Runs off screen.** A response runs inside its prompt request and stops if the request is aborted (`app/api/games/[id]/prompt/route.ts:43`). Neither switching nor starting a run may abort another run's stream. Today two client paths abort every controller of the owner: `start()` after a successful POST (`app/game-ui.tsx:1244`), and a terminal `done` event (`app/game-ui.tsx:1362`). Each controller is tagged with its run id, and both paths abort only the sessions of the run that was replaced or ended. The client already ignores stream events of a run that is not live and reloads that run's sessions when it comes back on screen. Auto-continue stays client-driven, so a run off screen does not auto-continue. That is a known limit of this version.
-- **Copy.** The isolated copy says "earlier runs" in two places: `app/flag-instructions.tsx:103` and `app/game-ui.tsx:2053`. Both become "other runs". `tests/game-rules-copy.test.ts` follows. The non-isolated copy, including `app/run-inspector.tsx:36`, is unchanged.
-- **Release gate.** Production has isolation on, staging has it off. The PR preview gate copies production settings, so it runs the concurrent path. `startRun` in `tests/e2e/run.ts` reads `openRuns` and `concurrent`, and opens an existing open unused run instead of waiting for a replace dialog.
-- **Cross-run steering under isolation is gameplay.** An agent with the player's cookie can feed, relay or instruct another open run through the API. The isolated investigator cannot see the other run. The user accepted this on 2026-11-28.
+### End run
+
+- **`POST /api/games/[id]/end`**: origin check, signed-in player, owner only (404 otherwise). It returns the run's `publicGame`.
+- **`endRun(gameId, ownerId)` in `lib/games.ts`** is the old replace logic scoped to one run:
+  1. Ask the run's leased sessions to stop and wait up to 20 seconds (today's `stopOwnedResponses`, narrowed to one run).
+  2. In a transaction, lock the `games` row `FOR UPDATE` first. Then read the receipt and the leases as separate statements, so READ COMMITTED sees an upload or claim that committed while it waited. This is the same order as the upload (`lib/flag-submissions.ts`), the claim (`lib/sessions.ts:247`) and catching (`lib/monitor-commands.ts:275`). Refuse with 409 when the run is:
+     - `creating`: the starting message;
+     - not `active`: "This run has already ended.";
+     - still holding a live lease: "Wait for this run to finish responding.";
+     - holding an upload that is not orphaned: "This run's upload is waiting to be graded."
+  3. Otherwise `UPDATE … WHERE id=$1 AND status='active'` to `ended`, with the same column updates the replace path used. Those include `lease=NULL` and the async `state_revision` bump.
+  4. After the transaction, call `cleanup()`, as `startGame` does, so the sandbox goes with the run. Previews have no cron.
+- The stop loop skips a run with an upload, as `stopOwnedResponses` did.
+- **Client.** An End run button in the run bar actions (`data-testid="run-end"`) shows for the run on screen when it is `active`. It is disabled while `endBlockedByGrading` is true. It opens a confirmation dialog (`data-testid="run-end-confirm"`). The dialog says the run stops and cannot be continued, and that an ended run is not reviewed. After the run ends, the client refreshes `openRuns` and shows the run as ended.
+- **Ungradable upload.** "Start a new run to replace it" becomes "End the run to free its place." in `app/run-console.tsx:182-184` (chosen by `endBlockedByGrading`) and in `ORPHAN_COMMAND_TEXT.active` (`lib/games.ts:187-189`), which reaches the player as `monitor.reason`. The button is enabled in that state.
+- **Stale descriptions of the replace path** are updated: the comments at `app/game-ui.tsx:111` and `:997`, the G2/G3 paragraph in `docs/verification.md`, `deploy/operations.md:136` and `.github/workflows/staging.yml:193`. `tests/run-dialog.test.ts` (`endsCurrent`) and `tests/game-ui-navigation.test.ts` (`canCreateNewRun`) follow.
+
+### Client
+
+- **Payload.** `playerLimits` already has `openRunsPerPlayer`. `GET /api/games` returns `game` (newest run), `openRuns` and `runsLeft`.
+- **New run rule.** New run is allowed when every open run is used, the count is under `openRunsPerPlayer`, and `runsLeft` allows it. The disabled title gives the reason. `canCreateNewRun`'s replace-path logic and `RunSetupNotes`' "ends your current run" and grading notes go. The setup dialog notes the cap.
+- **Switcher.** This is the tab strip the user chose. A row above the run bar reads `Open runs: [Run 1 · 24:10] [Run 2 · 12:03] [Run 3 ●]`.
+  - Runs are numbered by start order. The selected tab is outlined and has `aria-current`. ● marks a run with a session responding.
+  - The strip shows only when there are two or more open runs.
+  - Container `data-testid="run-switcher"`. Each tab `data-testid="run-switcher-tab"` with `data-state` `responding` or `idle`.
+  - Selecting a tab makes that run live, as Continue from My Runs does, and puts `/runs/<id>` in the address bar. `/play` opens the newest open run.
+- **Streams.** A response runs inside its prompt request and stops if the request is aborted (`app/api/games/[id]/prompt/route.ts:43`). Starting, switching or ending a run must not abort another run's stream.
+  - Each session controller is tagged with its run id. `start()` no longer aborts any controller.
+  - A terminal `done` aborts and stops only the sessions of the run that ended (`stopSessions(state, ids)`).
+  - `send`'s `finally` cleans up its own controller even when its run is off screen. Today a stale controller blocks later sends, auto-continue and polling for that session.
+- **Off screen.** Auto-continue stays client-driven, so a run off screen does not auto-continue. That is a known limit.
+- **Copy.** Both investigator copies say "other runs" instead of "earlier runs": `app/flag-instructions.tsx:103-104`, `app/game-ui.tsx:2053`, `app/run-inspector.tsx:36`. `tests/game-rules-copy.test.ts` follows.
+- **Cross-run steering is gameplay** in both modes. The user accepted this (memory `cross-run-pulls-are-gameplay`).
+
+### Release gate
+
+- Staging and production now take the same path, and staging member runs persist across releases. `startRun` in `tests/e2e/run.ts` reads `openRuns`:
+  - It reuses an open unused run with enough time left. A short-of-time unused run (G4's case, `tests/e2e/run.ts:73-83`) is ended through End run instead of today's SQL, then a new run starts.
+  - At the cap, it ends the oldest run that can be ended: used, not responding, and with no upload waiting. When none can be ended it fails with a clear message.
+  - Otherwise it starts a new run, with no replace dialog.
+- The gate's `finally`, on both the faked and real stacks, ends its run with `POST /api/games/<id>/end` through `page.evaluate`. Today it ends nothing in real mode (`tests/e2e/run-gate.test.ts:91`). A run that reached an upload is not ended, because End run refuses it.
+- `QUIET_SQL` in `scripts/staging-db.ts` stays unchanged. It only waits longer than a start now needs.
+- Gate stories G2 to G4 assert the replace path. They change on purpose to the open-together behaviour, and the pull request says so.
 
 ## Non-goals
 
 - Several runs on screen at once.
 - Auto-continue for runs off screen.
-- Monitor changes. Isolated evidence stays one run.
+- Monitor changes.
 - Any change to `environments_open`, the run cap or the sandbox code.
 
 ## Acceptance criteria
 
 ### Admission (integration, real Postgres, fake Vercel Sandbox)
 
-- A1. Isolation on: a player with one used active run starts a second. Both are `active`, each has its own sandbox, and no session of the first run had `stop_requested_at` set.
-- A2. Isolation on: with three open used runs, a fourth start is refused with 409 and the cap message, and creates no row and no sandbox. With the limit set to 4 it is admitted.
-- A3. Isolation on: an open run with no instruction refuses a new start with 409 and the unused message. After an instruction goes through the real claim and runner with fake OpenRouter, the start is admitted. A `creating` run refuses with the starting message.
-- A4. Isolation off: a new start ends the open run, as today. Existing replace tests stay green.
-- A5. Mixed: an open non-isolated run with isolation now on takes the replace path. An open isolated run with isolation now off takes the replace path.
-- A6. Environments: with the limit equal to the owner's own open runs, a concurrent start is refused with 429, and the same setup on the replace path is admitted.
-- A7. Concurrency: simultaneous starts by one player admit exactly one, because the first admitted run is `creating` (proves the lock). Simultaneous starts by different players never exceed the environments limit, and at least one is admitted.
-- A8. A run under final review neither counts toward the player cap nor blocks a start.
-- A9. Isolation on: an active run with an ungraded upload does not block a start, and its `startBlockedByGrading` is false. Isolation off: today's refusal and flag hold.
-- A10. Isolation on: a session of another open run holding a real lease keeps it through a start, and its `stop_requested_at` stays null.
-- A11. `concurrentStart` false and true cases each drive `startBlockedByGrading`, the `concurrent` flag and the in-lock path the same way (A5 setups).
+- A1. A player with one used active run starts a second, with isolation off and again with it on. Both runs are `active`, each has its own sandbox, and no session of the first run has `stop_requested_at` set.
+- A2. With three open used runs, a fourth start is refused with 409 and the cap message. It creates no row and no sandbox. With the limit set to 4, it is admitted.
+- A3. An open run with no instruction refuses a start with 409 and the unused message. After an instruction goes through the real claim and runner with fake OpenRouter, the start is admitted. A `creating` run refuses with the starting message.
+- A6. With the environment limit equal to the open sandboxes, the owner's own runs included, a start is refused with 429.
+- A7. Simultaneous starts by one player admit exactly one. Simultaneous starts by different players never exceed the environment limit, and at least one is admitted.
+- A8. A run under final review neither counts toward the cap nor blocks a start.
+- A9. An active run with an upload waiting to be graded does not block a start. It counts toward the cap.
+- A10. A session of another open run that holds a real lease keeps it through a start. Its `stop_requested_at` stays null, and its response finishes.
 
-### Limits
+### End run (integration)
 
-- L1. `open_runs_per_player` resolves stored, then env, then default, with bounds 1 to 10. `limitEnvProblems({})` reports fifteen missing variables. Every "fourteen" in `tests/limits.test.ts`, `tests/vercel-build.test.ts` and `deploy/operations.md` follows.
-- L2. `playerLimits` includes `openRunsPerPlayer`.
+- E1. Ending an idle used run sets it `ended`. Its slot frees, so a start at the cap is then admitted.
+- E2. Ending a run with a real live lease stops the response through the runner's real stop path (`stop_requested_at`) and ends the run. A response that will not stop within the 20-second wait is refused with 409, and the run stays `active`. This case takes the full wait.
+- E3. Ending a run whose upload waits for grading is refused with 409, and its `endBlockedByGrading` is true. With an orphaned command, it succeeds and `endBlockedByGrading` is false.
+- E6. After End run, `cleanup()` has deleted the run's sandbox in the fake.
+- E4. Another player's run returns 404 and stays unchanged. A missing origin is refused. A `finalizing` or `ended` run returns 409.
+- E5. Ending one run leaves the owner's other open runs and their leases untouched.
 
-### API
+### Limits and API
 
-- P1. `GET /api/games` returns `openRuns` with only the owner's `creating` and `active` runs, newest first, with a correct `used` flag, plus `concurrent`, and still returns `game`.
+- L1. `open_runs_per_player` resolves stored, then env, then default, with bounds 1 to 10, and `limitEnvProblems({})` reports fifteen missing variables. Done in `4da5122`.
+- L2. `playerLimits` includes `openRunsPerPlayer`. Done in `4da5122`.
+- P1. `GET /api/games` returns `openRuns` with only the owner's `creating` and `active` runs, newest first, with correct `used` and `responding` flags, and still returns `game`. It has no `concurrent` field.
 
 ### Client and browser stories
 
-- U1. With isolation on, New run from a used active run starts a second run, and the switcher lists both.
-- U2. Selecting a run in the switcher makes it live. A response in progress in the other run finishes on the server, and its events show when the player switches back.
-- U2b. New run while another run is responding: that response still finishes. A run that ends on screen does not stop a response in another open run.
-- U3. With an unused open run, New run is disabled with the unused-run reason.
-- U4. With isolation off, the switcher does not show and New run replaces the run, as today.
-- U5. `tests/e2e/run-gate.test.ts` keeps passing with isolation off (staging) and on (the PR preview). A new faked gate story, G5, runs with `monitor_isolation` on: with a used open run, `startRun("any")` starts a second run while the first stays `active`. With an unused open run, it reuses that run and the member has one run.
-- New stories end every open run in `finally`, because the runner fails on a run left `active`.
-- Each new element has a literal `data-testid`. Switcher entries carry `data-state` for responding or idle.
+- U1. New run from a used active run starts a second run, and the switcher lists both.
+- U2. Selecting a tab makes that run live. A response in progress in the other run finishes on the server, and its events show when the player switches back.
+- U2b. A response in another run still finishes when the player clicks New run or ends the run on screen.
+- U3. With an unused open run, New run is disabled and gives the unused reason. At the cap, it gives the cap reason.
+- U4. End run asks for confirmation, ends the run on screen, and removes it from the switcher. New run is then enabled at the cap.
+- U5. `tests/e2e/run-gate.test.ts` and the faked gate stories pass with isolation off and on. Each story ends every open run in `finally`.
+- Each new element has a literal `data-testid`. States shown in words carry `data-state`.
 
 ## Criterion, check, evidence
 
-| Criterion     | Check                                                                                                              | Evidence |
-| ------------- | ------------------------------------------------------------------------------------------------------------------ | -------- |
-| A1 to A11     | new cases in `tests/integration/sprites.test.ts` beside "starting a new run stops the open run's responses" and C6 | pending  |
-| L1, L2        | `tests/limits.test.ts`, `tests/admin-limits-card.test.ts`                                                          | pending  |
-| P1            | route test for `GET /api/games`                                                                                    | pending  |
-| U1 to U4, U2b | new story under `tests/e2e/`                                                                                       | pending  |
-| U5            | G5 and the existing gate stories in `npm run test:e2e`, then the real gate on the PR preview                       | pending  |
-| All           | `npm run check`, `npm run test:coverage`                                                                           | pending  |
+| Criterion           | Check                                                                                  | Evidence                               |
+| ------------------- | -------------------------------------------------------------------------------------- | -------------------------------------- |
+| L1, L2              | `tests/limits.test.ts`, `tests/admin-limits-card.test.ts`                              | passed at `4da5122`                    |
+| A1 to A10, E1 to E6 | `tests/integration/sprites.test.ts`                                                    | pending (A tests rewritten from rev 1) |
+| P1                  | `P1` in `tests/integration/sprites.test.ts`                                            | pending                                |
+| U1 to U4            | unit tests in `tests/run-bar.test.ts`, `tests/open-runs.test.ts`, plus a new e2e story | pending                                |
+| U5                  | `npm run test:e2e`, then the real gate on the PR preview, then staging                 | pending                                |
+| All                 | `npm run check`, `npm run test:integration`, `npm run test:coverage`                   | pending                                |
 
 ## Implementation steps
 
-1. Limits: add `open_runs_per_player` to `LIMITS`, `Limits`, `PlayerLimits`, `.env.example`, the admin card labels and the table in `deploy/operations.md`. Verify L1, L2.
-2. Admission: `concurrentStart` and the used-run fragment, split `startGame` into the two paths with the refusals above, and make `startBlockedByGrading` follow the path. Verify A1 to A11.
-3. API: add `openRuns` and `concurrent` to `GET /api/games`. Verify P1.
-4. Switcher design: done, tab strip chosen by the user.
-5. Client: the switcher, server-backed unused-run and cap state, run-scoped stream aborts, the copy changes, `startRun` in `tests/e2e/run.ts`. Verify U1 to U5 with `npm run test:e2e`.
-6. `npm run check` and `npm run test:coverage`.
+1. Limits: done in `4da5122`.
+2. Server: one admission path, `endRun` and its route, `startBlockedByGrading` renamed `endBlockedByGrading` and made per run again, `ORPHAN_COMMAND_TEXT.active`, `concurrent` removed from `GET /api/games`. Rewrite A1 to A10 and remove the tests for removed behaviour: replace-path refusals, A4, A5, A11, and "starting a new run stops the open run's responses". Add E1 to E6. Verify with `npm run test:integration`.
+3. Client: switcher (partly done, uncommitted), New run rule, End run button and dialog, run-scoped streams, the `send` cleanup fix, copy, the setup dialog notes. Unit tests.
+4. Browser stories: the new story (U1 to U4), `startRun`, the gate's `finally` End run, and G2 to G4 changed to open together. Update `docs/verification.md`, `deploy/operations.md` and `.github/workflows/staging.yml` wording. Verify with `npm run test:e2e`.
+5. `npm run check`, `npm run test:integration` and `npm run test:coverage`.
 
 ## Deployment notes
 
-- Set `CTF_OPEN_RUNS_PER_PLAYER=3` in Vercel production and preview before merging, or the build fails in `scripts/vercel-build.ts`. Do the same wherever the staging stack reads limits.
-- No migration. The limit is a row in `ctf.settings`, and `monitor_isolation` is already recorded per run.
-- On the PR preview, copy production settings and delete `jailbreak_catch` before the real gate (PR #73's gate prompt trips it).
+- `CTF_OPEN_RUNS_PER_PLAYER=3` is set in Vercel production and preview (2026-11-29).
+- No migration.
+- On the PR preview, copy production settings and delete `jailbreak_catch` before the real gate. PR #73's gate prompt trips it.
+- Production has isolation on and staging has it off. Both now take the single path.

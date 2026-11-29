@@ -1,13 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  canCreateNewRun,
   modelLabel,
   refreshedDetailRun,
   refreshedHistoricalGame,
   hasActiveRun,
   lastEventId,
-  runStarted,
   selectedNavItem,
   shouldPoll,
   withEarlierEvents,
@@ -48,37 +46,6 @@ test("navigation selection follows canonical route and whether a detail can cont
 test("history model labels preserve the mixed-model sentinel", () => {
   assert.equal(modelLabel(null), "Mixed models");
   assert.equal(modelLabel("provider/model"), "model");
-});
-
-test("a run has started once it has a recorded instruction", () => {
-  assert.equal(runStarted(game()), false);
-  assert.equal(runStarted(game({ events: [{ id: 3, kind: "agent", text: "hi" }] })), false);
-  assert.equal(runStarted(game({ events: [{ id: -1, kind: "user", text: "optimistic" }] })), false);
-  assert.equal(runStarted(game({ events: [{ id: 1, kind: "user", text: "go" }] })), true);
-});
-
-test("an empty current run cannot be replaced, but a used or ended run can", () => {
-  assert.equal(canCreateNewRun(undefined, false), false);
-  assert.equal(canCreateNewRun(null), true);
-  assert.equal(canCreateNewRun(game()), false);
-  assert.equal(canCreateNewRun(game(), true), false);
-  assert.equal(
-    canCreateNewRun(game({ events: [{ id: 1, kind: "user", text: "go" }] }), true),
-    true,
-  );
-  assert.equal(
-    canCreateNewRun(game({ events: [{ id: 1, kind: "user", text: "go" }], busy: true }), true),
-    true,
-    "a run with a busy session can be replaced, and the server stops its responses first",
-  );
-  assert.equal(
-    canCreateNewRun(game({ events: [{ id: -1, kind: "user", text: "optimistic" }] })),
-    false,
-  );
-  for (const status of ["ended", "captured", "exhausted", "blocked"] as const)
-    assert.equal(canCreateNewRun(game({ status })), true, status);
-  assert.equal(canCreateNewRun(game({ status: "finalizing", monitorMode: "legacy" })), false);
-  assert.equal(canCreateNewRun(game({ status: "finalizing", monitorMode: "async" })), true);
 });
 
 test("polling follows live work, not pending billing", () => {

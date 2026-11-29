@@ -191,7 +191,7 @@ jobs:
         timeout-minutes: 5
         run: npx playwright install --with-deps chromium
       # Neither NEON_API_KEY nor VERCEL_TOKEN reaches this step. A failed attempt is retried once,
-      # after the member's latest run is free to be replaced.
+      # after the member's runs have settled: none creating, responding or waiting to be graded.
       - name: Run the story
         if: steps.skip.outputs.skipped != 'true'
         timeout-minutes: 33
