@@ -53,7 +53,7 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 | `037-feedback-mail.sql`            | Adds the Fastmail thread id and the closed time to feedback. The admin message pages need it.                                                                                  |
 | `038-worker-slots.sql`             | Adds the four leased slots that bound how many monitor drains run at once. The work route needs it.                                                                            |
 | `039-run-cap.sql`                  | Adds the time a run ends and whether it ran out of time. Additive: the release still serving keeps working. Admission, the run page and the heartbeat need it.                 |
-| `040-sandbox-cutover.sql`          | Ends every run still creating or active, because each holds a Sprite the new code cannot reach. Leaves finalizing runs alone. Safe to apply twice.                             |
+| `040-sandbox-cutover.sql`          | Ends every run still creating or active, because each holds a Sprite the new code cannot reach. Leaves finalizing runs alone. Runs once: `ctf.schema_migrations` records it.   |
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 
@@ -66,7 +66,7 @@ If a migration fails, fix it before promoting. For a code regression, select a c
 
 Each run gets one Vercel Sandbox named `ctf-<run id>`, created in `pdx1` with one vCPU, no persistence and a network policy that allows only the submission host, or nothing when no submission URL is set. The app reads the policy back and refuses a run whose policy differs. Vercel Functions authenticate with their OIDC token. Locally, `vercel env pull` writes `VERCEL_OIDC_TOKEN` to `.env.local`. The SDK is an external package in `next.config.ts`, so the server and the test preload share one copy.
 
-A sandbox lives until its run's end time plus three hours, which covers the slowest finalization, and never longer than 24 hours. Finalization deletes it at once. Each command runs through one wrapper that keeps its process group id under `/tmp/.ctf-cmd/<operation id>`. A stop kills that group from a second command, and never with the SDK's `Command.kill()` or a `timeoutMs`, which stop the whole sandbox when a command has background children. The worker settles a stopped command once its group is gone, or once it is older than the 50 seconds a command needs to start and has no key file. A stopped command therefore settles up to a minute after the stop.
+A sandbox lives until its run's end time plus three hours, which covers the slowest finalization, and never longer than 24 hours. Finalization deletes it at once. Each command runs through one wrapper that keeps its process group id under `/tmp/.ctf-cmd/<operation id>`. A stop kills that group from a second command, and never with the SDK's `Command.kill()` or a `timeoutMs`, which stop the whole sandbox when a command has background children. A finished or killed command leaves a `.done` marker in place of its key file, so the worker settles a stopped command on its next pass. An operation with no key file and no marker is treated as not yet started until it is 50 seconds old, and an operation older than that is settled whatever its process group does.
 
 ## Worker health
 

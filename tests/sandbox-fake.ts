@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
-import { APIError, Command, Sandbox } from "@vercel/sandbox";
+import { APIError, Command, Sandbox, Session } from "@vercel/sandbox";
 
 // The Vercel Sandbox SDK as the tests see it. The SDK's own methods are replaced, so no request
 // reaches the network, and every call is checked against the exact form the adapter must send.
@@ -22,10 +22,10 @@ printf 'CTF-OUT %s\n' "$(base64 -w0 "$d.o" 2>/dev/null)" "$(base64 -w0 "$d.e" 2>
 export const GOLDEN_WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec setsid --wait bash -c '${GOLDEN_INNER.replaceAll("'", "'\\''")}' ctf "$1" "$2" "$3"`;
 export const GOLDEN_KILL = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done
 p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
-case "$p" in ''|*[!0-9]*|1) exit 3;; esac
+case "$p" in ''|*[!0-9]*|0*|1) exit 3;; esac
 for i in 1 2 3 4 5; do kill -KILL -- "-$p" 2>/dev/null && exit 0; sleep 0.1; done; exit 4`;
 export const GOLDEN_PROBE = String.raw`p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
-case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*) echo gone; exit 0;; esac
+case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*|0*) echo gone; exit 0;; esac
 kill -0 -- "-$p" 2>/dev/null && echo alive || echo gone`;
 const SEED =
   /^sudo mkdir -p \/workspace && sudo chown "\$\(id -u\):\$\(id -g\)" \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/;
@@ -47,12 +47,19 @@ export type CommandResult = {
   logFailure?: Error;
 };
 
+type Found = {
+  networkPolicy: ApiPolicy | undefined;
+  status: string;
+  sessionPolicy?: ApiPolicy | undefined;
+};
+
 // What a fake sandbox world provides. Every method may throw an assertion error to refuse a call.
 export type SandboxBackend = {
   // Registers the sandbox. A name that exists already must throw.
   create(input: { name: string; networkPolicy: ApiPolicy; timeout: number }): void | Promise<void>;
   // The sandbox as the API reports it. A missing one must throw `gone()`.
-  get(name: string): { networkPolicy: ApiPolicy | undefined; status: string };
+  // `sessionPolicy` is the running session's policy when it differs from the sandbox's default.
+  get(name: string): Found | Promise<Found>;
   updateNetworkPolicy(name: string, networkPolicy: ApiPolicy): void;
   seed(
     name: string,
@@ -120,7 +127,7 @@ const failure = (status: number, statusText: string, code: string) =>
 // The error the API answers for a sandbox that does not exist.
 export const gone = () => failure(404, "Not Found", "not_found");
 // The error a non-persistent sandbox answers once it has stopped.
-export const stopped = () => failure(400, "Bad Request", "snapshot_not_found");
+export const stopped = (status = 400) => failure(status, "Bad Request", "snapshot_not_found");
 export const duplicate = () => failure(400, "Bad Request", "bad_request");
 
 const aborted = () => new DOMException("This operation was aborted", "AbortError");
@@ -184,10 +191,21 @@ export function patchSandboxSdk(
       }
     };
 
-  function handle(name: string, networkPolicy: ApiPolicy | undefined, status: string) {
+  // The SDK builds a session from the API's answer and converts its policy to the SDK's own form.
+  // The sandbox's getter does the same conversion, so a throwaway sandbox converts the session's.
+  function handle(
+    name: string,
+    networkPolicy: ApiPolicy | undefined,
+    status: string,
+    sessionPolicy: ApiPolicy | undefined,
+  ) {
     const sandbox = Object.create(Sandbox.prototype) as Record<string, unknown>;
     sandbox.sandbox = { name, networkPolicy };
-    sandbox.session = { status };
+    const converter = Object.create(Sandbox.prototype) as Record<string, unknown>;
+    converter.sandbox = { name, networkPolicy: sessionPolicy };
+    const session = Object.create(Session.prototype) as Record<string, unknown>;
+    session.session = { status, networkPolicy: (converter as unknown as Sandbox).networkPolicy };
+    sandbox.session = session;
     return sandbox as unknown as Sandbox;
   }
 
@@ -207,7 +225,16 @@ export function patchSandboxSdk(
       );
       assert.deepEqual(
         Object.keys(params).sort(),
-        ["fetch", "name", "networkPolicy", "persistent", "region", "resources", "timeout"],
+        [
+          "fetch",
+          "name",
+          "networkPolicy",
+          "persistent",
+          "region",
+          "resources",
+          "signal",
+          "timeout",
+        ],
         "Unexpected create options",
       );
       const policy = params.networkPolicy;
@@ -226,7 +253,8 @@ export function patchSandboxSdk(
         networkPolicy,
         timeout: params.timeout as number,
       });
-      return handle(params.name as string, networkPolicy, "running");
+      assert.ok(params.signal instanceof AbortSignal, "Sandbox.create is bounded by a signal");
+      return handle(params.name as string, networkPolicy, "running", networkPolicy);
     }) as Method,
   );
 
@@ -237,21 +265,32 @@ export function patchSandboxSdk(
       calls.push({ kind: "get", name: params.name as string });
       assert.deepEqual(
         Object.keys(params).sort(),
-        ["fetch", "name", "resume"],
+        ["fetch", "name", "resume", "signal"],
         "Unexpected get options",
       );
+      assert.ok(params.signal instanceof AbortSignal, "Sandbox.get is bounded by a signal");
       assert.equal(params.resume, false, "A lookup never resumes a sandbox");
       assert.equal(params.fetch, expectedFetch(), "Sandbox.get must use globalThis.fetch");
-      const { networkPolicy, status } = backend.get(params.name as string);
-      return handle(params.name as string, networkPolicy, status);
+      // A lookup that never answers ends with the signal, as the SDK's request does.
+      const found = await raceAbort(
+        Promise.resolve(backend.get(params.name as string)),
+        params.signal as AbortSignal,
+      );
+      return handle(
+        params.name as string,
+        found.networkPolicy,
+        found.status,
+        "sessionPolicy" in found ? found.sessionPolicy : found.networkPolicy,
+      );
     }) as Method,
   );
 
   patch(
     Sandbox.prototype,
     "delete",
-    guarded(async function (this: Sandbox, ...rest: unknown[]) {
-      assert.equal(rest.length, 0, "A sandbox is deleted with no options");
+    guarded(async function (this: Sandbox, opts?: { signal?: AbortSignal }) {
+      assert.deepEqual(Object.keys(opts ?? {}), ["signal"], "Unexpected delete options");
+      assert.ok(opts?.signal instanceof AbortSignal, "A deletion is bounded by a signal");
       calls.push({ kind: "delete", name: this.name });
       for (const [id, controller] of controllers)
         if (id.startsWith(`${this.name}/`)) controller.abort();
@@ -262,8 +301,10 @@ export function patchSandboxSdk(
   patch(
     Sandbox.prototype,
     "updateNetworkPolicy",
-    guarded(async function (this: Sandbox, policy: unknown) {
+    guarded(async function (this: Sandbox, policy: unknown, opts?: { signal?: AbortSignal }) {
       calls.push({ kind: "policy", name: this.name });
+      assert.deepEqual(Object.keys(opts ?? {}), ["signal"], "Unexpected policy options");
+      assert.ok(opts?.signal instanceof AbortSignal, "A policy update is bounded by a signal");
       assert.ok(
         policy && typeof policy === "object" && Object.keys(policy).join() === "allow",
         "Unexpected network policy",
@@ -290,10 +331,10 @@ export function patchSandboxSdk(
       assert.ok(!("timeoutMs" in params), "timeoutMs stops the whole sandbox");
       assert.ok(!("sudo" in params), "Nothing runs as root from here");
       const args = params.args ?? [];
+      if (args[1] === GOLDEN_KILL) return kill(name, params, args);
+      if (args[1] === GOLDEN_PROBE) return probe(name, params, args);
       if (params.detached) return start(name, params, args);
       assert.equal(args[0], "-c");
-      if (args[1] === GOLDEN_KILL) return kill(name, args);
-      if (args[1] === GOLDEN_PROBE) return probe(name, args);
       return seed(name, params, args);
     }) as Method,
   );
@@ -316,19 +357,36 @@ export function patchSandboxSdk(
     return finished(0);
   }
 
-  async function kill(name: string, args: string[]) {
-    assert.equal(args.length, 4, "Unexpected kill call");
-    assert.equal(args[2], "ctf");
-    calls.push({ kind: "kill", name, key: args[3] });
-    const id = `${name}/${args[3]}`;
-    if (!backend.keys.has(name, args[3])) return finished(3);
-    controllers.get(id)?.abort();
-    return finished(0);
+  // A side exec runs detached, so the SDK keeps no output of it, and is read through `logs`.
+  function sideExec(params: RunParams, args: string[], what: string) {
+    assert.equal(args.length, 4, `Unexpected ${what} call`);
+    assert.deepEqual(args.slice(0, 1).concat(args[2]), ["-c", "ctf"]);
+    assert.deepEqual(
+      Object.keys(params).sort(),
+      ["args", "cmd", "detached", "signal"],
+      `Unexpected ${what} options`,
+    );
+    assert.equal(params.detached, true, `A ${what} runs detached`);
+  }
+  function sideResult(exitCode: number, output = "") {
+    const command = Object.create(Command.prototype) as object;
+    runs.set(command, {
+      run: Promise.resolve({ stdout: "", stderr: "", exitCode, killed: false, log: output }),
+    });
+    return command;
   }
 
-  async function probe(name: string, args: string[]) {
-    assert.equal(args.length, 4, "Unexpected probe call");
-    assert.equal(args[2], "ctf");
+  async function kill(name: string, params: RunParams, args: string[]) {
+    sideExec(params, args, "kill");
+    calls.push({ kind: "kill", name, key: args[3] });
+    const id = `${name}/${args[3]}`;
+    if (!backend.keys.has(name, args[3])) return sideResult(3);
+    controllers.get(id)?.abort();
+    return sideResult(0);
+  }
+
+  async function probe(name: string, params: RunParams, args: string[]) {
+    sideExec(params, args, "probe");
     calls.push({ kind: "probe", name, key: args[3] });
     const answer =
       (await backend.probe?.(name, args[3])) ??
@@ -337,7 +395,7 @@ export function patchSandboxSdk(
         : backend.keys.finished(name, args[3])
           ? "done"
           : "nokey");
-    return finished(0, `${answer}\n`);
+    return sideResult(0, `${answer}\n`);
   }
 
   function start(name: string, params: RunParams, args: string[]) {
@@ -401,21 +459,48 @@ export function patchSandboxSdk(
       return { exitCode: result.exitCode };
     }) as Method,
   );
+  const LOG_CHUNK = 1_000;
   patch(
     Command.prototype,
-    "stdout",
-    guarded(async function (this: object, opts?: { signal?: AbortSignal }) {
-      assert.ok(opts?.signal, "stdout is bounded by a signal");
-      const result = await raceAbort(stateOf(this).run, opts.signal);
-      if (result.logFailure) throw result.logFailure;
-      return result.log ?? encodeLog(result);
+    "logs",
+    guarded(function (this: object, opts?: { signal?: AbortSignal }) {
+      assert.ok(opts?.signal, "logs is bounded by a signal");
+      const state = stateOf(this);
+      const signal = opts.signal;
+      return (async function* () {
+        const result = await raceAbort(state.run, signal);
+        if (result.logFailure) throw result.logFailure;
+        const log = result.log ?? encodeLog(result);
+        for (let at = 0; at < log.length; at += LOG_CHUNK) {
+          signal.throwIfAborted();
+          yield { stream: "stdout", data: log.slice(at, at + LOG_CHUNK) };
+        }
+      })();
     }) as Method,
   );
-  patch(
-    Command.prototype,
-    "kill",
-    guarded(() => assert.fail("Command.kill stops the whole sandbox")) as Method,
-  );
+  // Anything else would reach for credentials and the network. `Command.kill` also stops the whole
+  // sandbox when a command has background children.
+  const patched = new Set([
+    "create",
+    "get",
+    "delete",
+    "updateNetworkPolicy",
+    "runCommand",
+    "wait",
+    "logs",
+    "constructor",
+    "currentSession",
+  ]);
+  for (const target of [Sandbox, Sandbox.prototype, Command.prototype] as object[])
+    for (const method of Object.getOwnPropertyNames(target)) {
+      if (patched.has(method) || ["length", "name", "prototype"].includes(method)) continue;
+      if (typeof Object.getOwnPropertyDescriptor(target, method)?.value !== "function") continue;
+      patch(
+        target,
+        method,
+        guarded(() => assert.fail(`The SDK's ${method} is not faked`)) as Method,
+      );
+    }
 
   return { calls };
 }

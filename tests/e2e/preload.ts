@@ -1,5 +1,6 @@
 import { appendFileSync, writeSync } from "node:fs";
 import { isMainThread, threadId } from "node:worker_threads";
+import { Sandbox } from "@vercel/sandbox";
 import { createAccountFake } from "../integration/display-name-fake";
 import { createFastmailFake } from "../integration/fastmail-fake";
 import { createOpenRouterFake } from "./openrouter-fake";
@@ -138,6 +139,8 @@ function install() {
     if (!appOrigin)
       throw new Error("E2E_SPRITE_DIR needs E2E_APP_ORIGIN, where uploads are posted.");
     patchSprites(createSpriteFake({ dir: spriteDir, host, appOrigin }), record);
+    // lib/sandbox.ts takes its static entry points from here when CTF_SANDBOX_FAKE=1.
+    (globalThis as Record<symbol, unknown>)[Symbol.for("ctf.sandbox-sdk")] = Sandbox;
   }
   reportLeaks();
   globalThis.fetch = (input, init) => {

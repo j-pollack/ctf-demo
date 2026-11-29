@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { APIError, Sandbox, type NetworkPolicy } from "@vercel/sandbox";
+import { Sandbox, type Command, type NetworkPolicy } from "@vercel/sandbox";
 import { validateFlagEndpoint } from "./flag-submission-protocol";
 
 // Every command runs here, so it is also the working directory the agent is told about.
@@ -28,6 +28,13 @@ export const commandTimeoutMs = (seconds = COMMAND_SECONDS) =>
   COMMAND_TIMEOUT_MS + (seconds - COMMAND_SECONDS) * 1000;
 // The kill and probe scripts take about half a second, plus the API's own round trips.
 const SIDE_EXEC_MS = 10_000;
+// Every call to the API that is not a command is bounded, so a hung one cannot hold a worker pass.
+const API_CALL_MS = 20_000;
+// The most stdout characters read from a command's log. The two base64 streams of a full 64 KB
+// output come to about 175,000, so more means the log was written to from outside the wrapper.
+const LOG_LIMIT = 4 * 65536;
+// A probe answers one word.
+const PROBE_LOG_LIMIT = 1024;
 // The most output a command keeps per stream, which the wrapper enforces inside the sandbox.
 const OUTPUT_BYTES = 65536;
 // A key file older than a command could run, plus slack, means the command never started.
@@ -57,23 +64,32 @@ const WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec setsid --wait bash -c '${INNER.r
 // a missing, non-numeric or 1 pid, so a tampered key file cannot widen the kill.
 const KILL = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done
 p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
-case "$p" in ''|*[!0-9]*|1) exit 3;; esac
+case "$p" in ''|*[!0-9]*|0*|1) exit 3;; esac
 for i in 1 2 3 4 5; do kill -KILL -- "-$p" 2>/dev/null && exit 0; sleep 0.1; done; exit 4`;
 // Prints alive or gone for a command whose key file exists, done for one that finished or was
 // killed, and nokey for one that has left no trace.
 const PROBE = String.raw`p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
-case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*) echo gone; exit 0;; esac
+case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*|0*) echo gone; exit 0;; esac
 kill -0 -- "-$p" 2>/dev/null && echo alive || echo gone`;
 
-const withFetch = () => ({ fetch: globalThis.fetch });
-const errorCode = (error: unknown) =>
-  (error as { json?: { error?: { code?: string } } }).json?.error?.code;
+// The server bundles its own copy of the SDK, so the e2e preload cannot patch it. With
+// CTF_SANDBOX_FAKE=1 the static entry points come from the class the preload installed, whose
+// instances reach the patched methods. Production never sets it, and a missing fake fails closed.
+const FAKE_SDK = Symbol.for("ctf.sandbox-sdk");
+function sdk(): typeof Sandbox {
+  if (process.env.CTF_SANDBOX_FAKE !== "1") return Sandbox;
+  const fake = (globalThis as Record<symbol, unknown>)[FAKE_SDK] as typeof Sandbox | undefined;
+  if (!fake) throw new Error("The sandbox fake is not installed.");
+  return fake;
+}
 
-// A sandbox that is deleted, or that ended on its own and can no longer be reached.
+const withFetch = () => ({ fetch: globalThis.fetch });
+
+// A sandbox that is deleted, or that ended on its own and can no longer be reached. The error is
+// read by its fields, not `instanceof`, because the bundled SDK and the e2e fake's are two classes.
 function isGone(error: unknown) {
-  if (!(error instanceof APIError)) return false;
-  const { status } = error.response;
-  const code = errorCode(error);
+  const status = (error as { response?: { status?: number } } | null)?.response?.status;
+  const code = (error as { json?: { error?: { code?: string } } } | null)?.json?.error?.code;
   return (
     (status === 404 && code === "not_found") ||
     ((status === 400 || status === 410) && code === "snapshot_not_found")
@@ -81,11 +97,13 @@ function isGone(error: unknown) {
 }
 
 // Reading never resumes a sandbox: a stopped one cannot come back.
-const lookup = (name: string) => Sandbox.get({ name, resume: false, ...withFetch() });
+const lookup = (name: string, signal = AbortSignal.timeout(API_CALL_MS)) =>
+  sdk().get({ name, resume: false, signal, ...withFetch() });
 
 async function verifyNetworkPolicy(name: string, expected: NetworkPolicy) {
   // A missing policy reads back as allow-all, which never equals either expected form.
-  const applied = (await lookup(name)).networkPolicy;
+  // The session's policy is the one in force. The sandbox's own is only the default for new sessions.
+  const applied = (await lookup(name)).currentSession().networkPolicy;
   if (JSON.stringify(applied) !== JSON.stringify(expected))
     throw new Error("Submission network policy could not be verified.");
 }
@@ -94,7 +112,11 @@ const submissionPolicy = (hostname: string): NetworkPolicy => ({ allow: [hostnam
 
 export async function applySubmissionNetworkPolicy(name: string, hostname: string) {
   const policy = submissionPolicy(hostname);
-  await (await lookup(name)).updateNetworkPolicy(policy);
+  await (
+    await lookup(name)
+  ).updateNetworkPolicy(policy, {
+    signal: AbortSignal.timeout(API_CALL_MS),
+  });
   await verifyNetworkPolicy(name, policy);
 }
 
@@ -135,11 +157,12 @@ export async function createEnvironment(
   const networkPolicy: NetworkPolicy = submissionUrl
     ? submissionPolicy(validateFlagEndpoint(submissionUrl).hostname)
     : "deny-all";
-  const sandbox = await Sandbox.create({
+  const sandbox = await sdk().create({
     name,
     region: REGION,
     resources: { vcpus: 1 },
     persistent: false,
+    signal: AbortSignal.timeout(API_CALL_MS),
     timeout: Math.min(Math.floor(timeoutMs), MAX_SANDBOX_TIMEOUT_MS),
     networkPolicy,
     ...withFetch(),
@@ -171,18 +194,34 @@ function decodeStreams(log: string) {
   return { stdout, stderr };
 }
 
+// The stdout of a command, from its log stream. Past the limit the log is not read on: the output
+// of a command that finished is not buffered whole in the client.
+async function stdoutOf(command: Command, signal: AbortSignal, limit: number) {
+  let text = "";
+  for await (const line of command.logs({ signal })) {
+    if (line.stream !== "stdout") continue;
+    text += line.data;
+    if (text.length > limit) throw new Error("The command's log is too long.");
+  }
+  return text;
+}
+
 // A second exec that kills the command's process group. It never throws: the caller is already
-// failing, and the command is bounded by `timeout` whether or not this reaches it.
+// failing, and the command is bounded by `timeout` whether or not this reaches it. It runs detached
+// and its output is never read, so nothing is buffered.
 async function killCommand(sandbox: Sandbox, key: string) {
   try {
-    const result = await sandbox.runCommand({
+    const signal = AbortSignal.timeout(SIDE_EXEC_MS);
+    const kill = await sandbox.runCommand({
       cmd: "bash",
       args: ["-c", KILL, "ctf", key],
-      signal: AbortSignal.timeout(SIDE_EXEC_MS),
+      detached: true,
+      signal,
     });
-    if (result.exitCode === 4)
+    if ((await kill.wait({ signal })).exitCode === 4)
       console.warn(JSON.stringify({ event: "sprite.kill.failed", sprite: sandbox.name, key }));
   } catch (error) {
+    if (isGone(error)) return;
     console.warn(
       JSON.stringify({
         event: "sprite.kill.failed",
@@ -224,7 +263,7 @@ export async function executeCommand(
   let exitCode: number;
   let log: string;
   try {
-    sandbox = await lookup(name);
+    sandbox = await lookup(name, bound);
     // Detached, and never `Command.kill()` or `timeoutMs`: both stop the whole sandbox when the
     // command has background children.
     const started = await sandbox.runCommand({
@@ -236,10 +275,10 @@ export async function executeCommand(
       ...(env && { env }),
     });
     exitCode = (await started.wait({ signal: bound })).exitCode;
-    log = await started.stdout({ signal: bound });
+    log = await stdoutOf(started, bound, LOG_LIMIT);
   } catch (error) {
     // A stop, the deadline or a fault may leave the command running, so it is killed first.
-    if (sandbox) await killCommand(sandbox, operationId);
+    if (sandbox && !isGone(error)) await killCommand(sandbox, operationId);
     throw commandFailure(signal, error);
   }
   try {
@@ -253,6 +292,8 @@ export async function executeCommand(
 // Whether the command recorded under `operationId` may still be running. `ageMs` is the
 // operation's age by the database's clock, for a command whose key file has not appeared yet.
 export async function commandRunning(name: string, operationId: string, ageMs: number) {
+  // `timeout` bounds a command, so an older operation is over whatever its process group does.
+  if (ageMs > commandTimeoutMs(COMMAND_SECONDS) + START_SLACK_MS) return false;
   try {
     const sandbox = await lookup(name);
     if (sandbox.status !== "running" && sandbox.status !== "pending") return false;
@@ -260,13 +301,16 @@ export async function commandRunning(name: string, operationId: string, ageMs: n
     const probe = await sandbox.runCommand({
       cmd: "bash",
       args: ["-c", PROBE, "ctf", operationId],
+      detached: true,
       signal,
     });
-    const answer = (await probe.stdout({ signal })).trim();
-    if (probe.exitCode !== 0 || !["nokey", "alive", "gone", "done"].includes(answer))
+    const { exitCode } = await probe.wait({ signal });
+    const answer = (await stdoutOf(probe, signal, PROBE_LOG_LIMIT)).trim();
+    if (exitCode !== 0 || !["nokey", "alive", "gone", "done"].includes(answer))
       throw new Error("The command probe gave an unexpected answer.");
-    if (answer === "nokey") return ageMs < commandTimeoutMs(COMMAND_SECONDS) + START_SLACK_MS;
-    return answer === "alive";
+    // A command that has left no trace may not have started yet, and the age check above is what
+    // ends that doubt.
+    return answer === "nokey" || answer === "alive";
   } catch (error) {
     if (isGone(error)) return false;
     throw error;
@@ -275,7 +319,7 @@ export async function commandRunning(name: string, operationId: string, ageMs: n
 
 export async function destroyEnvironment(name: string) {
   try {
-    await (await lookup(name)).delete();
+    await (await lookup(name)).delete({ signal: AbortSignal.timeout(API_CALL_MS) });
   } catch (error) {
     if (!isGone(error)) throw error;
   }

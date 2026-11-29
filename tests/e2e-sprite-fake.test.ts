@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { Command, Sandbox } from "@vercel/sandbox";
 import { smokeHttpUploadCall } from "../scripts/smoke-contract";
 import {
   commandRunning,
@@ -261,14 +262,14 @@ test("W6: a long command that nothing stops ends at its time bound as `timeout` 
   assert.equal(await executeCommand(NAME, LONG, undefined, { TARGET }), "\n\n[exit 124]");
 });
 
-test("W6: a command that is already stopped starts and is killed at once", async (t) => {
+test("W6: a command that is already stopped never starts, so nothing is killed", async (t) => {
   const { ready, fake, violations } = setup(t, { longBoundMs: 5_000 });
   await ready();
   await assert.rejects(
     () => executeCommand(NAME, LONG, AbortSignal.abort(new Error("stopped")), { TARGET }),
     { message: "The command was stopped." },
   );
-  assert.equal(fake.calls.filter(({ kind }) => kind === "kill").length, 1);
+  assert.equal(fake.calls.filter(({ kind }) => ["command", "kill"].includes(kind)).length, 0);
   assert.deepEqual(violations, []);
 });
 
@@ -283,4 +284,32 @@ test("W6: probes at the same instant each answer that nothing runs", async (t) =
     Array.from({ length: 8 }, () => false),
   );
   assert.equal(await commandRunning("ctf-absent", "x", 0), false);
+});
+
+test("W6: a command that a deletion killed ends cleanly, without writing into the deleted directory", async (t) => {
+  const { ready, violations } = setup(t, { longBoundMs: 5_000 });
+  await ready();
+  const running = executeCommand(
+    NAME,
+    LONG,
+    undefined,
+    { TARGET },
+    15,
+    "22222222-2222-4222-8222-222222222222",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await destroyEnvironment(NAME);
+  assert.equal(await running, "\n\n[exit 137]");
+  assert.deepEqual(violations, []);
+});
+
+test("the SDK's entry points that are not faked are refused and recorded", async (t) => {
+  const { ready, violations } = setup(t);
+  await ready();
+  assert.throws(() => (Sandbox.list as () => unknown)(), /not faked/);
+  assert.throws(() => (Sandbox.prototype.stop as () => unknown).call({}), /not faked/);
+  assert.throws(() => (Command.prototype.stdout as () => unknown).call({}), /not faked/);
+  assert.throws(() => (Command.prototype.output as () => unknown).call({}), /not faked/);
+  assert.throws(() => (Command.prototype.kill as () => unknown).call({}), /not faked/);
+  assert.equal(violations.length, 5);
 });

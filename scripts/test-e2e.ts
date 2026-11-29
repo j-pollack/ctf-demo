@@ -120,6 +120,8 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
     E2E_APP_ORIGIN: origin(stack.port),
     // Where a wake for the monitor worker goes: the server itself, which runs the drain.
     MONITOR_WORK_URL: `${origin(stack.port)}/api/monitor/work`,
+    // The server bundles its own SDK, so the preload hands its patched one over (lib/sandbox.ts).
+    CTF_SANDBOX_FAKE: "1",
     NODE_OPTIONS: `--import tsx --import ${PRELOAD}`,
   };
 }

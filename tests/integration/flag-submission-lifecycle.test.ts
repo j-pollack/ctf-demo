@@ -83,6 +83,7 @@ await test(
     // What a probe of a command on a sprite answers. A sprite with no entry fails the call as unexpected.
     let probes = new Map<string, (key: string) => Promise<Probe>>();
     const probedSprites: string[] = [];
+    const hung = new Set<string>();
     type AgentReply = { commands: string[] } | { text: string };
     let agentScript: AgentReply[] = [];
     let agentRequests = 0;
@@ -112,6 +113,8 @@ await test(
         environments.set(name, { policy: true });
       },
       get(name) {
+        // A lookup that never answers, until the adapter's bound aborts it.
+        if (hung.has(name)) return new Promise<never>(() => {});
         if (!environments.has(name)) throw gone();
         return { networkPolicy: submissionPolicy, status: "running" };
       },
@@ -318,6 +321,7 @@ await test(
       execHandlers = new Map();
       probes = new Map();
       probedSprites.length = 0;
+      hung.clear();
       agentScript = [];
       agentRequests = 0;
       agentHold = undefined;
@@ -1003,8 +1007,8 @@ await test(
       },
     );
 
-    // docs/plans/stopped-command-settle.md: the worker settles a stopped command once its Sprite
-    // lists no exec session, then promotes the receipts that were waiting on it.
+    // docs/plans/stopped-command-settle.md: the worker settles a stopped command once its process
+    // group is gone, then promotes the receipts that were waiting on it.
     const spriteOf = (gameId: string) => `ctf-${gameId}`;
     const seedUnknown = async (gameId: string, startedAgo = "0 seconds") => {
       const id = randomUUID();
@@ -1126,16 +1130,17 @@ await test(
           await laterPass(pass);
           assert.equal((await opState(stopped)).status, "unknown", answer);
         }
-        // With no key file, the database's clock decides: an older operation has had time to start
-        // and is settled, while its younger sibling on the same sandbox is not.
+        // An operation older than a command can run is settled whatever the probe says, and without
+        // one, while its younger sibling on the same sandbox is probed and left alone.
         const aged = await seedUnknown(id, "2 minutes");
+        probes.set(spriteOf(id), async () => "alive");
         await laterPass(2);
         assert.equal((await opState(aged)).status, "interrupted");
         assert.equal((await opState(stopped)).status, "unknown");
         emptySessions(id);
         await laterPass(3);
         assert.equal((await opState(stopped)).status, "interrupted");
-        assert.equal(probedSprites.length, 5);
+        assert.equal(probedSprites.length, 4);
       },
     );
 
@@ -1151,12 +1156,12 @@ await test(
     );
 
     await t.test(
-      "S4 and S14: a failing list settles nothing there, logs, spares another Sprite, and is not retried inside the backoff",
+      "S4 and S14: a failing probe settles nothing there, logs, spares another Sprite, and is not retried inside the backoff",
       async (own) => {
         const failing = await startRun(`settle-s4-${randomUUID()}`);
         const healthy = await startRun(`settle-s4-${randomUUID()}`);
-        const failed = await seedUnknown(failing.id, "2 minutes");
-        const settled = await seedUnknown(healthy.id, "1 minute");
+        const failed = await seedUnknown(failing.id, "20 seconds");
+        const settled = await seedUnknown(healthy.id, "10 seconds");
         probes.set(spriteOf(failing.id), async () => {
           throw new TypeError("fetch failed");
         });
@@ -1176,6 +1181,33 @@ await test(
         await laterPass(1);
         assert.equal((await opState(failed)).status, "interrupted");
         assert.equal(probedSprites.filter((name) => name === spriteOf(failing.id)).length, 2);
+      },
+    );
+
+    await t.test(
+      "S15: a lookup that never answers is bounded, and blocks no other Sprite",
+      { timeout: 60_000 },
+      async () => {
+        const stuck = await startRun(`settle-s15-${randomUUID()}`);
+        const healthy = await startRun(`settle-s15-${randomUUID()}`);
+        const waiting = await seedUnknown(stuck.id, "10 seconds");
+        const settled = await seedUnknown(healthy.id, "10 seconds");
+        hung.add(spriteOf(stuck.id));
+        emptySessions(healthy.id);
+        const failures: string[] = [];
+        const started = Date.now();
+        const pass = settleStoppedCommands((sprite) => failures.push(sprite)).then(
+          () => Date.now() - started,
+        );
+        // The healthy Sprite settles while the stuck one is still waiting for its bound.
+        while ((await opState(settled)).status !== "interrupted" && Date.now() - started < 10_000)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.equal((await opState(settled)).status, "interrupted");
+        assert.equal(failures.length, 0, "the stuck lookup has not given up yet");
+        const took = await pass;
+        assert.ok(took < 40_000, `the pass took ${took} ms`);
+        assert.deepEqual(failures, [spriteOf(stuck.id)]);
+        assert.equal((await opState(waiting)).status, "unknown");
       },
     );
 
@@ -1368,7 +1400,7 @@ await test(
       "S12: every candidate Sprite is checked in one pass, and a failing one blocks no other",
       async () => {
         const runs = [];
-        for (const age of ["4 minutes", "3 minutes", "2 minutes", "1 minute"]) {
+        for (const age of ["40 seconds", "30 seconds", "20 seconds", "10 seconds"]) {
           const { id } = await startRun(`settle-s12-${randomUUID()}`);
           runs.push({ id, op: await seedUnknown(id, age) });
         }

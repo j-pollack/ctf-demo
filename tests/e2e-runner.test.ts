@@ -230,6 +230,12 @@ test("C6: the server and worker get a scratch home, and only the browser keeps t
   assert.equal(tests.XDG_DATA_HOME, undefined);
 });
 
+test("C6: only the server and worker are told to use the preload's sandbox SDK", () => {
+  assert.equal(env("server").CTF_SANDBOX_FAKE, "1");
+  for (const stage of ["build", "migrate", "test"] as const)
+    assert.equal(env(stage).CTF_SANDBOX_FAKE, undefined, stage);
+});
+
 test("C6: a screen that timed out is a failure event", () => {
   const timeout = '{"event":"text_screen.request_timed_out","kind":"instruction"}';
   assert.deepEqual(

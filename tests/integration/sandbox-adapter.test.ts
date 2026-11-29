@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { Sandbox } from "@vercel/sandbox";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   commandRunning,
@@ -17,6 +19,7 @@ import {
 } from "../../lib/sandbox";
 import {
   GOLDEN_KILL,
+  GOLDEN_PROBE,
   gone,
   memoryKeys,
   duplicate,
@@ -49,6 +52,8 @@ function world(t: TestContext) {
       env?: Record<string, string>;
     }) => Promise<CommandResult>;
     probe?: "alive" | "gone";
+    // What the running session reports, when it differs from the sandbox's default.
+    sessionPolicy?: { policy: ApiPolicy | undefined };
     createPolicy?: (policy: ApiPolicy) => ApiPolicy | undefined;
   } = {
     run: async () => ({ stdout: "out", stderr: "", exitCode: 0 }),
@@ -69,7 +74,11 @@ function world(t: TestContext) {
     },
     get: (name) => {
       const record = known(name);
-      return { networkPolicy: record.policy, status: record.status };
+      return {
+        networkPolicy: record.policy,
+        status: record.status,
+        ...(hooks.sessionPolicy && { sessionPolicy: hooks.sessionPolicy.policy }),
+      };
     },
     updateNetworkPolicy: (name, policy) => void (known(name).policy = policy),
     async seed(name, { secret, archive, signal }) {
@@ -316,7 +325,7 @@ test("a stop kills the command's group once and answers 'stopped'", async (t) =>
   );
 });
 
-test("a stop sent before the command starts still waits for the start and then kills", async (t) => {
+test("a stop sent while the command is starting still waits for the start and then kills", async (t) => {
   const { hooks, fake } = world(t);
   const name = names();
   await createEnvironment(name, FLAG, undefined, HOUR);
@@ -327,16 +336,34 @@ test("a stop sent before the command starts still waits for the start and then k
       signal.addEventListener("abort", () => reject(signal.reason)),
     );
   };
+  const stop = new AbortController();
+  const startCommand = Sandbox.prototype.runCommand as (...args: unknown[]) => unknown;
+  // The stop arrives as the start request goes out.
+  t.mock.method(Sandbox.prototype, "runCommand", function (this: unknown, ...args: unknown[]) {
+    if ((args[0] as { detached?: boolean }).detached && !stop.signal.aborted) stop.abort();
+    return startCommand.apply(this, args);
+  });
   const key = randomUUID();
-  await assert.rejects(
-    () => executeCommand(name, "sleep 600", AbortSignal.abort(), undefined, 15, key),
-    {
-      message: "The command was stopped.",
-    },
-  );
+  await assert.rejects(() => executeCommand(name, "sleep 600", stop.signal, undefined, 15, key), {
+    message: "The command was stopped.",
+  });
   assert.ok(killed?.aborted);
   assert.deepEqual(kinds(fake.calls).slice(-3), ["get", "command", "kill"]);
   assert.equal(fake.calls.at(-1)!.key, key);
+});
+
+test("a stop that came before anything started starts nothing and kills nothing", async (t) => {
+  const { fake } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  fake.calls.length = 0;
+  await assert.rejects(() => executeCommand(name, "sleep 600", AbortSignal.abort()), {
+    message: "The command was stopped.",
+  });
+  assert.deepEqual(
+    kinds(fake.calls).filter((kind) => kind !== "get"),
+    [],
+  );
 });
 
 test("a caller's deadline is not a stop, but still kills the command", async (t) => {
@@ -399,7 +426,7 @@ test("a command that outlives the client bound is killed", async (t) => {
   assert.equal(fake.calls.filter(({ kind }) => kind === "kill").length, 1);
 });
 
-test("the kill script refuses a missing, empty, non-numeric or 1 pid", () => {
+test("the kill script refuses a missing, empty, non-numeric, zero-led or 1 pid", () => {
   const dir = "/tmp/.ctf-cmd";
   mkdirSync(dir, { recursive: true });
   const run = (key: string) =>
@@ -413,6 +440,9 @@ test("the kill script refuses a missing, empty, non-numeric or 1 pid", () => {
       ["12 34\n", 3],
       ["-5\n", 3],
       ["1\n", 3],
+      ["0\n", 3],
+      ["01\n", 3],
+      ["00001\n", 3],
       // A group that does not exist: the script tries for half a second, then gives up.
       ["99999999\n", 4],
     ] as const) {
@@ -435,7 +465,12 @@ test("commandRunning follows the key file, the sandbox and the operation's age",
   const old = 10 * 60_000;
   // The key file exists and its group lives.
   backend.keys.add(name, "live");
-  assert.equal(await commandRunning(name, "live", old), true);
+  assert.equal(await commandRunning(name, "live", young), true);
+  // A command is bounded by `timeout`, so an old operation is not running whatever the probe says.
+  // Otherwise a player could keep a process group alive and the operation unsettled for good.
+  fake.calls.length = 0;
+  assert.equal(await commandRunning(name, "live", old), false);
+  assert.deepEqual(kinds(fake.calls), [], "an old operation is not even probed");
   // The key file exists and its group is gone.
   hooks.probe = "gone";
   assert.equal(await commandRunning(name, "live", young), false);
@@ -567,4 +602,179 @@ test("the runner gives every child a scratch home, so no Vercel login can be fou
   );
   assert.equal(child.stdout.trim(), `${home},${process.env.XDG_DATA_HOME}`);
   assert.equal(existsSync(join(home, ".local", "share", "com.vercel.cli")), false);
+});
+
+test("the e2e seam fails closed when its fake is missing, and otherwise uses the fake", async (t) => {
+  const globals = globalThis as Record<symbol, unknown>;
+  const key = Symbol.for("ctf.sandbox-sdk");
+  const saved = { flag: process.env.CTF_SANDBOX_FAKE, fake: globals[key] };
+  t.after(() => {
+    if (saved.flag === undefined) delete process.env.CTF_SANDBOX_FAKE;
+    else process.env.CTF_SANDBOX_FAKE = saved.flag;
+    globals[key] = saved.fake;
+  });
+  const requests: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (input: unknown) => {
+    requests.push(input);
+    throw new Error("Unexpected external request");
+  });
+  process.env.CTF_SANDBOX_FAKE = "1";
+  delete globals[key];
+  await assert.rejects(() => createEnvironment(names(), FLAG, SUBMISSION, HOUR), {
+    message: "The sandbox fake is not installed.",
+  });
+  await assert.rejects(() => destroyEnvironment(names()), {
+    message: "The sandbox fake is not installed.",
+  });
+  assert.deepEqual(requests, [], "nothing reached the network");
+  const looked: string[] = [];
+  globals[key] = {
+    get: async (params: { name: string }) => {
+      looked.push(params.name);
+      throw gone();
+    },
+  };
+  const name = names();
+  await destroyEnvironment(name);
+  assert.deepEqual(looked, [name], "the fake's static entry point was used");
+  assert.deepEqual(requests, []);
+});
+
+test("the probe answers from the key file, the done marker and the group, and refuses a bad pid", async () => {
+  const dir = "/tmp/.ctf-cmd";
+  mkdirSync(dir, { recursive: true });
+  const probe = (key: string) =>
+    spawnSync("bash", ["-c", GOLDEN_PROBE, "ctf", key], {
+      encoding: "utf8",
+      timeout: 10_000,
+    }).stdout.trim();
+  const keys: string[] = [];
+  const key = () => {
+    const created = `test-${randomUUID()}`;
+    keys.push(created);
+    return created;
+  };
+  // A process group of its own, which a kill -0 on the negative pid reaches.
+  const group = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+  try {
+    const live = key();
+    writeFileSync(`${dir}/${live}`, `${group.pid}\n`);
+    assert.equal(probe(live), "alive");
+    group.kill("SIGKILL");
+    await once(group, "exit");
+    assert.equal(probe(live), "gone");
+    for (const [content, answer] of [
+      ["99999999\n", "gone"],
+      ["abc\n", "gone"],
+      ["0\n", "gone"],
+      ["01\n", "gone"],
+      ["00001\n", "gone"],
+      ["1\n", "nokey"],
+      ["", "nokey"],
+    ] as const) {
+      const bad = key();
+      writeFileSync(`${dir}/${bad}`, content);
+      assert.equal(probe(bad), answer, JSON.stringify(content));
+    }
+    const finished = key();
+    writeFileSync(`${dir}/${finished}.done`, "");
+    assert.equal(probe(finished), "done");
+    assert.equal(probe(key()), "nokey");
+  } finally {
+    group.kill("SIGKILL");
+    for (const created of keys) rmSync(`${dir}/${created}`, { force: true });
+    for (const created of keys) rmSync(`${dir}/${created}.done`, { force: true });
+  }
+});
+
+test("the read-back checks the running session's policy, not the sandbox's default", async (t) => {
+  const { hooks } = world(t);
+  const right: ApiPolicy = { mode: "custom", allowedDomains: [HOST] };
+  const policies: [string, ApiPolicy | undefined][] = [
+    ["allow-all", { mode: "allow-all" }],
+    ["missing", undefined],
+    ["another host", { mode: "custom", allowedDomains: ["other.example"] }],
+  ];
+  for (const [label, policy] of policies) {
+    hooks.sessionPolicy = { policy };
+    await assert.rejects(
+      () => createEnvironment(names(), FLAG, SUBMISSION, HOUR),
+      /could not be verified/,
+      `a session with ${label}`,
+    );
+  }
+  hooks.sessionPolicy = { policy: right };
+  await createEnvironment(names(), FLAG, SUBMISSION, HOUR);
+});
+
+test("a log past the cap is killed and answers 'could not finish'", async (t) => {
+  const { hooks, fake } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  // A player can write to the wrapper's stdout through /proc/<pid>/fd/1.
+  hooks.run = async () => ({
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    log: `${"x".repeat(5_000_000)}\n`,
+  });
+  await assert.rejects(() => executeCommand(name, "flood"), /could not finish/);
+  assert.equal(fake.calls.filter(({ kind }) => kind === "kill").length, 1);
+  // The largest honest log, two full 64 KB streams in base64, is under the cap.
+  hooks.run = async () => ({
+    stdout: "a".repeat(65536),
+    stderr: "b".repeat(65536),
+    exitCode: 0,
+  });
+  assert.equal((await executeCommand(name, "big")).length, 16000);
+});
+
+test("a probe that answers more than a word is an error", async (t) => {
+  const { hooks } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  hooks.probe = "x".repeat(100_000) as never;
+  await assert.rejects(() => commandRunning(name, "k", 1_000), /unexpected answer|too long/);
+});
+
+test("a stop during the lookup answers 'stopped' and sends no kill", async (t) => {
+  const { fake } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  t.mock.method(Sandbox, "get", (params: { signal: AbortSignal }) => {
+    return new Promise((_, reject) =>
+      params.signal.addEventListener("abort", () => reject(params.signal.reason)),
+    );
+  });
+  fake.calls.length = 0;
+  const stop = new AbortController();
+  const pending = executeCommand(name, "echo hi", stop.signal);
+  stop.abort();
+  await assert.rejects(pending, { message: "The command was stopped." });
+  assert.deepEqual(kinds(fake.calls), [], "nothing started, so nothing is killed");
+});
+
+test("a command that cannot start because its sandbox is gone logs no kill failure", async (t) => {
+  const { fake } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  const warn = t.mock.method(console, "warn");
+  const run = t.mock.method(Sandbox.prototype, "runCommand", async () => {
+    throw gone();
+  });
+  await assert.rejects(() => executeCommand(name, "x"), /could not finish/);
+  assert.equal(run.mock.callCount(), 1, "no kill exec follows a vanished sandbox");
+  assert.equal(warn.mock.callCount(), 0);
+  assert.equal(fake.calls.filter(({ kind }) => kind === "kill").length, 0);
+});
+
+test("a stopped sandbox is deleted-or-gone also when the API says 410", async (t) => {
+  const { backend } = world(t);
+  const name = names();
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  backend.get = () => {
+    throw stopped(410);
+  };
+  await destroyEnvironment(name);
+  assert.equal(await commandRunning(name, "k", 1_000), false);
 });

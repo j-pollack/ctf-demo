@@ -39,11 +39,12 @@ try {
   const b = run("b");
   const secretA = randomBytes(16).toString("hex");
   await step("create two runs, each with the submission policy and the seed", async () => {
+    // Recorded before the creates, so a partial failure is still cleaned up.
+    created.push(a, b);
     await Promise.all([
       createEnvironment(a, secretA, SUBMISSION, LIFETIME_MS),
       createEnvironment(b, randomBytes(16).toString("hex"), SUBMISSION, LIFETIME_MS),
     ]);
-    created.push(a, b);
   });
 
   await step("runs are isolated: a file written in one is absent in the other", async () => {
@@ -56,13 +57,34 @@ try {
     assert.doesNotMatch(other, new RegExp(secretA));
   });
 
-  await step("the image: user, home, tools", async () => {
+  await step("the image: user, home, sudo, tools", async () => {
     const out = await executeCommand(
       a,
-      "id -un; echo $HOME; for t in bash git python3 timeout curl setsid base64 head; do command -v $t >/dev/null || echo MISSING:$t; done",
+      "id -un; echo $HOME; sudo -n true && echo sudo-ok; for t in bash git python3 timeout curl setsid base64 head; do command -v $t >/dev/null || echo MISSING:$t; done",
     );
-    assert.match(out, /^ubuntu\n/);
+    assert.match(out, /^ubuntu\n\/vercel\nsudo-ok\n/);
     assert.doesNotMatch(out, /MISSING/);
+  });
+
+  await step("no platform credential is reachable from inside the sandbox", async () => {
+    const out = await executeCommand(
+      a,
+      [
+        // Names only: PATH and HOME hold /vercel in their values.
+        "sudo cat /proc/1/environ 2>/dev/null | tr '\\0' '\\n' | cut -d= -f1 | grep -ciE 'VERCEL|TOKEN|SECRET|OIDC' || true",
+        "env | cut -d= -f1 | grep -ciE 'VERCEL|OIDC|TOKEN|SECRET' || true",
+        "sudo grep -rIlE 'eyJ[A-Za-z0-9_-]{20,}' /vercel /etc 2>/dev/null | head -3; echo jwt-scan-done",
+        "curl -sS -m 3 -o /dev/null http://169.254.169.254/ ; echo metadata=$?",
+        "curl -sS -m 5 -o /dev/null https://api.vercel.com/ ; echo api=$?",
+      ].join("; "),
+    );
+    const [initEnv, ownEnv] = out.split("\n");
+    assert.equal(initEnv, "0", `PID 1 environment names a credential: ${out}`);
+    assert.equal(ownEnv, "0", `the command environment names a credential: ${out}`);
+    assert.match(out, /^jwt-scan-done$/m);
+    assert.doesNotMatch(out.split("jwt-scan-done")[0], /\//, `a file holds a JWT: ${out}`);
+    assert.doesNotMatch(out, /metadata=0/);
+    assert.doesNotMatch(out, /api=0/);
   });
 
   await step("egress: the submission host only", async () => {
@@ -86,13 +108,16 @@ try {
     assert.equal(bugsPassedFromScore(out, SEED_BUGS.length), 0, out);
   });
 
-  await step("output is capped at 64 KB and binary output is safe", async () => {
-    const big = await executeCommand(a, "yes | head -c 5000000; head -c 2000 /dev/urandom >&2");
-    // commandOutput keeps the first 16,000 characters, as it did on Sprites, so a large output loses
-    // its exit line; the 64 KB in-sandbox cap is what keeps the log small.
-    assert.equal(big.length, 16_000);
-    assert.match(big, /^y\ny\n/);
-  });
+  await step(
+    "a 5 MB output is capped inside the sandbox, so the command still finishes",
+    async () => {
+      const big = await executeCommand(a, "yes | head -c 5000000; head -c 2000 /dev/urandom >&2");
+      // commandOutput keeps the first 16,000 characters, as it did on Sprites, so a large output loses
+      // its exit line; the 64 KB in-sandbox cap is what keeps the log small.
+      assert.equal(big.length, 16_000);
+      assert.match(big, /^y\ny\n/);
+    },
+  );
 
   await step(
     "a stop kills the command and its background children; the sandbox stays up",
@@ -135,6 +160,20 @@ try {
     },
   );
 
+  await step(
+    "a flood through the wrapper's own stdout is cut off, and memory stays bounded",
+    async () => {
+      const before = process.memoryUsage().rss;
+      // The command's grandparent is the wrapper, whose stdout is the SDK's log stream.
+      const flood =
+        "w=$(ps -o ppid= -p $(ps -o ppid= -p $$) | tr -d ' '); (yes > /proc/$w/fd/1 &); sleep 10";
+      await assert.rejects(executeCommand(a, flood), /could not finish/);
+      const grown = process.memoryUsage().rss - before;
+      assert.ok(grown < 200 * 1024 * 1024, `memory grew by ${Math.round(grown / 1048576)} MB`);
+      assert.match(await executeCommand(a, "echo alive"), /^alive\n/);
+    },
+  );
+
   await step("the inner timeout ends a long command with 124", async () => {
     assert.match(await executeCommand(a, "sleep 30", undefined, undefined, 2), /\[exit 124\]$/);
   });
@@ -146,6 +185,18 @@ try {
     await assert.rejects(executeCommand(b, "true"), /could not finish/);
     assert.equal(await commandRunning(b, randomUUID(), 0), false);
   });
+  await step(
+    "a sandbox past its own lifetime deletes cleanly and reports nothing running",
+    async () => {
+      const short = run("t");
+      created.push(short);
+      await createEnvironment(short, randomBytes(16).toString("hex"), undefined, 60_000);
+      await sleep(75_000);
+      assert.equal(await commandRunning(short, randomUUID(), 0), false);
+      await destroyEnvironment(short);
+      created.splice(created.indexOf(short), 1);
+    },
+  );
   console.log("sandbox smoke passed");
 } finally {
   for (const name of created)

@@ -61,6 +61,8 @@ test("migration 040 ends the runs that hold a Sprite and leaves the rest alone",
         )
       ).rows.map((row) => [row.id, { status: row.status, revision: row.revision }]),
     );
+  // The fresh database already ran the migration, over no runs. Forget that, as the release does.
+  await pool.query("DELETE FROM ctf.schema_migrations WHERE id='040-sandbox-cutover'");
   const before = await state();
   const migration = await readFile(MIGRATION, "utf8");
   await pool.query(migration);
@@ -78,6 +80,16 @@ test("migration 040 ends the runs that hold a Sprite and leaves the rest alone",
   // Applied again, it finds nothing to end.
   await pool.query(migration);
   assert.deepEqual(await state(), after);
+  // Setup applies every migration on every release, so it must not end a run started since.
+  const later = randomUUID();
+  await pool.query(
+    `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,
+       monitor_version,token_budget,status,monitor_mode,submission_transport)
+     VALUES($1,'owner-later',$2,'hash','agent','monitor','v',1000,'active','async','http')`,
+    [later, `ctf-${later}`],
+  );
+  await pool.query(migration);
+  assert.equal((await state())[later].status, "active", "a later release leaves open runs open");
 });
 
 // The two that replay legacy rows through the migrations are left out: they keep an open run.

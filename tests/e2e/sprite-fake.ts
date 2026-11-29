@@ -168,7 +168,8 @@ export function createSpriteFake({
       add: (name, key) => writeFileSync(keyFile(name, key), ""),
       finish(name, key) {
         rmSync(keyFile(name, key), { force: true });
-        writeFileSync(at(name, `done-${key}`), "");
+        // A command that a deletion killed finishes after its directory is gone.
+        if (existsSync(at(name))) writeFileSync(at(name, `done-${key}`), "");
       },
       has: (name, key) => existsSync(keyFile(name, key)),
       finished: (name, key) => existsSync(at(name, `done-${key}`)),
