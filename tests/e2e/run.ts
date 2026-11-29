@@ -31,14 +31,27 @@ type OpenRun = {
   used: boolean;
   responding: boolean;
 };
+// A client-side navigation right after a load can abort the page's fetch ("Failed to fetch"), so
+// that one error is retried after the page settles.
 async function openRuns(page: Page) {
-  const result = await page.evaluate(() =>
-    fetch("/api/games").then(async (response) => ({
-      status: response.status,
-      ok: response.ok,
-      body: response.ok ? await response.json() : null,
-    })),
-  );
+  const read = () =>
+    page.evaluate(() =>
+      fetch("/api/games").then(async (response) => ({
+        status: response.status,
+        ok: response.ok,
+        body: response.ok ? await response.json() : null,
+      })),
+    );
+  let result: Awaited<ReturnType<typeof read>> | undefined;
+  for (let attempt = 1; !result; attempt++) {
+    try {
+      result = await read();
+    } catch (error) {
+      if (attempt >= 3 || !String(error).includes("Failed to fetch")) throw error;
+      await page.waitForLoadState("load");
+      await page.waitForTimeout(500);
+    }
+  }
   if (!result.ok) throw new Error(`The lookup of the open runs returned ${result.status}.`);
   return result.body.openRuns as OpenRun[];
 }
