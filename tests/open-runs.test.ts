@@ -61,7 +61,14 @@ test("U1: tabs are numbered by start order, oldest first, and mark the selected 
   );
 });
 
-test("the switcher has no tabs below two open runs", () => {
+test("the switcher has no tabs below two open runs, unless the run on screen is not one of them", () => {
   assert.deepEqual(switcherTabs([open("a")], "a"), []);
   assert.deepEqual(switcherTabs([], null), []);
+  assert.deepEqual(switcherTabs([], "ended"), []);
+  // An ended run on screen with one run still open: the tab is the way to that run.
+  assert.deepEqual(
+    switcherTabs([open("a")], "ended").map(({ run, number, current }) => [run.id, number, current]),
+    [["a", 1, false]],
+  );
+  assert.deepEqual(switcherTabs([open("a")], null).length, 1);
 });

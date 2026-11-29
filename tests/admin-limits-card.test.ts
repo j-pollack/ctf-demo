@@ -18,7 +18,7 @@ const LABELS = [
   "Environments open at once",
   "Name checks per member per day",
   "Sessions per run",
-  "Open runs per player (only with transcript isolation on)",
+  "Open runs per player",
   "Auto-continue turns",
   "Response time limit (seconds)",
   "Run length (minutes)",

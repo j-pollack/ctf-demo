@@ -24,10 +24,11 @@ export function markUsed(runs: readonly OpenRun[], usedId: string | null): OpenR
   return runs.map((run) => (run.id === usedId ? { ...run, used: true } : run));
 }
 
-// The switcher's tabs, oldest first and numbered from 1 in that order. Under two open runs there
-// is nothing to switch between.
+// The switcher's tabs, oldest first and numbered from 1 in that order. One open run needs no
+// switching, unless the run on screen is another one: then its tab is the way to that run.
 export function switcherTabs(runs: readonly OpenRun[], currentId: string | null) {
-  if (runs.length < 2) return [];
+  const onScreen = runs.some((run) => run.id === currentId);
+  if (runs.length < 2 && (onScreen || !runs.length)) return [];
   return runs
     .toReversed()
     .map((run, index) => ({ run, number: index + 1, current: run.id === currentId }));

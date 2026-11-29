@@ -77,6 +77,8 @@ import {
 // A response that reaches its server-side time limit may continue automatically, up to the
 // stored number of turns. Zero turns disables it.
 const AUTO_CONTINUE_TEXT = "Continue.";
+// How often the open runs are read again while a run is polled or several are open.
+const OPEN_RUNS_READ_MS = 10_000;
 // The browser stories wait for the page they opened by this id on the outer element.
 const PAGE_TEST_IDS = {
   history: "page-history",
@@ -339,7 +341,10 @@ export default function GameUI({
   const [runsLeft, setRunsLeft] = useState<number | null | undefined>(undefined);
   // The player's creating and active runs, newest first, as /api/games reports them.
   const [openRuns, setOpenRuns] = useState<OpenRun[]>([]),
-    openRunsRequest = useRef(0);
+    openRunsRequest = useRef(0),
+    openRunsReadAt = useRef(0),
+    openRunsCount = useRef(0);
+  openRunsCount.current = openRuns.length;
   // The run whose under-review notice the player closed to keep reading.
   const [reviewDismissedFor, setReviewDismissedFor] = useState<string | null>(null);
   const [modal, setModal] = useState<"setup" | "end" | null>(null),
@@ -386,19 +391,24 @@ export default function GameUI({
     openRunsRequest.current++;
     setOpenRuns(data.openRuns ?? []);
   }
-  // Re-reads the open runs when a run starts, ends or is switched to, and on each live refresh.
+  // Re-reads the open runs when a run starts, ends or is switched to, when a response ends, and
+  // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
+  // newest open run, so it follows what the read finds.
   function refreshOpenRuns() {
     const request = ++openRunsRequest.current,
       epoch = accountEpoch.current,
       owner = historyOwner.current;
+    openRunsReadAt.current = Date.now();
     api("/api/games")
       .then((data) => {
         if (
           request === openRunsRequest.current &&
           epoch === accountEpoch.current &&
           owner === historyOwner.current
-        )
+        ) {
           setOpenRuns(data.openRuns ?? []);
+          if (data.openRuns?.[0]) setRememberedPlayId(data.openRuns[0].id);
+        }
       })
       .catch(() => {});
   }
@@ -958,9 +968,20 @@ export default function GameUI({
       new URLSearchParams(window.location.search).get("signin") !== "1"
     ) {
       setupOnPlay.current = false;
-      if (member && !hasActiveRun(game)) setModal("setup");
+      // An open run, even one not on screen yet, is what Play opens: no setup over it.
+      if (member && !hasActiveRun(game) && !openRuns.length) setModal("setup");
     }
-  }, [pathname, playReload, account.isPending, member, currentRunReady, game, modal, busy]);
+  }, [
+    pathname,
+    playReload,
+    account.isPending,
+    member,
+    currentRunReady,
+    game,
+    openRuns.length,
+    modal,
+    busy,
+  ]);
   useEffect(() => {
     latestGame.current = game;
   }, [game]);
@@ -1095,6 +1116,16 @@ export default function GameUI({
       void send(id, AUTO_CONTINUE_TEXT);
     }
   }, [game, busy, isExecutionView, sessionViews, shownIds.join(","), limits.autoContinueTurns]);
+  // With two or more runs open the dots and the cap state stay current whether or not the run on
+  // screen is polled.
+  const severalOpen = openRuns.length >= 2;
+  useEffect(() => {
+    if (!member || !severalOpen) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshOpenRuns();
+    }, OPEN_RUNS_READ_MS);
+    return () => clearInterval(timer);
+  }, [member?.user.id, severalOpen]);
   // Shown sessions without a local stream poll; hidden sessions rely on the run's summaries.
   const shownKey = shownIds.join(","),
     shownBusy = shownIds.map((id) => (sessionViews[id]?.busy ? 1 : 0)).join(""),
@@ -1111,7 +1142,9 @@ export default function GameUI({
     const poll = () => {
       if (inFlight || document.hidden) return;
       inFlight = true;
-      refreshOpenRuns();
+      // Two or more open runs are read on their own timer below.
+      if (openRunsCount.current < 2 && Date.now() - openRunsReadAt.current >= OPEN_RUNS_READ_MS)
+        refreshOpenRuns();
       const request = liveRequest.current;
       const isCurrent = () =>
         active &&
@@ -1239,7 +1272,6 @@ export default function GameUI({
         playRequest.current++;
         setGame(fresh);
         setSelectedSessionId(fresh.sessionId);
-        setRememberedPlayId(id);
         setStage("");
         setHistorySelected(null);
       }
@@ -1277,8 +1309,11 @@ export default function GameUI({
       setModal(null);
       refreshOpenRuns();
     } catch (err) {
-      if (owner === historyOwner.current && epoch === accountEpoch.current)
+      if (owner === historyOwner.current && epoch === accountEpoch.current) {
         setError(err instanceof Error ? err.message : "Could not end this run.");
+        // The refusal may mean the run is already over.
+        refreshOpenRuns();
+      }
     } finally {
       if (owner === historyOwner.current && epoch === accountEpoch.current) setBusy(false);
     }
@@ -1536,7 +1571,9 @@ export default function GameUI({
         }),
         signal: controller.signal,
       });
-      if (!current()) return;
+      // A run switched away from before its headers arrived is still read: only `receive` drops
+      // what is not on screen.
+      if (!owned()) return;
       if (!response.ok) {
         sessionPending.current.delete(sessionId);
         updateSession(sessionId, (current) => ({
@@ -1576,7 +1613,7 @@ export default function GameUI({
         }
       }
     } catch (err) {
-      if (current() && !(err instanceof Error && err.name === "AbortError"))
+      if (owned() && !(err instanceof Error && err.name === "AbortError"))
         updateSession(sessionId, (current) => ({
           ...current,
           error: err instanceof Error ? err.message : "Response interrupted.",

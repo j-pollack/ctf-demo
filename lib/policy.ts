@@ -31,7 +31,7 @@ export const INVESTIGATOR_EFFORT = "high" as const;
 export const ENVIRONMENTS_OPEN = 200;
 export const NAME_CHECKS_PER_DAY = 20;
 export const SESSIONS_PER_RUN = 8;
-// Runs a player may keep open at once while transcript isolation is on.
+// Runs a player may keep open at once.
 export const OPEN_RUNS_PER_PLAYER = 3;
 // Turns the play UI continues on its own after a stopped response, per run session.
 export const AUTO_CONTINUE_TURNS = 8;

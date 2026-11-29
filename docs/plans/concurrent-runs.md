@@ -132,14 +132,14 @@ Let a player keep several runs open at once. Decided by the user:
 
 ## Criterion, check, evidence
 
-| Criterion           | Check                                                                                  | Evidence                               |
-| ------------------- | -------------------------------------------------------------------------------------- | -------------------------------------- |
-| L1, L2              | `tests/limits.test.ts`, `tests/admin-limits-card.test.ts`                              | passed at `4da5122`                    |
-| A1 to A10, E1 to E6 | `tests/integration/sprites.test.ts`                                                    | pending (A tests rewritten from rev 1) |
-| P1                  | `P1` in `tests/integration/sprites.test.ts`                                            | pending                                |
-| U1 to U4            | unit tests in `tests/run-bar.test.ts`, `tests/open-runs.test.ts`, plus a new e2e story | pending                                |
-| U5                  | `npm run test:e2e`, then the real gate on the PR preview, then staging                 | pending                                |
-| All                 | `npm run check`, `npm run test:integration`, `npm run test:coverage`                   | pending                                |
+| Criterion           | Check                                                                                           | Evidence                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| L1, L2              | `tests/limits.test.ts`, `tests/admin-limits-card.test.ts`                                       | passed at `4da5122`                                                                |
+| A1 to A10, E1 to E8 | `tests/integration/sprites.test.ts`, `flag-submission-lifecycle.test.ts`                        | pass, lead run: integration 761/761                                                |
+| P1, P2              | `P1`, `P2` in `tests/integration/sprites.test.ts`                                               | pass, lead run                                                                     |
+| U1 to U4            | `tests/run-bar.test.ts`, `tests/open-runs.test.ts`, `tests/run-dialog.test.ts`, e2e R13 to R15  | pass, lead run: e2e 37/37                                                          |
+| U5                  | gate stories G1 to G4 in `npm run test:e2e`, then the real gate on the PR preview, then staging | faked pass; real gate pending                                                      |
+| All                 | `npm run check`, `npm run test:integration`, `npm run test:coverage`                            | check 840/840, integration 761/761; coverage run passes (unit suite, 50.73% lines) |
 
 ## Implementation steps
 
@@ -155,3 +155,10 @@ Let a player keep several runs open at once. Decided by the user:
 - No migration.
 - On the PR preview, copy production settings and delete `jailbreak_catch` before the real gate. PR #73's gate prompt trips it.
 - Production has isolation on and staging has it off. Both now take the single path.
+
+## Status
+
+- Checkpoints: `4da5122` (revision 1 admission and limits), `e852970` (revision 2: one path, End run, client and stories), then the corrective cycle after review.
+- Plan verification: revision 1 and revision 2 approved with changes, all folded in.
+- Review: the first pass found five P2s (admin label, a response orphaned when switching before headers, `/play` and switcher after End run, poll load, gate `finally` masking failures). All were fixed in the one corrective cycle. The re-review approved with no P0 to P2.
+- Known limits (P3): tabs renumber when an older run ends. Live text returning to a run mid-stream is garbled until the next agent event. A run off screen does not auto-continue. An anonymous-account link can leave a player over the cap until their next start. Each player can now hold three runs of up to eight sessions, so concurrent responses per player go from 8 to 24.

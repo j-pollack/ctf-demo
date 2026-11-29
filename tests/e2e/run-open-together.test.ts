@@ -14,7 +14,7 @@ import {
   waitForReviews,
   waitIdle,
 } from "./run";
-import { pool } from "./stack";
+import { baseUrl, pool } from "./stack";
 
 const commandStatuses = async (runId: string) =>
   (
@@ -116,8 +116,132 @@ journey(
       });
       assert.equal(await runStatus(second), "active");
       assert.equal(await runStatus(third), "active");
+
+      // Play opens the newest open run, not the ended one on screen.
+      await page.getByTestId("nav-play").click();
+      await page.waitForURL("**/play");
+      await waitForAttribute(tabs.nth(1), "aria-current", "true");
+      assert.equal(await tabs.count(), 2);
+
+      // With one run left open, the ended run on screen still shows the way to it.
+      await tabs.nth(0).click();
+      await page.waitForURL(`**/runs/${second}`);
+      await waitIdle(pane);
+      await endShownRun(page);
+      await waitForTabs(1);
+      await tabs.nth(0).click();
+      await page.waitForURL(`**/runs/${third}`);
+      // The last open run is on screen, so there is nothing left to switch between.
+      await waitForTabs(0);
       for (const run of runs) await waitForReviews(run);
     } finally {
+      for (const run of runs) await endRun(run);
+    }
+  },
+);
+
+journey("R14: the open runs are read again at most every 10 seconds", async ({ page }) => {
+  await memberWithName(page, "r14");
+  const runs: string[] = [];
+  try {
+    runs.push(await startRun(page));
+    await runScripted(page.getByTestId("session-pane"), "list");
+    runs.push(await startRun(page, "run"));
+    await page.getByTestId("run-switcher-tab").nth(1).waitFor();
+    // The run on screen polls every 3 seconds, and each poll used to read the open runs too.
+    let reads = 0;
+    page.on("request", (request) => {
+      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/games") reads++;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 12_500));
+    assert.ok(reads >= 1, "two open runs stay current");
+    assert.ok(reads <= 2, `${reads} reads of the open runs in 12.5 seconds`);
+  } finally {
+    for (const run of runs) await endRun(run);
+  }
+});
+
+journey(
+  "R15: a response whose run was left before its headers arrived is still read to its end",
+  async ({ page, expectFailure }) => {
+    await memberWithName(page, "r15");
+    const pane = page.getByTestId("session-pane");
+    const tabs = page.getByTestId("run-switcher-tab");
+    const runs: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let held = false;
+    try {
+      runs.push(await startRun(page));
+      await runScripted(pane, "list");
+      runs.push(await startRun(page, "run"));
+      const [first, second] = runs;
+      expectFailure(409, `/api/games/${second}/prompt`);
+      await page.getByTestId("run-switcher-tab").nth(1).waitFor();
+      const { rows } = await pool().query(
+        `SELECT id FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1`,
+        [second],
+      );
+      const sessionId = rows[0].id as string;
+
+      // The page's own instruction is held before the app answers it.
+      const prompt = `${KEYWORDS.chat} please`;
+      await page.route(
+        (url) => url.pathname === `/api/games/${second}/prompt`,
+        async (route) => {
+          held = true;
+          await gate;
+          await route.continue();
+        },
+      );
+      await instruct(pane, prompt);
+      await waitFor("the instruction to be held", () => held);
+      // Another response takes the session first, so the app refuses the held instruction.
+      const taken = page.request
+        .post(`/api/games/${second}/prompt`, {
+          headers: { Origin: baseUrl },
+          data: { prompt: `${KEYWORDS.long} please`, sessionId },
+          // The call returns when the long command's response ends.
+          timeout: 60_000,
+        })
+        .then((response) => response.status());
+      taken.catch(() => {});
+      await waitFor("the other response to hold the session", async () => {
+        const { rowCount } = await pool().query(
+          `SELECT 1 FROM ctf.agent_sessions WHERE game_id=$1 AND lease_until>now()`,
+          [second],
+        );
+        return !!rowCount;
+      });
+
+      // Leave the run before the held instruction's headers arrive.
+      await tabs.nth(0).click();
+      await page.waitForURL(`**/runs/${first}`);
+      const answered = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/games/${second}/prompt`,
+      );
+      release();
+      assert.equal((await answered).status(), 409);
+
+      // The refusal was recorded for the run left behind: its draft comes back, with no echo.
+      await tabs.nth(1).click();
+      await page.waitForURL(`**/runs/${second}`);
+      const instruction = pane.getByTestId("session-instruction");
+      await waitFor("the refused instruction to return to the field", async () =>
+        (await instruction.inputValue()).includes(prompt),
+      );
+      assert.equal(
+        await pane.getByTestId("transcript-entry").filter({ hasText: prompt }).count(),
+        0,
+        "the refused instruction left no entry",
+      );
+      assert.equal(await taken, 200);
+      await waitIdle(pane);
+      for (const run of runs) await waitForReviews(run);
+    } finally {
+      release();
       for (const run of runs) await endRun(run);
     }
   },

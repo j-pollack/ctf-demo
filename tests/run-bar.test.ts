@@ -241,7 +241,7 @@ test("the run bar shows no switcher below two open runs", () => {
         newRunDisabled: false,
         onToggleDetails: () => {},
         onNewRun: () => {},
-        switcher: { runs, currentId: "a", onSelect: () => {} },
+        switcher: { runs, currentId: runs[0]?.id ?? "a", onSelect: () => {} },
       }),
     );
     assert.doesNotMatch(html, /run-switcher/);

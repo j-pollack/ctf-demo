@@ -802,6 +802,8 @@ export async function startGame(
 // leases are read in separate statements so an upload or claim that committed meanwhile is seen.
 export async function endRun(gameId: string, ownerId: string) {
   await getPublicGameRow(gameId, ownerId);
+  // A run past its end ends as timed out, which is what it is, not as ended by the player.
+  await expireRuns({ gameId });
   await stopRunResponses(gameId, ownerId);
   await transaction(async (client) => {
     const locked = await client.query<{ status: GameStatus }>(
@@ -823,7 +825,7 @@ export async function endRun(gameId: string, ownerId: string) {
     );
     if (graded.rowCount) throw new GameError("This run’s upload is waiting to be graded.", 409);
     await client.query(
-      "UPDATE ctf.games SET status='ended',lease=NULL,lease_until=NULL,state_revision=state_revision+CASE WHEN monitor_mode='async' THEN 1 ELSE 0 END WHERE id=$1 AND status='active'",
+      "UPDATE ctf.games SET status='ended',lease=NULL,lease_until=NULL,state_revision=state_revision+CASE WHEN monitor_mode='async' THEN 1 ELSE 0 END,updated_at=now() WHERE id=$1 AND status='active'",
       [gameId],
     );
   });

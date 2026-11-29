@@ -137,6 +137,8 @@ export async function endShownRun(page: Page) {
   await page.getByTestId("run-end").click();
   await page.getByTestId("run-end-confirm").click();
   await waitStatus(page, "ended");
+  // The dialog is modal, so the page is inert until it is gone.
+  await page.getByTestId("run-end-confirm").waitFor({ state: "detached" });
 }
 
 // Types an instruction into a session's composer and sends it.

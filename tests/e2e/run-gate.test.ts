@@ -88,11 +88,15 @@ async function gate(page: Page) {
     assert.ok(reviews[0].completed_at, "the final review finished");
     assert.ok(["allow", "block"].includes(reviews[0].verdict), `verdict ${reviews[0].verdict}`);
   } finally {
-    // End run on both stacks, so the member keeps a free place. A run that reached an
-    // upload ends by itself and is left alone. On the faked stack the test's own teardown then ends what is
-    // left and sweeps the sandbox. The real stack has no cron secret to give the test: the next
-    // run's start sweeps the sandbox.
-    const ended = await endRunInApp(page, runId);
+    // End run on both stacks, so the member keeps a free place. A run that reached an upload
+    // ends by itself and is left alone. This runs after any failure above, so it logs its own
+    // trouble and falls through, and never masks the failure. On the faked stack the test's own
+    // teardown then ends what is left and sweeps the sandbox. The real stack has no cron secret
+    // to give the test: the next run's start sweeps the sandbox.
+    const ended = await endRunInApp(page, runId).catch((error: unknown) => {
+      console.log(`end run ${runId} failed: ${error instanceof Error ? error.message : error}`);
+      return false;
+    });
     if (!ended && !realStack) await endRun(runId);
   }
 }

@@ -7289,6 +7289,26 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal((await creating).status, "active");
   });
 
+  await concurrentTest("E7: a run past its end that is ended counts as timed out", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    await useRun(who, game.id);
+    await pool.query("UPDATE ctf.games SET ends_at=now()-interval '1 minute' WHERE id=$1", [
+      game.id,
+    ]);
+    await refusal(await endRoute(who, game.id), 409, MSG_ENDED);
+    const ended = await row(game.id);
+    assert.equal(ended.status, "ended");
+    assert.equal(ended.timed_out, true);
+  });
+
+  await concurrentTest("E8: ending a run needs a session", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    await refusal(await endRoute({ cookie: "" }, game.id), 401, "Sign in to play.");
+    assert.equal((await row(game.id)).status, "active");
+  });
+
   await concurrentTest("E5: ending one run leaves the owner's other runs alone", async () => {
     const who = await member();
     const first = await productionStartGame(who.id);
@@ -7365,6 +7385,23 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
     held[0].release();
     await withinSeconds(body);
+  });
+
+  await concurrentTest("P2: the games list drops a run past its end", async () => {
+    const who = await member();
+    const first = await productionStartGame(who.id);
+    await useRun(who, first.id);
+    const second = await productionStartGame(who.id);
+    await pool.query("UPDATE ctf.games SET ends_at=now()-interval '1 minute' WHERE id=$1", [
+      first.id,
+    ]);
+    const listed = await getGamesRoute(who);
+    assert.deepEqual(
+      listed.openRuns.map(({ id }) => id),
+      [second.id],
+    );
+    assert.equal((await row(first.id)).status, "ended");
+    assert.equal((await row(first.id)).timed_out, true);
   });
 
   await t.test("M6: a run cannot add a session at the stored count", async () => {
