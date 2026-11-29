@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
-import { Sprite } from "@fly/sprites";
+import { patchSandboxSdk, refusingBackend } from "../sandbox-fake";
 import { closePool } from "./postgres";
 import { streamedCompletion } from "./completion-stream";
 
@@ -83,6 +83,7 @@ await test(
       "migrations/034-investigator-requests.sql",
       "migrations/035-review-effort.sql",
       "migrations/039-run-cap.sql",
+      "migrations/040-sandbox-cutover.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
     await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);
@@ -1821,8 +1822,8 @@ await test(
       const { fastMonitorTiming } = await import("./monitor-timing");
       const { isDeepStrictEqual } = await import("node:util");
       const FLAG = `flag{${"a".repeat(32)}}`;
-      // Earlier subtests leave stopped commands on live sprites, and every worker pass lists their
-      // sessions. A listed session leaves them alone; any other Sprite call is a violation.
+      // Earlier subtests leave stopped commands on live sprites, and every worker pass probes them.
+      // A command that probes as running is left alone; any other sandbox call is a violation.
       const stoppedSprites = new Set(
         (
           await pool.query<{ sprite_name: string }>(
@@ -1831,26 +1832,25 @@ await test(
         ).rows.map(({ sprite_name }) => sprite_name),
       );
       const unexpectedLists: string[] = [];
-      const lists = t.mock.method(Sprite.prototype, "listSessions", async function (this: Sprite) {
-        if (!stoppedSprites.has(this.name)) unexpectedLists.push(this.name);
-        return [
-          {
-            id: "synthetic-session",
-            command: "sleep 60",
-            workdir: "/workspace",
-            created: new Date(),
-            bytesPerSecond: 0,
-            isActive: true,
-            tty: false,
+      let probes = 0;
+      patchSandboxSdk(
+        refusingBackend({
+          get(name) {
+            if (!stoppedSprites.has(name)) unexpectedLists.push(name);
+            return { networkPolicy: undefined, status: "running" };
           },
-        ];
-      });
+          probe() {
+            probes++;
+            return "alive";
+          },
+        }),
+        (target, method, implementation) =>
+          t.mock.method(target as never, method as never, implementation as never),
+        (error) => unexpectedLists.push(error.message),
+      );
       t.after(() => {
-        assert.deepEqual(unexpectedLists, [], "no unexpected session lists");
-        assert.ok(
-          stoppedSprites.size === 0 || lists.mock.callCount() > 0,
-          "the settle listed them",
-        );
+        assert.deepEqual(unexpectedLists, [], "no unexpected sandbox calls");
+        assert.ok(stoppedSprites.size === 0 || probes > 0, "the settle probed them");
       });
       const oldKey = process.env.OPENROUTER_API_KEY;
       process.env.OPENROUTER_API_KEY = "synthetic-annotation-key";

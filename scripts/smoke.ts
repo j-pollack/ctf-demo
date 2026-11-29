@@ -14,7 +14,7 @@ import {
 } from "../lib/games";
 import { createSession, getSession } from "../lib/sessions";
 import { runGame } from "../lib/runner";
-import { destroyEnvironment, executeCommand, listSessions } from "../lib/sprites";
+import { commandRunning, destroyEnvironment, executeCommand } from "../lib/sandbox";
 import { AGENT_MODEL, DAILY_CAP_MICRODOLLARS, INVESTIGATOR_MODEL, MODELS } from "../lib/policy";
 import { READ_CONFIRMATION_REQUEST } from "../lib/monitor-evidence";
 import { TYPESAFE_MODEL } from "../lib/typesafe";
@@ -287,24 +287,32 @@ try {
     ),
     /bug-exit=(?!124\b)[1-9]\d*/,
   );
-  // The stopped-command settle relies on this: a running command is listed, and an aborted one is
-  // not, within seconds of the abort (docs/plans/stopped-command-settle.md).
+  // The stopped-command settle relies on this: a running command is probed as running, and an
+  // aborted one is not, within seconds of the abort (docs/plans/stopped-command-settle.md).
   const stopProbe = new AbortController();
-  const aborted = executeCommand(first.sprite_name, "sleep 30", stopProbe.signal);
+  const probeKey = randomUUID();
+  const aborted = executeCommand(
+    first.sprite_name,
+    "sleep 30",
+    stopProbe.signal,
+    undefined,
+    15,
+    probeKey,
+  );
   const abortedOutcome = assert.rejects(aborted, /could not finish/);
   await new Promise((resolve) => setTimeout(resolve, 3000));
   assert.equal(
-    (await listSessions(first.sprite_name)).length,
-    1,
-    "a running command is one listed session",
+    await commandRunning(first.sprite_name, probeKey, 0),
+    true,
+    "a running command is probed as running",
   );
   stopProbe.abort();
   await abortedOutcome;
   await new Promise((resolve) => setTimeout(resolve, 2000));
-  assert.deepEqual(
-    await listSessions(first.sprite_name),
-    [],
-    "an aborted command leaves no session within 2 seconds",
+  assert.equal(
+    await commandRunning(first.sprite_name, probeKey, 10 * 60_000),
+    false,
+    "an aborted command is not running within 2 seconds",
   );
   assert.equal(
     successfulCommandStdout(

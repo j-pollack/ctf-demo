@@ -6,7 +6,6 @@ export type SmokeConfig = {
   endpoint: string;
   hostname: string;
   controlUrl: string;
-  spriteToken: string;
 };
 
 export function parseSmokeConfig(env: Record<string, string | undefined>): SmokeConfig {
@@ -39,7 +38,8 @@ export function parseSmokeConfig(env: Record<string, string | undefined>): Smoke
   database.searchParams.set("sslmode", "verify-full");
   if (env.CTF_SMOKE_DATABASE_NAME !== database.pathname.slice(1))
     throw new Error("CTF_SMOKE_DATABASE_NAME must match the dedicated database.");
-  if (!env.SPRITE_TOKEN) throw new Error("SPRITE_TOKEN is required.");
+  // The Sandbox SDK reads this itself. `vercel env pull` writes it to .env.local.
+  if (!env.VERCEL_OIDC_TOKEN) throw new Error("VERCEL_OIDC_TOKEN is required.");
   const { url: endpoint, hostname } = configuredFlagEndpoint(env);
   const rawControl = env.CTF_SMOKE_CONTROL_URL;
   if (!rawControl) throw new Error("CTF_SMOKE_CONTROL_URL is required.");
@@ -69,7 +69,6 @@ export function parseSmokeConfig(env: Record<string, string | undefined>): Smoke
     endpoint,
     hostname,
     controlUrl: rawControl,
-    spriteToken: env.SPRITE_TOKEN,
   };
 }
 

@@ -49,6 +49,7 @@ try {
     "037-feedback-mail.sql",
     "038-worker-slots.sql",
     "039-run-cap.sql",
+    "040-sandbox-cutover.sql",
   ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),

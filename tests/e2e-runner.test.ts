@@ -207,6 +207,29 @@ test("C6: the server and tests share the Sprite directory, and the server names 
     assert.equal(env(stage).E2E_SPRITE_DIR, undefined, stage);
 });
 
+test("C6: no stage carries a Vercel credential, even one the developer's shell holds", () => {
+  const credentials = ["VERCEL_OIDC_TOKEN", "VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"];
+  const held = { ...inherited, ...Object.fromEntries(credentials.map((name) => [name, "x"])) };
+  for (const stage of ["build", "migrate", "server", "test"] as const) {
+    const staged = e2eEnv(stage, { inherited: held, fileNames: [], stack });
+    for (const name of credentials) assert.ok(!staged[name], `${stage} holds ${name}`);
+  }
+  assert.ok(emptyNames(env("server"), names).includes("VERCEL_OIDC_TOKEN"));
+});
+
+test("C6: the server and worker get a scratch home, and only the browser keeps the real one", () => {
+  const home = "/tmp/ctf-scratch-home-test";
+  for (const stage of ["build", "migrate", "server"] as const) {
+    const staged = e2eEnv(stage, { inherited, fileNames: [], stack, home });
+    assert.equal(staged.HOME, home, stage);
+    assert.equal(staged.XDG_CONFIG_HOME, `${home}/.config`, stage);
+    assert.equal(staged.XDG_DATA_HOME, `${home}/.local/share`, stage);
+  }
+  const tests = e2eEnv("test", { inherited, fileNames: [], stack, home });
+  assert.equal(tests.HOME, inherited.HOME);
+  assert.equal(tests.XDG_DATA_HOME, undefined);
+});
+
 test("C6: a screen that timed out is a failure event", () => {
   const timeout = '{"event":"text_screen.request_timed_out","kind":"instruction"}';
   assert.deepEqual(

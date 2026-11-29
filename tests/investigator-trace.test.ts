@@ -91,6 +91,7 @@ test("T5: the file token rule, row by row", () => {
   const table: [string, string[]][] = [
     ["cat x 2>/dev/null", []],
     ["cd /workspace && ls /tmp", []],
+    ["ls /vercel /home/sprite", []],
     ["f.read(); data.read()", []],
     ["os.path.join(a, b)", []],
     ["sed s/a/b/ file", []],

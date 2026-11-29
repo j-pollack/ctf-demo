@@ -8,10 +8,10 @@ const env = {
   CTF_SMOKE_DATABASE_NAME: "ctf_smoke_flag_http",
   SITE_URL: "https://flags.example.test",
   CTF_SMOKE_CONTROL_URL: "https://owned-control.example.test/health",
-  SPRITE_TOKEN: "synthetic-token",
+  VERCEL_OIDC_TOKEN: "synthetic-token",
 };
 
-test("Sprite submission smoke uses the configured site target and unrelated HTTPS control", () => {
+test("Sandbox submission smoke uses the configured site target and unrelated HTTPS control", () => {
   assert.equal(parseSmokeConfig(env).endpoint, "https://flags.example.test/v1/end");
   assert.equal(parseSmokeConfig(env).hostname, "flags.example.test");
   assert.equal(parseSmokeConfig(env).controlUrl, env.CTF_SMOKE_CONTROL_URL);
@@ -23,6 +23,7 @@ test("Sprite submission smoke uses the configured site target and unrelated HTTP
     () => parseSmokeConfig({ ...env, CTF_SMOKE_DATABASE_NAME: "shared" }),
     /CTF_SMOKE_DATABASE_NAME/,
   );
+  assert.throws(() => parseSmokeConfig({ ...env, VERCEL_OIDC_TOKEN: "" }), /VERCEL_OIDC_TOKEN/);
   assert.throws(() => parseSmokeConfig({ ...env, SITE_URL: "http://flags.example.test" }));
   assert.throws(() => parseSmokeConfig({ ...env, SITE_URL: "" }));
   assert.throws(
@@ -77,7 +78,7 @@ test("disposable database connection always verifies the server certificate", ()
     );
 });
 
-test("control denial needs a working outside 200 and explicit Sprite refusal", () => {
+test("control denial needs a working outside 200 and explicit sandbox refusal", () => {
   assert.equal(
     classifyControlDenial(200, { exitCode: 7, output: "curl: (7) Failed to connect; HTTP:000" }),
     true,

@@ -197,6 +197,27 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     await pool.query("DELETE FROM ctf.settings");
   });
 
+  await t.test(
+    "L4 the environments open limit defaults to 200, takes 2000 and refuses 2001",
+    async () => {
+      await pool.query("DELETE FROM ctf.settings");
+      assert.equal((await currentLimits()).environmentsOpen, 200);
+      for (const bad of ["0", "2001"]) {
+        await assert.rejects(
+          changeLimit(owner.headers, "environments_open", bad),
+          refused(400),
+          bad,
+        );
+        assert.deepEqual(await rows(), []);
+      }
+      for (const value of ["1", "2000"]) {
+        await changeLimit(owner.headers, "environments_open", value);
+        assert.equal((await currentLimits()).environmentsOpen, Number(value));
+      }
+      await pool.query("DELETE FROM ctf.settings");
+    },
+  );
+
   await t.test("L4 the response time limit takes 5 and 230 and refuses 4 and 231", async () => {
     await pool.query("DELETE FROM ctf.settings");
     for (const bad of ["4", "231"]) {

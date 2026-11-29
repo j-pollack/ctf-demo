@@ -38,6 +38,7 @@ const MIGRATIONS = [
   "034-investigator-requests.sql",
   "035-review-effort.sql",
   "039-run-cap.sql",
+  "040-sandbox-cutover.sql",
 ];
 
 export type SeededWorkspace = {

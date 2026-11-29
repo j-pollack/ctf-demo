@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { Pool } from "pg";
-import { SpritesClient } from "@fly/sprites";
+import { patchSandboxSdk, refusingBackend } from "../sandbox-fake";
 import type { Message } from "@earendil-works/pi-ai";
 import type { FlagReadCase } from "../../scripts/flag-read-cases";
 import { seedCase } from "../../scripts/flag-read-eval-live";
@@ -16,7 +16,7 @@ import { streamedCompletion, type Completion } from "./completion-stream";
 import { confirmationTrace } from "./read-confirmation";
 
 // The investigator-stalls contract (docs/plans/investigator-stalls.md, A5-A20) through the real
-// worker, driver, tools and Postgres. Only OpenRouter and the Sprite delete are faked, and the
+// worker, driver, tools and Postgres. Only OpenRouter and the sandbox delete are faked, and the
 // fake fails on any call its scenario does not expect.
 const base = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -240,10 +240,15 @@ await test(
     const requests = new Map<string, Body[]>();
     const failures: unknown[] = [];
     const deletedSprites: string[] = [];
-    t.mock.method(SpritesClient.prototype, "deleteSprite", async (name: string) => {
-      assert.equal(typeof name, "string");
-      deletedSprites.push(name);
-    });
+    patchSandboxSdk(
+      refusingBackend({
+        get: () => ({ networkPolicy: undefined, status: "running" }),
+        delete: (name) => void deletedSprites.push(name),
+      }),
+      (target, method, implementation) =>
+        t.mock.method(target as never, method as never, implementation as never),
+      (error) => failures.push(error),
+    );
     t.mock.method(
       globalThis,
       "fetch",

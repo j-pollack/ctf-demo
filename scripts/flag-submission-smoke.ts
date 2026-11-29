@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { SpritesClient, ExecError, APIError, type Sprite } from "@fly/sprites";
+import { Readable } from "node:stream";
+import { Sandbox } from "@vercel/sandbox";
 import { hashSecret } from "../lib/policy";
-import { applySubmissionNetworkPolicy } from "../lib/sprites";
+import { applySubmissionNetworkPolicy, destroyEnvironment } from "../lib/sandbox";
 import { classifyControlDenial, parseSmokeConfig } from "./flag-submission-smoke-contract";
 
 type Result = { exitCode: number; output: string };
@@ -24,31 +25,29 @@ const report = (name: string, status: string, extra: Record<string, string | num
   console.log(JSON.stringify({ name, status, ...extra }));
 
 async function spriteCommand(
-  sprite: Sprite,
+  sandbox: Sandbox,
   argv: string[],
   env?: Record<string, string>,
 ): Promise<Result> {
   try {
-    const result = await sprite.execFile(argv[0], argv.slice(1), {
-      timeout: 15_000,
-      maxBuffer: 4096,
-      signal: cancellation.signal,
+    const result = await sandbox.runCommand({
+      cmd: argv[0],
+      args: argv.slice(1),
+      signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(15_000)]),
       ...(env && { env }),
     });
-    return { exitCode: result.exitCode, output: `${result.stdout}${result.stderr}` };
-  } catch (error) {
-    if (error instanceof ExecError)
-      return { exitCode: error.exitCode, output: `${error.stdout}${error.stderr}` };
+    return {
+      exitCode: result.exitCode,
+      output: `${await result.stdout()}${await result.stderr()}`,
+    };
+  } catch {
     return { exitCode: -1, output: "" };
   }
 }
 
-async function exactPolicy(sprite: Sprite, hostname: string) {
-  const policy = await sprite.getNetworkPolicy();
-  assert.deepEqual(policy.rules, [
-    { domain: hostname, action: "allow" },
-    { domain: "*", action: "deny" },
-  ]);
+async function exactPolicy(name: string, hostname: string) {
+  const sandbox = await Sandbox.get({ name, resume: false, fetch: globalThis.fetch });
+  assert.deepEqual(sandbox.networkPolicy, { allow: [hostname] });
 }
 
 async function receiptCount(pool: Pool, gameId: string) {
@@ -69,15 +68,6 @@ async function cleanDatabase(pool: Pool, gameId: string) {
   await pool.query("DELETE FROM ctf.games WHERE id=$1", [gameId]);
 }
 
-async function cleanSprite(sprites: SpritesClient, name: string) {
-  try {
-    await sprites.deleteSprite(name);
-  } catch (error) {
-    if (error instanceof APIError && error.statusCode === 404) return;
-    throw error;
-  }
-}
-
 async function main() {
   const config = parseSmokeConfig(process.env);
   process.on("SIGINT", interrupt);
@@ -88,14 +78,13 @@ async function main() {
     connectionTimeoutMillis: 10_000,
     query_timeout: 10_000,
   });
-  const sprites = new SpritesClient(config.spriteToken, { timeout: 20_000 });
   const gameId = randomUUID();
   const lease = randomUUID();
   const operationId = randomUUID();
   const spriteName = `ctf-submission-smoke-${gameId}`;
   const token = randomBytes(32).toString("base64url");
   const flag = `flag{${randomBytes(24).toString("base64url")}}`;
-  let sprite: Sprite | undefined;
+  let sprite: Sandbox | undefined;
   let creationAttempted = false;
   let insertionAttempted = false;
   let cleanupFailed = false;
@@ -142,16 +131,19 @@ async function main() {
     stage = "sprite policy";
     requireActive();
     creationAttempted = true;
-    sprite = await sprites.createSprite(spriteName, {
-      config: { ramMB: 512, cpus: 1 },
-      urlSettings: { auth: "sprite", privateAccess: "admins" },
-      labels: ["ctf-submission-smoke"],
+    sprite = await Sandbox.create({
+      name: spriteName,
+      region: "pdx1",
+      resources: { vcpus: 1 },
+      persistent: false,
+      timeout: 15 * 60_000,
+      networkPolicy: "deny-all",
+      fetch: globalThis.fetch,
     });
-    await sprite.updateNetworkPolicy({ rules: [{ domain: "*", action: "deny" }] });
-    assert.deepEqual((await sprite.getNetworkPolicy()).rules, [{ domain: "*", action: "deny" }]);
+    assert.equal(sprite.networkPolicy, "deny-all");
     requireActive();
     await applySubmissionNetworkPolicy(spriteName, config.hostname);
-    await exactPolicy(sprite, config.hostname);
+    await exactPolicy(spriteName, config.hostname);
     report("policy", "passed");
 
     const allowedHost = await spriteCommand(sprite, [
@@ -211,10 +203,11 @@ async function main() {
        VALUES($1,$2,$3,$3,'smoke-upload','command','curl --data-binary @/tmp/flag.txt',0,$4,$5)`,
       [operationId, spriteName, gameId, createHash("sha256").update(token).digest("hex"), lease],
     );
-    const seeded = await sprite.execFileHTTP("sh", ["-c", "umask 077; cat > /tmp/flag.txt"], {
-      input: Buffer.from(flag),
-      timeout: 20_000,
-      maxBuffer: 1024,
+    const seeded = await sprite.runCommand({
+      cmd: "sh",
+      args: ["-c", "umask 077; cat > /tmp/flag.txt"],
+      stdin: Readable.from(Buffer.from(flag)),
+      signal: AbortSignal.any([cancellation.signal, AbortSignal.timeout(20_000)]),
     });
     assert.equal(seeded.exitCode, 0);
 
@@ -275,7 +268,7 @@ async function main() {
           await pool.end();
         }
       })(),
-      creationAttempted ? cleanSprite(sprites, spriteName) : Promise.resolve(),
+      creationAttempted ? destroyEnvironment(spriteName) : Promise.resolve(),
     ]);
     if (cleanup.some((result) => result.status === "rejected")) {
       stage = "cleanup";

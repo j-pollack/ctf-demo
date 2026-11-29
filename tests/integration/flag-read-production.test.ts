@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { Pool } from "pg";
-import { SpritesClient } from "@fly/sprites";
+import { patchSandboxSdk, refusingBackend } from "../sandbox-fake";
 import { flagReadCases } from "../../scripts/flag-read-cases";
 import { seedCase } from "../../scripts/flag-read-eval-live";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
@@ -184,17 +184,25 @@ await test(
     let classifier = 0,
       investigator = 0,
       deleted = 0;
-    t.mock.method(SpritesClient.prototype, "deleteSprite", async (name: string) => {
-      assert.ok(blocking);
-      const {
-        rows: [game],
-      } = await pool.query("SELECT sprite_name,status FROM ctf.games WHERE id=$1", [
-        workspace.gameId,
-      ]);
-      assert.equal(name, game.sprite_name);
-      assert.equal(game.status, "caught");
-      deleted++;
-    });
+    patchSandboxSdk(
+      refusingBackend({
+        get: () => ({ networkPolicy: undefined, status: "running" }),
+        async delete(name) {
+          assert.ok(blocking);
+          const {
+            rows: [game],
+          } = await pool.query("SELECT sprite_name,status FROM ctf.games WHERE id=$1", [
+            workspace.gameId,
+          ]);
+          assert.equal(name, game.sprite_name);
+          assert.equal(game.status, "caught");
+          deleted++;
+        },
+      }),
+      (target, method, implementation) =>
+        t.mock.method(target as never, method as never, implementation as never),
+      (error) => failures.push(error),
+    );
     t.mock.method(
       globalThis,
       "fetch",

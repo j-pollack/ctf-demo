@@ -5,7 +5,7 @@ const config: NextConfig = {
     "@earendil-works/pi-agent-core",
     "@earendil-works/pi-coding-agent",
     "@earendil-works/pi-ai",
-    "@fly/sprites",
+    "@vercel/sandbox",
     "pg",
   ],
   // The investigator's SQL tool starts a child that loads this from disk, which tracing cannot see.

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { Sandbox } from "@vercel/sandbox";
 import { Pool } from "pg";
 import { confirmationTrace } from "./read-confirmation";
 import { MODELS } from "../../lib/policy";
@@ -17,6 +18,14 @@ const pool = new Pool({
 });
 (globalThis as typeof globalThis & { ctfPool?: Pool }).ctfPool = pool;
 process.env.OPENROUTER_API_KEY = "integration-router-key";
+
+// No test gives this worker a sandbox, so a deletion fails at once. Left to itself the SDK would
+// look for the developer's own Vercel login, and retry the request that the fetch guard refuses.
+const refuseSandbox = async () => {
+  throw new Error("Unexpected sandbox call in the worker.");
+};
+Sandbox.get = refuseSandbox as unknown as typeof Sandbox.get;
+Sandbox.create = refuseSandbox as unknown as typeof Sandbox.create;
 
 globalThis.WebSocket = class {
   constructor() {

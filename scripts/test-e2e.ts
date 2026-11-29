@@ -3,6 +3,7 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readdirSync,
@@ -11,7 +12,8 @@ import {
 } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { Client } from "pg";
 import { startPostgres, type TestPostgres } from "./test-postgres";
@@ -38,12 +40,17 @@ const ALWAYS_EMPTY = [
   "FASTMAIL_API_TOKEN",
   "CONTACT_EMAIL",
   "ADMIN_EMAILS",
+  // The Sandbox SDK would take these, or the developer's own CLI login, for a real account.
+  "VERCEL_OIDC_TOKEN",
+  "VERCEL_TOKEN",
+  "VERCEL_TEAM_ID",
+  "VERCEL_PROJECT_ID",
 ];
 // The build reads the database module but never connects, as in the ci workflow.
 const UNREACHABLE_DATABASE = "postgresql://unavailable:unavailable@127.0.0.1:1/ctf";
 // The address contact mail goes to. A fixed value, so the tests can name it.
 const CONTACT_EMAIL = "contact@ctf.example.test";
-// The host a run's submission URL names. Its Sprite never reaches the network: the preload fakes it.
+// The host a run's submission URL names. Its sandbox never reaches the network: the preload fakes the SDK.
 const SUBMISSION_HOST = "ctf.e2e.test";
 const ARTIFACTS = resolve(".artifacts/e2e");
 export const VIOLATIONS_FILE = resolve(ARTIFACTS, "violations.jsonl");
@@ -80,7 +87,6 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
     BETTER_AUTH_URL: origin(stack.port),
     CRON_SECRET: "e2e-cron-secret-not-for-real-use-000000000000",
     OPENROUTER_API_KEY: "e2e-router-key",
-    SPRITE_TOKEN: "e2e-sprite-token",
     RESEND_API_KEY: "e2e-resend-key",
     RESEND_FROM: "e2e@example.invalid",
   };
@@ -110,7 +116,7 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
     ...files,
     ...mail,
     VERCEL_URL: SUBMISSION_HOST,
-    // Where the Sprite fake posts an upload: the app's own loopback address.
+    // Where the sandbox fake posts an upload: the app's own loopback address.
     E2E_APP_ORIGIN: origin(stack.port),
     // Where a wake for the monitor worker goes: the server itself, which runs the drain.
     MONITOR_WORK_URL: `${origin(stack.port)}/api/monitor/work`,
@@ -120,17 +126,33 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
 
 // A child's whole environment: an allow-list of this process's variables, every name an env file
 // defines set empty, then the synthetic values.
+// `home` is a scratch directory for every stage but the test one, whose browser needs the real home.
+// A process that finds no Vercel login under it cannot use the developer's own.
 export function e2eEnv(
   stage: Stage,
-  options: { inherited: Record<string, string | undefined>; fileNames: string[]; stack: Stack },
+  options: {
+    inherited: Record<string, string | undefined>;
+    fileNames: string[];
+    stack: Stack;
+    home?: string;
+  },
 ): NodeJS.ProcessEnv {
   const kept = INHERITED.flatMap((name) => {
     const value = options.inherited[name];
     return value === undefined ? [] : [[name, value]];
   });
   const blank = [...options.fileNames, ...ALWAYS_EMPTY].map((name) => [name, ""]);
+  const scratch =
+    options.home && stage !== "test"
+      ? {
+          HOME: options.home,
+          XDG_CONFIG_HOME: `${options.home}/.config`,
+          XDG_DATA_HOME: `${options.home}/.local/share`,
+        }
+      : {};
   return {
     ...Object.fromEntries(kept),
+    ...scratch,
     ...Object.fromEntries(blank),
     NEXT_TELEMETRY_DISABLED: "1",
     ...synthetic(stage, options.stack),
@@ -213,6 +235,7 @@ async function main() {
   const files = selectedFiles(process.argv.slice(2));
   const fileNames = readFileNames();
   const inherited = process.env;
+  const home = mkdtempSync(join(tmpdir(), "ctf-scratch-home-"));
   let stopped = false;
   let current: ChildProcess | undefined;
   let postgres: TestPostgres | undefined;
@@ -224,7 +247,7 @@ async function main() {
     });
   const run = async (stage: Stage, stack: Stack, args: string[]) => {
     if (stopped) return 1;
-    const env = e2eEnv(stage, { inherited, fileNames, stack });
+    const env = e2eEnv(stage, { inherited, fileNames, stack, home });
     assertSafeEnv(stage, env);
     current = spawn(process.execPath, args, { stdio: "inherit", env });
     const [code] = await once(current, "exit");
@@ -250,7 +273,7 @@ async function main() {
     if (await run("migrate", stack, ["--import", "tsx", "scripts/setup.ts"]))
       throw new Error("The migration failed.");
     if (stopped) return;
-    const serverEnv = e2eEnv("server", { inherited, fileNames, stack });
+    const serverEnv = e2eEnv("server", { inherited, fileNames, stack, home });
     assertSafeEnv("server", serverEnv);
     serverEnv.E2E_EMPTY_NAMES = emptyNames(serverEnv, fileNames).join(",");
     // One descriptor for both streams keeps lines whole, and the file exists before the server runs.
@@ -289,6 +312,7 @@ async function main() {
     } finally {
       if (serverLog !== undefined) closeSync(serverLog);
       postgres?.remove();
+      rmSync(home, { recursive: true, force: true });
     }
   }
 }

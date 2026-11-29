@@ -28,7 +28,7 @@ import {
   type MonitorDifficulty,
   type PublicGame,
 } from "./types";
-import { createEnvironment } from "./sprites";
+import { createEnvironment, FINALIZATION_HORIZON_MS } from "./sandbox";
 import { configuredFlagEndpoint, flagEndpointUrl } from "./flag-submission-protocol";
 import { persistTranscriptEvidence } from "./transcript-evidence";
 import {
@@ -756,7 +756,15 @@ export async function startGame(
     return rows[0];
   });
   try {
-    await createEnvironment(game.sprite_name, secret, submissionUrl);
+    // The sandbox lives until the run's end plus the time finalization may take, by the database's clock.
+    const {
+      rows: [{ lifetime }],
+    } = await db.query<{ lifetime: number }>(
+      `SELECT floor(extract(epoch FROM ends_at-now())*1000+$2)::float8 AS lifetime
+       FROM ctf.games WHERE id=$1`,
+      [id, FINALIZATION_HORIZON_MS],
+    );
+    await createEnvironment(game.sprite_name, secret, submissionUrl, lifetime);
     await db.query(
       "UPDATE ctf.games SET status='active',state_revision=state_revision+1,updated_at=now() WHERE id=$1",
       [id],

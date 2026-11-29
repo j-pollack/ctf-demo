@@ -98,7 +98,7 @@ export const LIMITS = [
     field: "environmentsOpen",
     default: ENVIRONMENTS_OPEN,
     min: 1,
-    max: 50,
+    max: 2_000,
     kind: "count",
   },
   {

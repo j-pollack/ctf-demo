@@ -46,6 +46,7 @@ const STOP_TOKENS = new Set([
   "/tmp",
   "/workspace",
   "/home/sprite",
+  "/vercel",
   "/bin/sh",
   "/bin/bash",
   "/usr/bin/env",
