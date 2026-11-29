@@ -35,7 +35,7 @@ Merging a pull request into `main` deploys it. There is no separate deploy step.
 
 1. Open a pull request. The checks `ci` and `e2e` must pass, and the branch must be up to date with `main`.
 2. Merge it. `ci` runs again on `main`.
-3. The `migrate prod` workflow then migrates the production database, checks the new web build and moves the production domain to it. If the live site fails its checks, the workflow moves the domain back.
+3. The `migrate prod` workflow then plays one real game on the staging stack. If that passes, it migrates the production database, checks the new web build and moves the production domain to it. If the live site fails its checks, the workflow moves the domain back.
 4. The site's footer shows the commit it runs. When it shows your merge commit, the change is live.
 
 A failed release leaves the previous version serving. The [operations guide](deploy/operations.md) describes each step, how to finish or undo a release, and the staging check that runs one real game before a release.
