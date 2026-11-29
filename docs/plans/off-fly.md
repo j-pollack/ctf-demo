@@ -162,6 +162,18 @@ An independent read-only review on 2026-11-28 approved with changes, twice. The 
 - V3. Preview deployment protection lets a server-to-server wake through. If it doesn't, the wake sends the protection-bypass header.
 - V4. Memory stays within the 2 GB instance with four reviews and two SQL children. The worst `.artifacts` load test peaked at 854 MB.
 
+### Evidence
+
+Preview of `09c22d9` (PR #74). Branch database `preview/feature/off-fly`, with no Fly worker attached. The real-service gate story ran against it on 2026-11-28 (run `3e1469d6`):
+
+- G1 passed in 26 s. The upload produced a flag receipt. One final review ran on the work route: `route='final'`, verdict `block`, 4 retrieval calls, 13.7 s.
+- V1: passed. The investigator called `query_transcripts` twice. Each call returned `{"ok":true,"rows":[…]}`, so the SQLite child started and answered inside the function.
+- V2: partly verified. The drain ran after the 202 answer and finished the whole review. A drain lasting the full 800 s was not exercised, and the cold wake time was not measured. Both rest on Vercel's documented `after()` behaviour.
+- V3: passed. Four wakes reached `/api/monitor/work` and got 202 with no bypass header, because preview protection is off.
+- V4: not verified under load. One review ran, but no four-review load test was run on a preview. The local worst case is 854 MB against a 2 GB instance.
+
+Local checks of `09c22d9`: `npm run check` (803 tests) and `npm run build` passed. `npm run test:e2e` gave 32 of 32. One full `npm run test:integration` run failed one case, `flag-submission-lifecycle` "a receipt that loses the race…", which counts screen reservations (2, expected 1). That code path is untouched here. The file then passed 3 out of 3 times on its own, so it is recorded as a load flake.
+
 ### Steps
 
 1. Migration, slot SQL and `lib/monitor-drain.ts` decisions. Verify W3, W4, and the unit parts of W5, W7, W9 and W10.

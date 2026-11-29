@@ -171,11 +171,7 @@ async function main() {
     apiFromEnv(env),
     realClock,
   );
-  const lines = [
-    `deployment_id=${staged.id}`,
-    `deployment_url=${staged.url}`,
-    `created=${staged.created}`,
-  ];
+  const lines = [`deployment_id=${staged.id}`, `deployment_url=${staged.url}`];
   append(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
   console.log(lines.join("\n"));
 }

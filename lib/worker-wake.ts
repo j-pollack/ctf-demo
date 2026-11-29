@@ -2,7 +2,7 @@ import { publicOrigin } from "./flag-submission-protocol";
 
 const WAKE_TIMEOUT_MS = 5_000;
 const WORK_PATH = "/api/monitor/work";
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
 
 // Its message is safe to log: it never carries the secret or the target.
 class WakeFailure extends Error {}

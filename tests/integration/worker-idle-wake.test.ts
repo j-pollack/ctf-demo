@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { Pool } from "pg";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
 import { closePool } from "./postgres";
+import { forwardWake } from "./drain-fixture";
 import { fastMonitorTiming } from "./monitor-timing";
 import { streamedCompletion } from "./completion-stream";
 
@@ -36,7 +37,7 @@ const until = async (condition: () => boolean | Promise<boolean>, what: string, 
 };
 const realFetch = globalThis.fetch;
 
-await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, async (t) => {
+await test("the monitor worker's pending work and wakes", { timeout: 180_000 }, async (t) => {
   const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
   const databases = [newName()];
   const [main] = databases;
@@ -64,8 +65,7 @@ await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, 
   const { receiveFlagUpload, hashSubmissionToken } = await import("../../lib/flag-submissions");
   const { beginAsyncSubmission } = await import("../../lib/async-finalization");
   const { runMonitorWorkerOnce } = await import("../../lib/monitor-worker");
-  const { drainStart } = await import("../../lib/monitor-drain");
-  const { drainMonitorWork } = await import("../../lib/worker-drain");
+  const route = await import("../../app/api/monitor/work/route");
   const { FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
   const { hashSecret, MODELS } = await import("../../lib/policy");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -174,35 +174,40 @@ await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, 
     logged.length = 0;
   };
 
-  // The wake target: it records each wake and, when asked, starts a drain as the work route does.
+  // The wake target: it records each wake and, when asked, hands it to the real work route.
   const SECRET = "synthetic-idle-secret";
   process.env.CRON_SECRET = SECRET;
   const listen = async (options: { drain?: boolean } = {}) => {
     const received: { authorization?: string; method?: string }[] = [];
-    const drains: Promise<void>[] = [];
     const server = createServer((request, response) => {
-      received.push({ authorization: request.headers.authorization, method: request.method });
-      request.resume();
-      response.writeHead(202).end();
-      if (options.drain) {
-        // The linger is shortened so a test need not wait out the real thirty seconds.
-        const start = { ...drainStart({ kind: "wake" }, Date.now()) };
-        start.lingerUntil = Date.now() + 1_500;
-        drains.push(drainMonitorWork(start, fastMonitorTiming));
-      }
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", async () => {
+        received.push({ authorization: request.headers.authorization, method: request.method });
+        response
+          .writeHead(options.drain ? await forwardWake(route.POST, request.headers, body) : 202)
+          .end();
+      });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     process.env.MONITOR_WORK_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/monitor/work`;
     t.after(async () => {
-      await Promise.all(drains);
       delete process.env.MONITOR_WORK_URL;
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
       });
     });
-    return { received, drains };
+    return { received };
   };
+  // The route's drains run after its response and cannot be awaited: wait for their slots to free.
+  const drainsEnded = () =>
+    until(
+      async () =>
+        (await pool.query("SELECT 1 FROM ctf.worker_slots WHERE lease_until>now()")).rowCount === 0,
+      "the drains to end",
+      45_000,
+    );
 
   await t.test("W2: pending work is exactly what the worker must act on", async () => {
     await reset();
@@ -451,7 +456,7 @@ await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, 
       assert.deepEqual(await routes(), ["deferred"]);
       await until(async () => !(await hasPendingWork()), "the work to be done");
       // The drain that reviewed it ends when its linger runs out. A new one must start.
-      await Promise.all(target.drains);
+      await drainsEnded();
       const wakes = target.received.length;
       await pool.query(
         "UPDATE ctf.agent_sessions SET lease=$2,lease_until=now()+interval '1 minute' WHERE id=$1",
@@ -481,7 +486,7 @@ await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, 
       ).rows;
       assert.equal(Number(job.final_version), Number(job.requested_version));
       // The next scenario must not share its jobs with a drain that is still lingering.
-      await Promise.all(target.drains);
+      await drainsEnded();
       // Without the secret a wake is not sent, so a later scenario starts no drain of its own.
       delete process.env.CRON_SECRET;
     },

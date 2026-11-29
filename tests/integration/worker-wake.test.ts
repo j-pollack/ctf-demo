@@ -138,6 +138,7 @@ await test("the worker wake", { timeout: 60_000 }, async (t) => {
       ],
       ["no origin", () => void 0],
       ["http that is not loopback", () => (process.env.MONITOR_WORK_URL = "http://example.test/x")],
+      ["http on localhost", () => (process.env.MONITOR_WORK_URL = "http://localhost:3000/x")],
       ["a malformed address", () => (process.env.MONITOR_WORK_URL = "not a url")],
       ["http through the origin", () => (process.env.SITE_URL = "http://example.test")],
     ];

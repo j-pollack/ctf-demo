@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { BOUNDED_INVESTIGATOR_POLICY } from "../../lib/investigator-evaluation-policy";
-import { startDrainFixture, until } from "./drain-fixture";
+import { forwardWake, startDrainFixture, until } from "./drain-fixture";
 import { fastMonitorTiming } from "./monitor-timing";
 
 // The drain loop on real Postgres and a real loopback wake target (docs/plans/off-fly.md, W6, W7,
@@ -15,23 +15,24 @@ const SECRET = "synthetic-cron-secret";
 await test("the monitor drain", { timeout: 120_000 }, async (t) => {
   const fixture = await startDrainFixture(t);
   const { pool } = fixture;
+  const route = await import("../../app/api/monitor/work/route");
   const { drainStart } = await import("../../lib/monitor-drain");
   const { drainMonitorWork } = await import("../../lib/worker-drain");
   const { persistReviewedSessionMessages, releaseSessionLease } =
     await import("../../lib/sessions");
   process.env.CRON_SECRET = SECRET;
 
-  // The wake target. A wake it receives starts the receiving drain, as the work route does.
+  // The wake target. It records each wake and hands the ones it is told to forward to the real
+  // route, so the route's own secret check, parsing and background task run.
   type Wake = {
     authorization?: string;
     progressAt?: number;
     slotsHeld: number;
     reviewed: number;
+    at: number;
   };
   const wakes: Wake[] = [];
-  const receiving: Promise<void>[] = [];
-  // Whether a wake the target receives starts a drain, as the work route would.
-  let startsDrains = false;
+  let forwards: "none" | "chains" | "all" = "none";
   const server = createServer((request: IncomingMessage, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
@@ -45,14 +46,12 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
         progressAt,
         slotsHeld: rows[0].held,
         reviewed: await reviewed(),
+        at: Date.now(),
       });
-      response.writeHead(202).end();
-      const trigger =
-        progressAt === undefined
-          ? ({ kind: "wake" } as const)
-          : ({ kind: "chain", progressAt } as const);
-      if (startsDrains)
-        receiving.push(drainMonitorWork(drainStart(trigger, Date.now()), fastMonitorTiming));
+      const forwarded = forwards === "all" || (forwards === "chains" && progressAt !== undefined);
+      response
+        .writeHead(forwarded ? await forwardWake(route.POST, request.headers, body) : 202)
+        .end();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -62,25 +61,20 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
     server.close();
     delete process.env.MONITOR_WORK_URL;
   });
+  // The route's drains run after its response and cannot be awaited, so wait for their slots.
+  const drainsEnded = () =>
+    until(async () => (await slotsHeld()) === 0, "the drains to end", 45_000);
   t.beforeEach(async () => {
     // A drain that lingers from the last test would claim this one's jobs.
-    await Promise.all(receiving);
-    startsDrains = false;
+    await drainsEnded();
+    forwards = "none";
     await fixture.reset();
     wakes.length = 0;
-    receiving.length = 0;
   });
-  // Queueing work sends a wake, which these tests would count. Seed with a target that hears nothing.
-  const seedQuietly = async <T>(seed: () => Promise<T>) => {
-    const url = process.env.MONITOR_WORK_URL;
-    // A loopback port nothing listens on: the wake is refused and the target hears nothing.
-    process.env.MONITOR_WORK_URL = "http://127.0.0.1:1/api/monitor/work";
-    try {
-      return await seed();
-    } finally {
-      process.env.MONITOR_WORK_URL = url;
-    }
-  };
+  const seedQuietly = fixture.quietly;
+  // Wakes that carry a progress time are the drains' own, sent when one ends with work left. The
+  // others are sent by a claim, to bring another drain for the next job.
+  const selfWakes = () => wakes.filter((wake) => wake.progressAt !== undefined);
   const slotsHeld = async () =>
     (await pool.query("SELECT count(*)::int AS n FROM ctf.worker_slots WHERE lease_until>now()"))
       .rows[0].n;
@@ -102,22 +96,27 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
     );
     await hold.arrived;
     await delay(ms);
+    const committedAt = Date.now();
     hold.release();
     await saving;
     await releaseSessionLease(game.id, game.id, game.lease);
+    return committedAt;
   };
 
   await t.test(
     "W6: a wake sent before its job commits finds the job within the linger",
     { timeout: 60_000 },
     async () => {
-      startsDrains = true;
-      await saveThroughSlowCommit(4_000);
+      forwards = "all";
+      const committedAt = await saveThroughSlowCommit(4_000);
       await until(async () => (await reviewed()) === 1, "the review");
-      assert.equal(wakes.length, 1, "nothing but the one wake started a drain");
       assert.equal(wakes[0].authorization, `Bearer ${SECRET}`);
-      await Promise.all(receiving);
-      assert.equal(await slotsHeld(), 0);
+      assert.ok(wakes[0].at < committedAt, "the wake was sent before the job committed");
+      assert.ok(
+        wakes.slice(1).every((wake) => wake.at > committedAt),
+        "no other wake came before the job was there to find",
+      );
+      await drainsEnded();
     },
   );
 
@@ -148,7 +147,6 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
       assert.equal(wakes[0].authorization, `Bearer ${SECRET}`);
       assert.equal(wakes[0].progressAt, start.progressAt);
       assert.equal(wakes[0].slotsHeld, 0, "the slot was freed before the wake was sent");
-      await Promise.all(receiving);
     },
   );
 
@@ -180,7 +178,7 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
     "W10: a deadline that fits one review hands the other to one self-wake",
     { timeout: 60_000 },
     async () => {
-      startsDrains = true;
+      forwards = "chains";
       await seedQuietly(() => fixture.queueReview());
       await seedQuietly(() => fixture.queueReview());
       // The first review takes longer than the time that was left for a second claim.
@@ -192,13 +190,13 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
       const start = { ...drainStart({ kind: "cron" }, Date.now()) };
       start.deadline = Date.now() + NEEDED_MS + 5_000;
       await drainMonitorWork(start, fastMonitorTiming);
-      assert.equal(wakes.length, 1);
-      assert.equal(wakes[0].reviewed, 1, "the first drain had reviewed one job when it woke");
-      assert.ok(wakes[0].progressAt !== undefined && Number.isFinite(wakes[0].progressAt));
-      await Promise.all(receiving);
-      assert.equal(await reviewed(), 2, "the self-woken drain reviewed the other");
-      assert.equal(wakes.length, 1, "and the chain ended there");
-      assert.equal(await slotsHeld(), 0);
+      assert.equal(selfWakes().length, 1);
+      const [self] = selfWakes();
+      assert.equal(self.reviewed, 1, "the first drain had reviewed one job when it woke");
+      assert.ok(Number.isFinite(self.progressAt));
+      await until(async () => (await reviewed()) === 2, "the self-woken drain to review the other");
+      await drainsEnded();
+      assert.equal(selfWakes().length, 1, "and the chain ended there");
     },
   );
 
@@ -226,7 +224,7 @@ await test("the monitor drain", { timeout: 120_000 }, async (t) => {
       assert.deepEqual(failures, [{ event: "monitor.worker.failed", error: "transient failure" }]);
       assert.equal(await reviewed(), 1, "the job was reviewed after the failed pass");
       assert.equal(await slotsHeld(), 0);
-      assert.deepEqual(wakes, []);
+      assert.deepEqual(selfWakes(), []);
     },
   );
 });

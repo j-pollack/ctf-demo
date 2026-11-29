@@ -20,9 +20,12 @@ await test("the monitor work route", { timeout: 120_000 }, async (t) => {
   // Anything the drains send back to the app arrives here.
   const heard: string[] = [];
   const server = createServer((request, response) => {
-    heard.push(`${request.method} ${request.url}`);
-    request.resume();
-    response.writeHead(202).end();
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      heard.push(`${request.method} ${request.url} ${body}`);
+      response.writeHead(202).end();
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   process.env.MONITOR_WORK_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/monitor/work`;
@@ -133,7 +136,8 @@ await test("the monitor work route", { timeout: 120_000 }, async (t) => {
         "the review to complete",
       );
       await until(async () => (await slotsHeld()) === 0, "the slot to be freed");
-      assert.deepEqual(heard, [], "nothing was left to wake");
+      // The claim woke another drain for the next job, with no progress time. Nothing was left over.
+      assert.deepEqual(heard, ["POST /api/monitor/work "], "no self-wake: nothing was left to do");
     },
   );
 

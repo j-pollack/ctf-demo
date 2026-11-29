@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BOUNDED_INVESTIGATOR_POLICY } from "../lib/investigator-evaluation-policy";
 import {
@@ -63,6 +64,12 @@ function harness(options: {
 
 test("the slot lease outlasts the drain deadline by more than the claim margin", () => {
   assert.ok(SLOT_LEASE_MS >= DRAIN_DEADLINE_MS + CLAIM_MARGIN_MS);
+});
+
+test("the work route's maxDuration is the drain deadline", () => {
+  const source = readFileSync("app/api/monitor/work/route.ts", "utf8");
+  const [, seconds] = source.match(/export const maxDuration = (\d+);/) ?? [];
+  assert.equal(Number(seconds) * 1000, DRAIN_DEADLINE_MS);
 });
 
 test("a claim needs the claim time plus the margin before the deadline", () => {

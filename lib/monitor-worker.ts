@@ -48,6 +48,7 @@ import {
 } from "./monitor-commands";
 import { executeCommand } from "./sprites";
 import { claimFits } from "./monitor-drain";
+import { wakeWorker } from "./worker-wake";
 import { SEED_BUGS, seedScoreCommand } from "./seed";
 import { diagnosticText } from "./inference";
 import { reconcileInference, type GameRow } from "./games";
@@ -428,6 +429,11 @@ async function reviewOneJob(timing: InvestigatorTiming, deadline?: number) {
   if (!fits(deadline)) return false;
   const claim = await claimMonitorJob(BOUNDED_INVESTIGATOR_POLICY.claimMs);
   if (!claim) return false;
+  // A drain reviews one job at a time, so a claim wakes another drain for the next job. A receiver
+  // with no free slot sends nothing on, which stops the fan-out at the slot count. Awaited, since
+  // nothing but this request keeps the function alive for it, and the claim leaves time for its
+  // 5 s timeout.
+  if (deadline !== undefined) await wakeWorker();
   try {
     await reviewClaim(claim, timing);
   } catch (error) {

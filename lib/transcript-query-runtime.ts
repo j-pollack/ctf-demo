@@ -15,7 +15,8 @@ export type SqlResult =
 
 // The child process loads this file from disk. Resolving from the working directory, not from
 // `import.meta.url`, keeps the bundler from swapping the call for a module id. next.config.ts ships
-// the package's files with the work route.
+// the package's files with the work route. The path is fixed when this module loads, so the
+// module must load from the repository root, or `/var/task` on Vercel.
 const SQLITE_MODULE_URL = pathToFileURL(
   createRequire(join(process.cwd(), "package.json")).resolve("@sqlite.org/sqlite-wasm"),
 ).href;

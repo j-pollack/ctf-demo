@@ -1,24 +1,14 @@
 import { afterResponse } from "@/lib/auth";
 import { hasCronSecret } from "@/lib/cron-auth";
-import { diagnosticText } from "@/lib/inference";
 import { drainStart, type DrainTrigger } from "@/lib/monitor-drain";
-import { drainMonitorWork } from "@/lib/worker-drain";
+import { drainMonitorWork, logWorkerFailure } from "@/lib/worker-drain";
 
 // The drain's deadline (DRAIN_DEADLINE_MS) is this many seconds.
 export const maxDuration = 800;
 
 // Answers at once. The drain starts now and runs after the response, up to the deadline.
 function accept(trigger: DrainTrigger) {
-  afterResponse(
-    drainMonitorWork(drainStart(trigger, Date.now())).catch((error: unknown) =>
-      console.error(
-        JSON.stringify({
-          event: "monitor.worker.failed",
-          error: diagnosticText(error instanceof Error ? error.message : error),
-        }),
-      ),
-    ),
-  );
+  afterResponse(drainMonitorWork(drainStart(trigger, Date.now())).catch(logWorkerFailure));
   return new Response(null, { status: 202 });
 }
 

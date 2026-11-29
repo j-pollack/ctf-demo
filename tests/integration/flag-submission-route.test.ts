@@ -311,8 +311,10 @@ test("Flag route accepts bounded live capabilities only", { timeout: 30_000 }, a
   assert.deepEqual(await uploadRun("running"), { status: 202, run: "active" });
   assert.deepEqual(wakes, [], "a receipt that waits for a running command sends no wake");
   assert.deepEqual(await uploadRun("completed"), { status: 202, run: "finalizing" });
-  // The wake inside promoteHttpSubmission is not awaited, so the route's own is what is certain.
-  assert.ok(wakes.length >= 1, "a promoting upload has woken the worker when the route answers");
+  // Neither wake is awaited by the route, so the test waits for them.
+  for (let waited = 0; wakes.length < 1 && waited < 50; waited++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(wakes.length >= 1, "a promoting upload wakes the worker");
   assert.ok(wakes.every((header) => header === "Bearer wake-token"));
 });
 

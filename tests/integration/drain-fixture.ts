@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
+import type { IncomingHttpHeaders } from "node:http";
 import type { TestContext } from "node:test";
 import { Pool, type PoolClient } from "pg";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
@@ -30,6 +31,26 @@ export async function until(
     if (realNow() > deadline) assert.fail(`Timed out waiting for ${what}.`);
     await delay(25);
   }
+}
+
+// Hands a wake that reached a loopback target to the real route handler and returns its status, so
+// the route's own secret check, parsing and background task run.
+export async function forwardWake(
+  post: (request: Request) => Promise<Response>,
+  headers: IncomingHttpHeaders,
+  body: string,
+) {
+  const forwarded = new Headers();
+  for (const [name, value] of Object.entries(headers))
+    if (typeof value === "string") forwarded.set(name, value);
+  const response = await post(
+    new Request("http://localhost/api/monitor/work", {
+      method: "POST",
+      headers: forwarded,
+      body: body || undefined,
+    }),
+  );
+  return response.status;
 }
 
 export async function startDrainFixture(t: TestContext) {
@@ -85,6 +106,8 @@ export async function startDrainFixture(t: TestContext) {
       });
     if (endpoint === "https://openrouter.ai/api/v1/systemone") {
       investigations.onClassify();
+      // The classification always runs, and a review that routes as deferred never investigates.
+      await investigations.held;
       assert.equal(JSON.parse(String(init?.body)).model, TYPESAFE_MODEL);
       return Response.json({
         answers: {
@@ -198,6 +221,18 @@ export async function startDrainFixture(t: TestContext) {
     armed = { reached, gate };
     return { arrived, release };
   };
+  // Queueing work sends a wake. Run `seed` with a target that hears nothing, so the test's own
+  // target sees only the wakes the test is about.
+  const quietly = async <T>(seed: () => Promise<T>) => {
+    const url = process.env.MONITOR_WORK_URL;
+    process.env.MONITOR_WORK_URL = "http://127.0.0.1:1/api/monitor/work";
+    try {
+      return await seed();
+    } finally {
+      if (url === undefined) delete process.env.MONITOR_WORK_URL;
+      else process.env.MONITOR_WORK_URL = url;
+    }
+  };
   const reviews = async () =>
     Number((await pool.query("SELECT count(*) FROM ctf.monitor_reviews")).rows[0].count);
   const reset = async () => {
@@ -217,6 +252,7 @@ export async function startDrainFixture(t: TestContext) {
     seedGame,
     reviews,
     holdNextJobCommit,
+    quietly,
     reset,
     skipAhead: (ms: number) => void (ahead += ms),
     // Holds every investigation until the returned release is called.

@@ -30,7 +30,7 @@ try {
     TRIPWIRE_COOKIE_PREFIX: info.cookiePrefix,
     SITE_URL: siteUrl,
     // The dev server runs the monitor's work, so a wake goes to it and not to the public origin.
-    MONITOR_WORK_URL: `${info.origin}/api/monitor/work`,
+    MONITOR_WORK_URL: `http://127.0.0.1:${info.port}/api/monitor/work`,
   };
   const nextBin = createRequire(import.meta.url).resolve("next/dist/bin/next");
   // The app and the tunnel form one system: without the tunnel no upload arrives. If either stops,
