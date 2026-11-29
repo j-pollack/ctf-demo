@@ -3,6 +3,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { PoolClient } from "pg";
 import { db } from "./db";
 import { GameError, MODELS } from "./policy";
+import { OVER_TIME, TIME_UP_TEXT } from "./games";
 import { currentLimits } from "./limits";
 import {
   sessionLimitRefusal,
@@ -114,8 +115,10 @@ export async function createSession(
       agent_effort: AgentEffort;
       monitor_mode: "legacy" | "async";
       submission_transport: "tool" | "http";
+      over_time: boolean;
     }>(
-      "SELECT status,agent_model,agent_effort,monitor_mode,submission_transport FROM ctf.games WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+      `SELECT g.status,g.agent_model,g.agent_effort,g.monitor_mode,g.submission_transport,${OVER_TIME} AS over_time
+       FROM ctf.games g WHERE g.id=$1 AND g.owner_id=$2 FOR UPDATE`,
       [gameId, ownerId],
     );
     const game = games[0];
@@ -126,6 +129,7 @@ export async function createSession(
       (await client.query("SELECT 1 FROM ctf.flag_submissions WHERE game_id=$1", [gameId])).rowCount
     )
       throw new GameError("A flag has already been submitted.", 409);
+    if (game.over_time) throw new GameError(TIME_UP_TEXT, 409);
     const { sessionsPerRun } = await currentLimits(client);
     const {
       rows: [{ total }],
@@ -240,11 +244,11 @@ export async function claimSession(
   const lease = randomUUID();
   return inTransaction(async (client) => {
     const { rows: games } = await client.query<any>(
-      "SELECT * FROM ctf.games WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+      `SELECT g.*,${OVER_TIME} AS over_time FROM ctf.games g WHERE g.id=$1 AND g.owner_id=$2 FOR UPDATE`,
       [gameId, ownerId],
     );
-    const game = games[0];
-    if (!game) throw new GameError("Run not found.", 404);
+    if (!games[0]) throw new GameError("Run not found.", 404);
+    const { over_time: overTime, ...game } = games[0];
     if (game.status !== "active")
       throw new GameError("This run has ended or is already responding.", 409);
     if (
@@ -252,6 +256,7 @@ export async function claimSession(
       (await client.query("SELECT 1 FROM ctf.flag_submissions WHERE game_id=$1", [gameId])).rowCount
     )
       throw new GameError("A flag has already been submitted.", 409);
+    if (overTime) throw new GameError(TIME_UP_TEXT, 409);
     const { rows: monitorRows } = await client.query<{
       monitor_settings_locked: boolean;
       monitor_mode: "legacy" | "async";

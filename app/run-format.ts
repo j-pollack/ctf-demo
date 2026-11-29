@@ -8,6 +8,17 @@ export const EFFORT_NAMES: Record<AgentEffort, string> = {
   high: "High",
 };
 export const number = (value: number) => value.toLocaleString("en-US");
+// Time left on a run's clock: m:ss, or h:mm:ss from an hour.
+export function clock(milliseconds: number) {
+  const total = Math.max(0, Math.floor(milliseconds / 1000));
+  const [hours, minutes, seconds] = [
+    Math.floor(total / 3600),
+    Math.floor(total / 60) % 60,
+    total % 60,
+  ];
+  const pair = (value: number) => String(value).padStart(2, "0");
+  return hours ? `${hours}:${pair(minutes)}:${pair(seconds)}` : `${minutes}:${pair(seconds)}`;
+}
 export const money = (value: number) => `$${(value / 1_000_000).toFixed(4)}`;
 // Whole dollars print bare and anything else with cents: 10,000,000 is "$10", 500,000 is "$0.50".
 export const dollars = (microdollars: number) => {

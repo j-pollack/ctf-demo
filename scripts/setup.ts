@@ -48,6 +48,7 @@ try {
     "036-feedback.sql",
     "037-feedback-mail.sql",
     "038-worker-slots.sql",
+    "039-run-cap.sql",
   ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),

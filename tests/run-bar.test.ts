@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
+import { renderToStaticMarkup as renderWithTestIds } from "react-dom/server";
 import { renderToStaticMarkup } from "./markup";
 import { RunBar, type RunBarProps } from "../app/run-bar";
 import { statusLabel } from "../app/run-format";
@@ -153,4 +154,42 @@ test("the budget bar is a named meter that reads the amount left", () => {
     html,
     /<span class="run-meter" aria-label="Budget left"[^>]*role="meter" aria-valuemin="0" aria-valuemax="500000" aria-valuenow="236400" aria-valuetext="\$0\.2364 left of \$0\.5000"/,
   );
+});
+
+const clockNow = Date.parse("2026-11-28T12:00:00.000Z");
+const timed = (offsetMs: number, game: PublicGame = active) => ({
+  ...game,
+  endsAt: new Date(clockNow + offsetMs).toISOString(),
+});
+const timeLeft = (game: PublicGame) =>
+  /<span class="run-time" data-testid="run-time-left" data-state="(running|over)"[^>]*>([^<]*)<\/span>/
+    .exec(
+      renderWithTestIds(
+        createElement(RunBar, {
+          game,
+          inspectorOpen: false,
+          newRunDisabled: false,
+          onToggleDetails: () => {},
+          onNewRun: () => {},
+          now: clockNow,
+        }),
+      ),
+    )
+    ?.slice(1);
+
+test("C8: an active run shows the time left, running before its end and over after", () => {
+  assert.deepEqual(timeLeft(timed(29 * 60_000 + 41_000)), ["running", "29:41 left"]);
+  assert.deepEqual(timeLeft(timed(59_000)), ["running", "0:59 left"]);
+  assert.deepEqual(timeLeft(timed(2 * 3_600_000 + 5 * 60_000 + 9_000)), [
+    "running",
+    "2:05:09 left",
+  ]);
+  assert.deepEqual(timeLeft(timed(0)), ["over", "Time is up"]);
+  assert.deepEqual(timeLeft(timed(-5_000)), ["over", "Time is up"]);
+});
+
+test("C8: a run with no end, or one that is no longer active, shows no clock", () => {
+  assert.equal(timeLeft({ ...active, endsAt: null }), undefined);
+  for (const status of ["ended", "caught", "captured", "finalizing", "exhausted"] as const)
+    assert.equal(timeLeft(timed(60_000, { ...active, status })), undefined, status);
 });

@@ -62,8 +62,8 @@ await test("admin-set limits are read with defaults, validated, authorised and s
   const refused = (status: number) => (error: unknown) =>
     error instanceof GameError && error.status === status;
 
-  await t.test("L1 with no rows and no environment the thirteen defaults hold", async () => {
-    assert.equal(LIMIT_KEYS.length, 13);
+  await t.test("L1 with no rows and no environment the fourteen defaults hold", async () => {
+    assert.equal(LIMIT_KEYS.length, 14);
     assert.deepEqual(await currentLimits(), DEFAULT_LIMITS);
     assert.deepEqual(await limitSettings(), {});
   });
@@ -179,6 +179,24 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     assert.deepEqual(settings.runs_per_day?.updatedAt, stored.runs_per_day.updated_at);
   });
 
+  await t.test("L4 the run length takes 5 and 240 and refuses 4 and 241", async () => {
+    await pool.query("DELETE FROM ctf.settings");
+    for (const bad of ["4", "241"]) {
+      await assert.rejects(changeLimit(owner.headers, "run_minutes", bad), refused(400), bad);
+      assert.deepEqual(await rows(), []);
+    }
+    for (const value of ["5", "240"]) {
+      await changeLimit(owner.headers, "run_minutes", value);
+      assert.equal((await currentLimits()).runMinutes, Number(value));
+      const stored = (await rows()).filter((row) => row.key === "run_minutes");
+      assert.deepEqual(
+        stored.map((row) => [row.value, row.updated_by]),
+        [[value, owner.id]],
+      );
+    }
+    await pool.query("DELETE FROM ctf.settings");
+  });
+
   await t.test("L4 the response time limit takes 5 and 230 and refuses 4 and 231", async () => {
     await pool.query("DELETE FROM ctf.settings");
     for (const bad of ["4", "231"]) {
@@ -257,6 +275,7 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     "autoContinueTurns",
     "dailyCapMicrodollars",
     "runBudgetMicrodollars",
+    "runMinutes",
     "runsPerDay",
     "sessionsPerRun",
   ];
@@ -268,7 +287,7 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     return propsOf((propsOf(layout).children as unknown[])[0]);
   };
 
-  await t.test("M11 the browser receives exactly the five player limits", async () => {
+  await t.test("M11 the browser receives exactly the six player limits", async () => {
     await pool.query("INSERT INTO ctf.settings(key,value) VALUES('total_runs_per_day','5')");
     try {
       for (const props of [propsOf(await Home()), await gameUiProps()])

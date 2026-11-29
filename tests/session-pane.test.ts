@@ -33,6 +33,7 @@ const render = (session: SessionSummary, view: SessionUIState | undefined, extra
       runStarted: false,
       submissionTransport: "tool",
       rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
+      runMinutes: 30,
       disabled: false,
       streaming: false,
       onFocus: noop,

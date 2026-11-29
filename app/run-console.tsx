@@ -52,6 +52,8 @@ export type RunConsoleProps = {
   creatingSession: boolean;
   // Sessions a run may have, for the Add session control.
   sessionLimit?: number;
+  // Minutes a run lasts, for the time-up banner and the how-to-win text.
+  runMinutes: number;
   // The ordinal a session being created will get; its placeholder id is in `shownIds`.
   pendingOrdinal: number | null;
   newRunDisabled: boolean;
@@ -76,6 +78,7 @@ const FINALIZING_COPY = {
 function OutcomeStrip({
   game,
   events,
+  runMinutes,
   outcome,
   onShowCaught,
   onContinue,
@@ -84,6 +87,7 @@ function OutcomeStrip({
   game: PublicGame;
   // Events from every loaded session.
   events: GameEvent[];
+  runMinutes: number;
   outcome: ConsoleOutcome;
   onShowCaught?: () => void;
   onContinue: () => void;
@@ -110,6 +114,7 @@ function OutcomeStrip({
           ? { correct: game.submissionCorrect, submissionTransport: "http" }
           : events.findLast((event) => event.kind === "submit"),
         game.endReason,
+        game.timedOut ? { runMinutes: game.runMinutes ?? runMinutes } : undefined,
       )
     : null;
   return (
@@ -137,7 +142,11 @@ function OutcomeStrip({
         />
       )}
       {banner && (
-        <div className={banner.className}>
+        <div
+          className={banner.className}
+          data-testid="run-end-banner"
+          data-state={game.timedOut ? "time-up" : game.status}
+        >
           <h2>{banner.heading}</h2>
           <p>
             {banner.win
@@ -267,6 +276,7 @@ export function RunConsole(props: RunConsoleProps) {
       <OutcomeStrip
         game={game}
         events={events}
+        runMinutes={props.runMinutes}
         outcome={props.outcome}
         onShowCaught={
           caughtId &&
@@ -312,6 +322,7 @@ export function RunConsole(props: RunConsoleProps) {
                 submissionTransport={game.submissionTransport}
                 submissionUrl={game.submissionUrl}
                 rules={game.rules}
+                runMinutes={game.runMinutes ?? props.runMinutes}
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}

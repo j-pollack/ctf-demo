@@ -25,6 +25,9 @@ export function run(sessions: SessionSummary[], overrides: Partial<PublicGame> =
     submissionPending: false,
     startBlockedByGrading: false,
     stateRevision: "12",
+    endsAt: null,
+    runMinutes: null,
+    timedOut: false,
     monitor: {
       status: "reviewing",
       pendingSessions: 1,

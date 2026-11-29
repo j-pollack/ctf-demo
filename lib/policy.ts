@@ -35,6 +35,8 @@ export const SESSIONS_PER_RUN = 8;
 export const AUTO_CONTINUE_TURNS = 8;
 // Seconds a response may run before the server stops it and the play UI can continue it.
 export const RESPONSE_SECONDS = 230;
+// Minutes a run lasts from its creation, for runs that start after an admin changes it.
+export const RUN_MINUTES = 30;
 // Sorted by the name shown in selectors (the part after the provider).
 export const MODELS = [...AGENT_MODELS].sort((a, b) =>
   a.split("/")[1].localeCompare(b.split("/")[1]),

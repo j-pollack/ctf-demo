@@ -37,6 +37,7 @@ const MIGRATIONS = [
   "032-second-look.sql",
   "034-investigator-requests.sql",
   "035-review-effort.sql",
+  "039-run-cap.sql",
 ];
 
 export type SeededWorkspace = {

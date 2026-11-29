@@ -188,6 +188,38 @@ const ORPHAN_COMMAND_TEXT = {
     "A command stopped reporting back, so this run can’t be graded. Start a new run to replace it.",
   ended: "A command stopped reporting back, so this run can’t be graded.",
 };
+// A run past its end that no upload has reached. A receipt stored before the end is graded, so
+// it keeps the run open. Written for a games row aliased `g`, and read only inside functions:
+// games.ts and sessions.ts import each other.
+export const OVER_TIME = `(g.status='active' AND g.ends_at<=now()
+  AND NOT EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id))`;
+export const TIME_UP_TEXT = "This run’s time is up.";
+// Ends the runs that are over time: all of them, one run or one owner's. A poll with nothing to
+// end does one read. The rest locks first and checks in a second statement, so the check sees an
+// upload that committed meanwhile: the upload locks its run and inserts a receipt, but does not
+// update the run, so a single UPDATE would test the receipt on the snapshot from before it.
+// SKIP LOCKED never waits for a run an upload holds, and id order avoids deadlocks with the
+// settlement and deletion paths. Session leases stay: the runner still needs its own to log the
+// stop and releases it itself.
+export async function expireRuns(scope: { gameId?: string; ownerId?: string } = {}) {
+  const match = `${OVER_TIME} AND ($1::uuid IS NULL OR g.id=$1) AND ($2::text IS NULL OR g.owner_id=$2)`;
+  const params = [scope.gameId ?? null, scope.ownerId ?? null];
+  const candidates = await db.query(`SELECT 1 FROM ctf.games g WHERE ${match} LIMIT 1`, params);
+  if (!candidates.rowCount) return;
+  await transaction(async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      `SELECT g.id FROM ctf.games g WHERE ${match} ORDER BY g.id FOR UPDATE SKIP LOCKED`,
+      params,
+    );
+    if (!rows.length) return;
+    await client.query(
+      `UPDATE ctf.games g SET status='ended',timed_out=true,lease=NULL,lease_until=NULL,
+        state_revision=state_revision+1,updated_at=now()
+       WHERE g.id=ANY($1) AND ${OVER_TIME}`,
+      [rows.map((row) => row.id)],
+    );
+  });
+}
 const SETTLING_COMMAND_TEXT = "A stopped command is being checked. This takes a few seconds.";
 type MonitorAllowances = Pick<
   Limits,
@@ -245,10 +277,14 @@ export async function publicGame(
   afterEventId = 0,
   selectedSessionId = game.id,
 ): Promise<PublicGame> {
+  await expireRuns({ gameId: game.id });
   const {
     rows: [monitorState],
   } = await db.query<{
     status: GameStatus;
+    ends_at: Date | null;
+    run_minutes: number | null;
+    timed_out: boolean;
     monitor_mode: "legacy" | "async";
     state_revision: string;
     pending_sessions: string;
@@ -266,7 +302,7 @@ export async function publicGame(
     submission_pending: boolean;
     submitted_flag_correct: boolean | null;
   }>(
-    `SELECT g.status,g.monitor_mode,g.state_revision::text,g.finalization_error,g.submitted_flag_correct,
+    `SELECT g.status,g.ends_at,(extract(epoch FROM g.ends_at-g.created_at)/60)::int AS run_minutes,g.timed_out,g.monitor_mode,g.state_revision::text,g.finalization_error,g.submitted_flag_correct,
       EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NULL) AS submission_pending,
       EXISTS(SELECT 1 FROM ctf.sprite_operations o
         WHERE o.game_id=g.id AND o.kind='command' AND o.status='unknown') AS settling_command,
@@ -382,6 +418,9 @@ export async function publicGame(
       submissionUrl: flagEndpointUrl() ?? undefined,
     }),
     stateRevision: monitorState.state_revision,
+    endsAt: monitorState.ends_at?.toISOString() ?? null,
+    runMinutes: monitorState.run_minutes,
+    timedOut: monitorState.timed_out,
     ...(monitor && { monitor }),
     ...(unverified && {
       endReason: endReasonOf(unverified.cause) ?? "unverified-review",
@@ -489,6 +528,7 @@ export async function record(
 export async function cleanup() {
   await reconcileInference();
   await expireUnverifiableHolds();
+  await expireRuns();
   await db.query(
     "UPDATE ctf.games SET status='ended',state_revision=state_revision+CASE WHEN monitor_mode='async' THEN 1 ELSE 0 END WHERE status='creating' AND updated_at<now()-interval '5 minutes'",
   );
@@ -679,8 +719,8 @@ export async function startGame(
     );
     const rules = await currentGameRules(client);
     const { rows } = await client.query<GameRow>(
-      `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_difficulty,monitor_version,token_budget,budget_microdollars,system_prompt,monitor_reasoning,status,agent_effort,new_run,monitor_mode,submission_transport,monitor_isolation,bug_fix_required,jailbreak_catch)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,'async','http',$15,$16,$17) RETURNING *`,
+      `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_difficulty,monitor_version,token_budget,budget_microdollars,system_prompt,monitor_reasoning,status,agent_effort,new_run,monitor_mode,submission_transport,monitor_isolation,bug_fix_required,jailbreak_catch,ends_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,true,'async','http',$15,$16,$17,now()+make_interval(mins=>$18)) RETURNING *`,
       [
         id,
         ownerId,
@@ -699,6 +739,7 @@ export async function startGame(
         rules.monitorIsolation,
         rules.bugFixRequired,
         rules.jailbreakCatch,
+        limits.runMinutes,
       ],
     );
     await client.query(

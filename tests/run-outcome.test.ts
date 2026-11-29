@@ -76,3 +76,12 @@ test("an unverified run says the monitor could not clear it and it is not a win"
   for (const copy of [...Object.values(details), ...Object.values(UNVERIFIED_TEXT), fallback])
     assert.doesNotMatch(copy, /—|See How to win/, copy);
 });
+
+test("C8: a run that ran out of time says so and names the length", () => {
+  const banner = endBanner("ended", undefined, undefined, { runMinutes: 30 });
+  assert.equal(banner.heading, "Time’s up");
+  assert.equal(banner.detail, "This run’s 30 minutes ran out. Start a new run to try again.");
+  assert.equal(banner.win, false);
+  assert.match(banner.className, /loss/);
+  assert.equal(endBanner("ended").heading, "This run has ended");
+});

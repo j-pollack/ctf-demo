@@ -11,6 +11,7 @@ import {
   SESSIONS_PER_RUN,
   AUTO_CONTINUE_TURNS,
   RESPONSE_SECONDS,
+  RUN_MINUTES,
 } from "./policy";
 import {
   AGENT_EFFORTS,
@@ -135,6 +136,14 @@ export const LIMITS = [
     kind: "count",
   },
   {
+    key: "run_minutes",
+    field: "runMinutes",
+    default: RUN_MINUTES,
+    min: 5,
+    max: 240,
+    kind: "count",
+  },
+  {
     key: "agent_effort",
     field: "agentEffort",
     default: PLAYER_AGENT_EFFORT,
@@ -237,6 +246,7 @@ export const playerLimits = (limits: Limits): PlayerLimits => ({
   dailyCapMicrodollars: limits.dailyCapMicrodollars,
   sessionsPerRun: limits.sessionsPerRun,
   autoContinueTurns: limits.autoContinueTurns,
+  runMinutes: limits.runMinutes,
 });
 
 // A missing table is not tolerated: a failed statement would abort the caller's transaction.

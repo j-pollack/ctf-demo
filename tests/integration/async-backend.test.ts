@@ -82,6 +82,7 @@ await test(
       "migrations/032-second-look.sql",
       "migrations/034-investigator-requests.sql",
       "migrations/035-review-effort.sql",
+      "migrations/039-run-cap.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
     await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);

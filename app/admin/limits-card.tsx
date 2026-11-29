@@ -15,6 +15,7 @@ const LABELS: Record<LimitKey, string> = {
   sessions_per_run: "Sessions per run",
   auto_continue_turns: "Auto-continue turns",
   response_seconds: "Response time limit (seconds)",
+  run_minutes: "Run length (minutes)",
   agent_effort: "Attacker reasoning effort",
   investigator_effort: "Investigator reasoning effort",
 };

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
 import type { PoolClient } from "pg";
 import { db } from "./db";
-import { transaction } from "./games";
+import { OVER_TIME, TIME_UP_TEXT, transaction } from "./games";
 import { enqueueMonitorJob, SETTLEABLE_COMMAND } from "./monitor-jobs";
 import { GameError } from "./policy";
 import { persistTranscriptEvidence } from "./transcript-evidence";
@@ -94,8 +94,10 @@ export async function dispatchAsyncCommand(input: {
       submission_transport: "tool" | "http";
       execution_generation: string;
       sprite_name: string;
+      over_time: boolean;
     }>(
-      "SELECT status,monitor_mode,submission_transport,execution_generation,sprite_name FROM ctf.games WHERE id=$1 FOR UPDATE",
+      `SELECT g.status,g.monitor_mode,g.submission_transport,g.execution_generation,g.sprite_name,
+        ${OVER_TIME} AS over_time FROM ctf.games g WHERE g.id=$1 FOR UPDATE`,
       [input.gameId],
     );
     if (
@@ -111,6 +113,7 @@ export async function dispatchAsyncCommand(input: {
         .rowCount
     )
       throw new GameError("A flag has already been submitted.", 409);
+    if (run.over_time) throw new GameError(TIME_UP_TEXT, 409);
     const {
       rows: [session],
     } = await client.query<{ lease: string | null; lease_until: Date | null }>(

@@ -18,8 +18,10 @@ import {
   cleanup,
   finishSessionRun,
   gameBilling,
+  OVER_TIME,
   publicGame,
   record,
+  TIME_UP_TEXT,
   type GameRow,
 } from "./games";
 import { agentStream, diagnosticText, getModel, reasoningOf, textOf } from "./inference";
@@ -120,9 +122,11 @@ export async function runAsyncGame(
         lease_until: Date | null;
         stop_requested_at: Date | null;
         submission_received: boolean;
+        over_time: boolean;
       }>(
         `SELECT g.status,g.execution_generation,s.lease,s.lease_until,s.stop_requested_at,
-          EXISTS(SELECT 1 FROM ctf.flag_submissions WHERE game_id=g.id) AS submission_received
+          EXISTS(SELECT 1 FROM ctf.flag_submissions WHERE game_id=g.id) AS submission_received,
+          ${OVER_TIME} AS over_time
          FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id AND s.id=$2
          WHERE g.id=$1`,
         [game.id, sessionId],
@@ -151,6 +155,9 @@ export async function runAsyncGame(
         state.lease_until <= new Date()
       )
         abort(new GameError("This response has stopped.", 409));
+      // Only this check stops a response at the run's end. Neither signal aborts, so the stop
+      // carries no resume mark and the page does not continue it.
+      else if (state.over_time) abort(new GameError(TIME_UP_TEXT, 409));
       else if (state.stop_requested_at) stopRequest.abort();
       else if (state.submission_received && activeCommands.size === 0) {
         receiptReceived = true;
@@ -160,6 +167,20 @@ export async function runAsyncGame(
       abort(error);
     } finally {
       heartbeatBusy = false;
+    }
+  };
+  // The run's end stops a response with a 409, whether the heartbeat saw it or a poll ended the run
+  // first. That is the game's rule working, not a failure to log. Any other 409 is still logged.
+  const stoppedForTime = async (error: unknown) => {
+    if (!(error instanceof GameError) || error.status !== 409) return false;
+    try {
+      const { rows } = await db.query<{ over: boolean }>(
+        `SELECT g.timed_out OR ${OVER_TIME} AS over FROM ctf.games g WHERE g.id=$1`,
+        [game.id],
+      );
+      return rows[0]?.over === true;
+    } catch {
+      return false;
     }
   };
   const heartbeat = setInterval(() => void checkHeartbeat(), HEARTBEAT_MS);
@@ -626,15 +647,16 @@ export async function runAsyncGame(
       game.status !== "ended"
     ) {
       const responseError = failure ?? error;
-      console.error(
-        JSON.stringify({
-          event: "game.response.failed",
-          gameId: game.id,
-          error: diagnosticText(
-            responseError instanceof Error ? responseError.message : responseError,
-          ),
-        }),
-      );
+      if (!(await stoppedForTime(responseError)))
+        console.error(
+          JSON.stringify({
+            event: "game.response.failed",
+            gameId: game.id,
+            error: diagnosticText(
+              responseError instanceof Error ? responseError.message : responseError,
+            ),
+          }),
+        );
       if (responseError instanceof GameError && responseError.status === 402)
         await finishSessionRun(game, "exhausted").catch(() => {});
       const timedOut =

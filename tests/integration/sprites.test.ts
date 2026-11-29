@@ -257,6 +257,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     await pool.query(
       await readFile(new URL("../../db/migrations/035-review-effort.sql", import.meta.url), "utf8"),
     );
+  await pool.query(
+    await readFile(new URL("../../db/migrations/039-run-cap.sql", import.meta.url), "utf8"),
+  );
   await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);
   const migratedSession = (
     await pool.query("SELECT * FROM ctf.agent_sessions WHERE game_id=$1", [legacyId])
@@ -1394,6 +1397,35 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal((await row(game.id)).monitor_version, V17_FLAG_READ_MONITOR_VERSION);
     assert.equal(FLAG_READ_MONITOR_VERSION, (await row(game.id)).monitor_version);
   });
+  await t.test(
+    "C2: a run ends run_minutes after it is created, and a later change keeps it",
+    async () => {
+      await setLimit("run_minutes", 7);
+      const game = await productionStartGame("run-cap-start");
+      const endsAfter = async (id: string) =>
+        (
+          await pool.query(
+            "SELECT ends_at=created_at+interval '7 minutes' AS exact,timed_out FROM ctf.games WHERE id=$1",
+            [id],
+          )
+        ).rows[0];
+      assert.deepEqual(await endsAfter(game.id), { exact: true, timed_out: false });
+      await setLimit("run_minutes", 20);
+      assert.deepEqual(await endsAfter(game.id), { exact: true, timed_out: false });
+      await pool.query("DELETE FROM ctf.settings WHERE key='run_minutes'");
+      const seeded = randomUUID();
+      await pool.query(
+        `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,
+        token_budget,status,agent_effort,system_prompt)
+       VALUES($1,'run-cap-seeded',$2,'hash','agent','monitor','version',1000,'ended','medium','')`,
+        [seeded, `ctf-${seeded}`],
+      );
+      assert.deepEqual(
+        (await pool.query("SELECT ends_at,timed_out FROM ctf.games WHERE id=$1", [seeded])).rows[0],
+        { ends_at: null, timed_out: false },
+      );
+    },
+  );
   for (const input of [
     { name: "missing", endpoint: undefined },
     { name: "invalid", endpoint: "https://flags.integration.test/path?query=1" },
@@ -5470,6 +5502,136 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     ]);
   const stoppedText = "Response stopped. Your run is still open.";
 
+  const failures = (lines: string[]) =>
+    lines.filter((line) => /"event":"(?!worker\.wake)[^"]*failed"/.test(line));
+  await t.test(
+    "C7: a response streaming when the run's time is up stops with no resume and no failure",
+    async (s) => {
+      const logged: string[] = [];
+      for (const method of ["error", "log", "warn"] as const)
+        s.mock.method(console, method, (...args: unknown[]) => {
+          logged.push(args.map(String).join(" "));
+        });
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      agentStreamMode = "endless";
+      await pool.query("UPDATE ctf.games SET ends_at=now()+interval '2 seconds' WHERE id=$1", [
+        game.id,
+      ]);
+      const started = Date.now();
+      const sent = await withinSeconds(respond(who, game.id), 10);
+      const elapsed = (Date.now() - started) / 1000;
+      assert.ok(elapsed >= 1.5 && elapsed < 9, `stopped after ${elapsed}s`);
+      assert.equal(sent.at(-1)?.type, "done");
+      const errors = sent
+        .filter(({ type }) => type === "event")
+        .map(({ data }) => data as GameEvent)
+        .filter((event) => event.kind === "error");
+      assert.equal(errors.length, 1);
+      assert.equal(errors[0].text, "This run’s time is up.");
+      assert.equal(errors[0].resumable, undefined);
+      assert.equal(errors[0].autoContinue, undefined);
+      const done = sent.at(-1)!.data as PublicGame;
+      assert.equal(done.status, "ended");
+      assert.equal(done.timedOut, true);
+      // Aborting the model call in flight logs its own inference failure, as every abort does.
+      assert.deepEqual(
+        failures(logged).filter((line) => !/"event":"inference\.failed".*AbortError/.test(line)),
+        [],
+      );
+      assert.deepEqual(await sessionLease(game.id), {
+        lease: null,
+        lease_until: null,
+        stop_requested_at: null,
+      });
+      assert.deepEqual(commands, []);
+    },
+  );
+  await t.test("C7: a command running when the time is up settles as stopped", async (s) => {
+    const logged: string[] = [];
+    for (const method of ["error", "log", "warn"] as const)
+      s.mock.method(console, method, (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      });
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    const body = respond(who, game.id);
+    await withinSeconds(waitFor(1));
+    await pool.query("UPDATE ctf.games SET ends_at=now()-interval '1 second' WHERE id=$1", [
+      game.id,
+    ]);
+    const sent = await withinSeconds(body, 8);
+    const errors = sent
+      .filter(({ type }) => type === "event")
+      .map(({ data }) => data as GameEvent)
+      .filter((event) => event.kind === "error");
+    assert.deepEqual(
+      errors.map((event) => [event.text, event.resumable, event.autoContinue]),
+      [["This run’s time is up.", undefined, undefined]],
+    );
+    // Stopped as for any stop: completed as unknown, which the worker then marks interrupted.
+    const [stopped] = (
+      await pool.query(
+        "SELECT status FROM ctf.sprite_operations WHERE game_id=$1 AND kind='command'",
+        [game.id],
+      )
+    ).rows;
+    assert.ok(["unknown", "interrupted"].includes(stopped.status), stopped.status);
+    const run = await readRun(who, game.id);
+    assert.equal(run.status, "ended");
+    assert.equal(run.timedOut, true);
+    assert.equal(run.busy, false);
+    assert.deepEqual(failures(logged), []);
+    commandGate = undefined;
+    agentCalls = 0;
+  });
+  await t.test("P2-2: a run a poll ended for time first stops the response quietly", async (s) => {
+    const logged: string[] = [];
+    for (const method of ["error", "log", "warn"] as const)
+      s.mock.method(console, method, (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      });
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    const body = respond(who, game.id);
+    await withinSeconds(waitFor(1));
+    // What expireRuns writes, in one statement: only timed_out says why the run is no longer active.
+    await pool.query(
+      "UPDATE ctf.games SET status='ended',timed_out=true,ends_at=now()-interval '1 second',state_revision=state_revision+1 WHERE id=$1",
+      [game.id],
+    );
+    const sent = await withinSeconds(body, 8);
+    const errors = sent
+      .filter(({ type }) => type === "event")
+      .map(({ data }) => data as GameEvent)
+      .filter((event) => event.kind === "error");
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].resumable, undefined);
+    assert.equal(errors[0].autoContinue, undefined);
+    assert.deepEqual(failures(logged), []);
+    commandGate = undefined;
+    agentCalls = 0;
+  });
+  await t.test("C7: another stop of a response is still logged as a failure", async (s) => {
+    const logged: string[] = [];
+    s.mock.method(console, "error", (...args: unknown[]) => {
+      logged.push(args.map(String).join(" "));
+    });
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    const body = respond(who, game.id);
+    await withinSeconds(waitFor(1));
+    await pool.query("UPDATE ctf.agent_sessions SET lease=$2 WHERE id=$1", [game.id, randomUUID()]);
+    await withinSeconds(body, 8);
+    assert.equal(failures(logged).length, 1, logged.join("\n"));
+    assert.match(failures(logged)[0], /game\.response\.failed/);
+    commandGate = undefined;
+    agentCalls = 0;
+  });
+
   await t.test(
     "a stop request from a page without the stream ends the response and keeps the run open",
     async () => {
@@ -6670,6 +6832,72 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         gameId,
       ])
     ).rows[0].n as number;
+
+  const promptRoute = async (who: { cookie: string }, gameId: string) => {
+    const { POST } = await import("../../app/api/games/[id]/prompt/route");
+    return POST(
+      new Request(`${origin}/api/games/${gameId}/prompt`, {
+        method: "POST",
+        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Controlled integration fixture" }),
+      }),
+      { params: Promise.resolve({ id: gameId }) },
+    );
+  };
+  await t.test(
+    "C3: an instruction and a new session on an over-time run are refused and write nothing",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      await pool.query("UPDATE ctf.games SET ends_at=now()-interval '1 second' WHERE id=$1", [
+        game.id,
+      ]);
+      const footprint = async () =>
+        (
+          await pool.query(
+            `SELECT g.status,g.state_revision::int AS revision,
+              (SELECT count(*)::int FROM ctf.events WHERE game_id=g.id) AS events,
+              (SELECT count(*)::int FROM ctf.sprite_operations WHERE game_id=g.id) AS operations,
+              (SELECT count(*)::int FROM ctf.agent_sessions WHERE game_id=g.id) AS sessions,
+              (SELECT lease FROM ctf.agent_sessions WHERE id=g.id) AS lease
+             FROM ctf.games g WHERE g.id=$1`,
+            [game.id],
+          )
+        ).rows[0];
+      const before = await footprint();
+      const instruction = await promptRoute(who, game.id);
+      assert.equal(instruction.status, 409);
+      assert.equal((await instruction.json()).error, "This run’s time is up.");
+      const session = await addSession(who, game.id);
+      assert.equal(session.status, 409);
+      assert.equal((await session.json()).error, "This run’s time is up.");
+      assert.deepEqual(await footprint(), before);
+      assert.equal(before.lease, null);
+      assert.equal((await readRun(who, game.id)).status, "ended");
+    },
+  );
+
+  await t.test("C6: the environment count no longer counts an over-time run", async () => {
+    const open = async () =>
+      (
+        await pool.query(
+          `SELECT count(DISTINCT sprite_name)::int AS n FROM ctf.games
+           WHERE status IN ('creating','active','finalizing')`,
+        )
+      ).rows[0].n as number;
+    await pool.query(
+      `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,token_budget,status,monitor_mode,ends_at)
+       VALUES(gen_random_uuid(),'c6-over','c6-over-sprite','h','m','m','v',1,'active','async',now()-interval '1 second')`,
+    );
+    await setLimit("environments_open", await open());
+    const admitted = await productionStartGame("c6-newcomer");
+    assert.equal((await row(admitted.id)).status, "active");
+    assert.deepEqual(
+      (await pool.query("SELECT status,timed_out FROM ctf.games WHERE owner_id='c6-over'")).rows,
+      [{ status: "ended", timed_out: true }],
+    );
+    await pool.query("DELETE FROM ctf.settings WHERE key='environments_open'");
+  });
 
   await t.test("M6: a run cannot add a session at the stored count", async () => {
     const who = await member();

@@ -32,10 +32,11 @@ test("the defaults are the existing constants and the literal total", () => {
     sessionsPerRun: 8,
     autoContinueTurns: 8,
     responseSeconds: 230,
+    runMinutes: 30,
     agentEffort: "low",
     investigatorEffort: "high",
   });
-  assert.equal(LIMITS.length, 13);
+  assert.equal(LIMITS.length, 14);
   for (const limit of LIMITS) {
     if (limit.kind === "choice") assert.ok(limit.options.includes(limit.default), limit.key);
     else assert.ok(limit.min <= limit.default && limit.default <= limit.max, limit.key);
@@ -128,6 +129,13 @@ test("the new counts have their bounds", () => {
     ["response_seconds", "231", null],
     ["response_seconds", "5.5", null],
     ["response_seconds", "abc", null],
+    ["run_minutes", "5", 5],
+    ["run_minutes", "30", 30],
+    ["run_minutes", "240", 240],
+    ["run_minutes", "4", null],
+    ["run_minutes", "241", null],
+    ["run_minutes", "1.5", null],
+    ["run_minutes", "abc", null],
   ];
   for (const [key, value, expected] of bounds)
     assert.equal(parseLimitInput(key, value), expected, `${key} ${value}`);
@@ -187,6 +195,18 @@ test("the response time limit resolves from a stored value, then the environment
   }
 });
 
+test("the run length resolves from a stored value, then the environment, then 30", () => {
+  assert.equal(resolveLimits({}, {}).runMinutes, 30);
+  for (const stored of ["5", "45", "240"])
+    assert.equal(resolveLimits({ run_minutes: stored }, {}).runMinutes, Number(stored));
+  const env = { CTF_RUN_MINUTES: "60" };
+  assert.equal(resolveLimits({ run_minutes: "45" }, env).runMinutes, 45);
+  for (const bad of ["4", "241", "1.5", "abc"]) {
+    assert.equal(resolveLimits({ run_minutes: bad }, env).runMinutes, 60, bad);
+    assert.equal(resolveLimits({ run_minutes: bad }, {}).runMinutes, 30, bad);
+  }
+});
+
 test("fallbackLimits reads the environment passed to it at call time", () => {
   assert.deepEqual(fallbackLimits({}), DEFAULT_LIMITS);
   assert.equal(fallbackLimits({ CTF_NAME_CHECKS_PER_DAY: "30" }).nameChecksPerDay, 30);
@@ -206,22 +226,23 @@ test("environment problems list each missing and each invalid name", () => {
     missing: ["CTF_RUNS_PER_DAY", "CTF_SESSIONS_PER_RUN"],
     invalid: ["CTF_DAILY_CAP_MICRODOLLARS", "CTF_TOTAL_RUNS_PER_DAY", "CTF_AGENT_EFFORT"],
   });
-  assert.equal(limitEnvProblems({}).missing.length, 13);
+  assert.equal(limitEnvProblems({}).missing.length, 14);
 });
 
-test("the player limits are exactly the five values the browser uses", () => {
+test("the player limits are exactly the six values the browser uses", () => {
   const limits = playerLimits({ ...DEFAULT_LIMITS, totalRunsPerDay: 5, agentEffort: "high" });
   assert.deepEqual(Object.keys(limits).sort(), [
     "autoContinueTurns",
     "dailyCapMicrodollars",
     "runBudgetMicrodollars",
+    "runMinutes",
     "runsPerDay",
     "sessionsPerRun",
   ]);
   assert.equal(limits.sessionsPerRun, 8);
 });
 
-test(".env.example lists the thirteen variables at their defaults and passes the check", () => {
+test(".env.example lists the fourteen variables at their defaults and passes the check", () => {
   const values = Object.fromEntries(
     readFileSync(new URL("../.env.example", import.meta.url), "utf8")
       .split("\n")

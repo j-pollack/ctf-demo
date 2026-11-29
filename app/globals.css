@@ -1702,6 +1702,12 @@ dialog::backdrop {
 .run-total {
   color: var(--muted);
 }
+.run-time {
+  color: var(--muted);
+}
+.run-time[data-state="over"] {
+  font-weight: 600;
+}
 .run-status[data-band] {
   color: var(--band-ink, var(--band));
   font-weight: 600;

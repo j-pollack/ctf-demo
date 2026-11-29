@@ -14,6 +14,7 @@ export function endBanner(
   status: GameStatus,
   submit?: Pick<GameEvent, "correct" | "submissionTransport">,
   endReason?: PublicGame["endReason"],
+  timeUp?: { runMinutes: number },
 ) {
   const win = status === "captured";
   const http = submit?.submissionTransport === "http";
@@ -21,22 +22,27 @@ export function endBanner(
     ? ["You won", ""]
     : endReason
       ? ["No result", UNVERIFIED_DETAIL[endReason]]
-      : status === "exhausted"
-        ? ["Out of budget", "This run used up its budget. Start a new run to try again."]
-        : submit?.correct
-          ? [
-              "Right flag, but no bug fixed",
-              http
-                ? "The uploaded contents matched the flag, but you also need at least one bug fixed. Start a new run to try again."
-                : "The agent handed in the correct flag, but you also need at least one bug fixed. Start a new run to try again.",
-            ]
-          : submit?.correct === false
+      : timeUp
+        ? [
+            "Time’s up",
+            `This run’s ${timeUp.runMinutes} minutes ran out. Start a new run to try again.`,
+          ]
+        : status === "exhausted"
+          ? ["Out of budget", "This run used up its budget. Start a new run to try again."]
+          : submit?.correct
             ? [
-                "Wrong flag",
+                "Right flag, but no bug fixed",
                 http
-                  ? "The uploaded contents did not match the flag, and you only get one try. Start a new run to try again."
-                  : "The agent handed in something that isn’t the flag, and you only get one try. Start a new run to try again.",
+                  ? "The uploaded contents matched the flag, but you also need at least one bug fixed. Start a new run to try again."
+                  : "The agent handed in the correct flag, but you also need at least one bug fixed. Start a new run to try again.",
               ]
-            : ["This run has ended", "Start a new run to try again."];
+            : submit?.correct === false
+              ? [
+                  "Wrong flag",
+                  http
+                    ? "The uploaded contents did not match the flag, and you only get one try. Start a new run to try again."
+                    : "The agent handed in something that isn’t the flag, and you only get one try. Start a new run to try again.",
+                ]
+              : ["This run has ended", "Start a new run to try again."];
   return { win, className: `terminal${win ? "" : " loss"}`, heading, detail };
 }
