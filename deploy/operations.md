@@ -67,6 +67,18 @@ A deploy does not stop a drain in flight: the old deployment keeps running it un
 
 The Fly worker from before this change keeps running from its last deploy, with its `worker_wake` row in `ctf.settings`, until it is shut down by hand. While both run, the shared database claims keep at most eight reviews open at once. Shut Fly down only after the new worker has been seen reviewing in production.
 
+Two Fly apps are left from before this change, and nothing deploys or removes them any more:
+
+- `ctf-monitor-worker`: production's worker. It stays until the new worker has been seen reviewing in production, as the rollback path.
+- `ctf-monitor-worker-preview`: the preview and staging workers. Its machine tagged `staging` still claims jobs on the `preview/staging` database. Until it is destroyed, a staging check does not prove that the work route did the reviews, and it runs old code against new migrations. Destroy it first.
+
+Shutting down Fly means four steps:
+
+1. Destroy the machines of both apps, then the apps.
+2. Delete the GitHub secrets `FLY_API_TOKEN_PROD` and `FLY_API_TOKEN_PREVIEW`.
+3. Delete the `worker_wake` row from `ctf.settings` in production.
+4. Remove the `worker_wake` leak check in `tests/integration/game-rules.test.ts`.
+
 ## Administrator access
 
 Members with `isAdmin` can view usage, signups and spend at `/admin`, select the attacker model, configure game rules and change the budgets and limits in the capacity table below. Other users receive a 404. An admin bypasses the personal new-run limit. Shared capacity and spending checks still apply.

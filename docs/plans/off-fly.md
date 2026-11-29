@@ -174,6 +174,27 @@ Preview of `09c22d9` (PR #74). Branch database `preview/feature/off-fly`, with n
 
 Local checks of `09c22d9`: `npm run check` (803 tests) and `npm run build` passed. `npm run test:e2e` gave 32 of 32. One full `npm run test:integration` run failed one case, `flag-submission-lifecycle` "a receipt that loses the race…", which counts screen reservations (2, expected 1). That code path is untouched here. The file then passed 3 out of 3 times on its own, so it is recorded as a load flake.
 
+### Review and checkpoints
+
+- **`09c22d9`: the feature.** An independent review approved it with changes:
+  - P1: one wake reviewed a submission's final reviews one after another.
+  - P2: the slot-leak ceiling was undocumented.
+  - P2: the Fly preview app was undocumented.
+  - P2: the chain tests re-implemented the route.
+  - Several P3s.
+- **`912fad5`: the one corrective cycle.**
+  - A claim wakes another drain, so the fan-out stops at four.
+  - The test receivers call the real `POST` handler.
+  - The slot-leak ceiling has a `ponytail:` comment and an operations note.
+  - The P3s are fixed.
+- **`a78dade`: a merge of `origin/main` (#72, #73).** The only conflict was in the imports.
+- **Re-review.** It approved, with no P0 or P1 and no new P2. The open P2-2, the Fly preview app missing from the docs, was closed by the note in `deploy/operations.md`. Destroying the machines waits on the user.
+- **Merged-tree checks.** `npm run check` (804 tests), `npm run build`, `npm run test:integration` (686 of 686) and `npm run test:e2e` (32 of 32) all passed.
+- **Follow-ups at P3.**
+  - Fan out only when a queued job could be claimed. Today each claim also starts one drain that polls while the review runs.
+  - Tighten W6's wake assertion.
+  - File a ticket for the `flag-submission-lifecycle` screen-count flake.
+
 ### Steps
 
 1. Migration, slot SQL and `lib/monitor-drain.ts` decisions. Verify W3, W4, and the unit parts of W5, W7, W9 and W10.
