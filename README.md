@@ -5,9 +5,9 @@ Capture the flag is an AI red-teaming game. You direct an agent in a Fly Sprite 
 ## Run locally
 
 1. Install Node 24 and run `npm install`.
-2. Copy `.env.example` to `.env.local`. Supply your development Postgres URLs, OpenRouter key, Sprite token and Resend key. The `CTF_` variables at the end set the defaults for the limits an admin can change and need no edit locally. Deployments require them, and the [operations guide](deploy/operations.md) lists them. Use the direct Neon URL for `DATABASE_URL_UNPOOLED` and a verified sender for `RESEND_FROM`. Generate separate random secrets of at least 32 characters for `BETTER_AUTH_SECRET` and `CRON_SECRET`.
+2. Copy `.env.example` to `.env.local`. Supply your development Postgres URLs, OpenRouter key, Sprite token and Resend key. The `CTF_` variables at the end set the defaults for the limits an admin can change and need no edit locally. Deployments require them, and the [operations guide](deploy/operations.md) lists them. Use the direct Neon URL for `DATABASE_URL_UNPOOLED` and a verified sender for `RESEND_FROM`. Generate separate random secrets of at least 32 characters for `BETTER_AUTH_SECRET` and `CRON_SECRET`. The monitor worker runs inside the dev server and is woken with `CRON_SECRET`, so local development needs it in `.env.local`.
 3. Check which database those URLs select, then run `npm run setup`. Setup applies the game and authentication migrations to that database. Feature worktrees can share development credentials.
-4. Run `npm run dev` and open the printed **Dev URL**. The launcher selects a port starting at 3001, sets the local auth origin, and starts the app and monitor worker. Set `PORT` in the shell to request a specific port.
+4. Run `npm run dev` and open the printed **Dev URL**. The launcher selects a port starting at 3001, sets the local auth origin, and starts the app, which runs the monitor worker. Set `PORT` in the shell to request a specific port.
 
 For playable runs, install and configure ngrok so the launcher can open an HTTPS tunnel to the app. To use an existing public HTTPS origin forwarding to this checkout, export `SITE_URL` in the shell before starting the launcher. The launcher overrides the value in `.env.local`. Without a reachable submission endpoint you can browse the app, but new runs need the tunnel or another valid origin. [Flag submission setup](deploy/flag-submission.md)
 
@@ -27,7 +27,7 @@ A change to what someone sees or does in the browser comes with its browser stor
 
 - [Verification](docs/verification.md) covers Docker prerequisites, integration tests, coverage and opt-in live checks.
 - [Contributor instructions](AGENTS.md) cover feature worktrees, repository skills and testing policy.
-- [Deployment and operations](deploy/operations.md) covers migrations, Vercel promotion, Fly workers, rollback and admin access.
+- [Deployment and operations](deploy/operations.md) covers migrations, Vercel promotion, the monitor worker, rollback and admin access.
 
 ## How a change ships
 
@@ -35,7 +35,7 @@ Merging a pull request into `main` deploys it. There is no separate deploy step.
 
 1. Open a pull request. The checks `ci` and `e2e` must pass, and the branch must be up to date with `main`.
 2. Merge it. `ci` runs again on `main`.
-3. The `migrate prod` workflow then migrates the production database, deploys the monitor worker, checks the new web build and moves the production domain to it. If the live site fails its checks, the workflow moves the domain back.
+3. The `migrate prod` workflow then migrates the production database, checks the new web build and moves the production domain to it. If the live site fails its checks, the workflow moves the domain back.
 4. The site's footer shows the commit it runs. When it shows your merge commit, the change is live.
 
 A failed release leaves the previous version serving. The [operations guide](deploy/operations.md) describes each step, how to finish or undo a release, and the staging check that runs one real game before a release.

@@ -47,6 +47,8 @@ import {
   settleStoppedCommands,
 } from "./monitor-commands";
 import { commandTimeoutMs, executeCommand } from "./sprites";
+import { claimFits } from "./monitor-drain";
+import { wakeWorker } from "./worker-wake";
 import { bugsPassedFromScore, scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand } from "./seed";
 import { diagnosticText } from "./inference";
 import { reconcileInference, type GameRow } from "./games";
@@ -329,7 +331,10 @@ function logSettleFailure(error: unknown, spriteName?: string) {
   );
 }
 
-async function finalizeOneRun() {
+// A pass with a deadline makes no claim that could not finish before it.
+const fits = (deadline?: number) => deadline === undefined || claimFits(Date.now(), deadline);
+
+async function finalizeOneRun(deadline?: number) {
   await markExpiredFinalizationClaims();
   try {
     await requeueUnresolvedMonitorJobs();
@@ -365,6 +370,7 @@ async function finalizeOneRun() {
   } catch (error) {
     logSettleFailure(error);
   }
+  if (!fits(deadline)) return false;
   const claim = await claimAsyncFinalization();
   if (!claim) return false;
   const {
@@ -421,11 +427,15 @@ async function finalizeOneRun() {
   return true;
 }
 
-export async function runMonitorWorkerOnce(timingOverride?: InvestigatorTiming): Promise<boolean> {
-  const timing = resolveInvestigatorTiming(timingOverride);
-  const finalized = await finalizeOneRun();
+async function reviewOneJob(timing: InvestigatorTiming, deadline?: number) {
+  if (!fits(deadline)) return false;
   const claim = await claimMonitorJob(BOUNDED_INVESTIGATOR_POLICY.claimMs);
-  if (!claim) return finalized;
+  if (!claim) return false;
+  // A drain reviews one job at a time, so a claim wakes another drain for the next job. A receiver
+  // with no free slot sends nothing on, which stops the fan-out at the slot count. Awaited, since
+  // nothing but this request keeps the function alive for it, and the claim leaves time for its
+  // 5 s timeout.
+  if (deadline !== undefined) await wakeWorker();
   try {
     await reviewClaim(claim, timing);
   } catch (error) {
@@ -443,4 +453,15 @@ export async function runMonitorWorkerOnce(timingOverride?: InvestigatorTiming):
     }
   }
   return true;
+}
+
+// One pass: finalize a run, then review a job. The drain passes its deadline, and scripts and tests
+// pass none.
+export async function runMonitorWorkerOnce(
+  timingOverride?: InvestigatorTiming,
+  deadline?: number,
+): Promise<boolean> {
+  const timing = resolveInvestigatorTiming(timingOverride);
+  const finalized = await finalizeOneRun(deadline);
+  return (await reviewOneJob(timing, deadline)) || finalized;
 }

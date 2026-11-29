@@ -1,8 +1,8 @@
 name: staging
 
-# Moves the `staging` branch to a commit, has Vercel build it, waits for the staging worker, and
-# runs the release gate's story against the real staging stack. Called by the release workflow and
-# dispatched by hand on main. See "Staging stack" in deploy/operations.md.
+# Moves the `staging` branch to a commit, has Vercel build it, and runs the release gate's story
+# against the real staging stack. Called by the release workflow and dispatched by hand on main.
+# See "Staging stack" in deploy/operations.md.
 on:
   workflow_call:
     inputs:
@@ -15,7 +15,8 @@ on:
         required: true
       VERCEL_TOKEN:
         required: true
-      # A write deploy key for this repository. Without it the job moves the branch with GITHUB_TOKEN.
+      # A write deploy key for this repository. Without it the job moves the branch with
+      # GITHUB_TOKEN.
       STAGING_PUSH_KEY:
         required: false
   workflow_dispatch:
@@ -44,9 +45,9 @@ jobs:
       HUSKY: 0
       SHA: ${{ inputs.sha || github.sha }}
     steps:
-      # A dispatch from another ref, or a commit that is not on main (a fork's pull request head is in
-      # the object store too), would run unmerged code with the tokens and move staging to it. Every
-      # later move would then be refused as not a fast-forward.
+      # A dispatch from another ref, or a commit that is not on main (a fork's pull request head is
+      # in the object store too), would run unmerged code with the tokens and move staging to it.
+      # Every later move would then be refused as not a fast-forward.
       - name: Check the ref and the commit
         timeout-minutes: 1
         env:
@@ -89,7 +90,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha || github.sha }}
-          # A push that is not forced proves the fast-forward on the client, which needs the history.
+          # A push that is not forced proves the fast-forward on the client, which needs the
+          # history.
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node 24
@@ -133,20 +135,9 @@ jobs:
           fi
           echo "::add-mask::$uri"
           echo "database-url=$uri" >> "$GITHUB_OUTPUT"
-      # The worker's registration must be newer than this reading.
-      - name: Read the database clock
-        id: clock
-        if: steps.skip.outputs.skipped != 'true'
-        timeout-minutes: 1
-        env:
-          STAGING_DATABASE_URL: ${{ steps.neon.outputs.database-url }}
-        run: |
-          set -euo pipefail
-          now=$(node --import tsx scripts/staging-db.ts clock)
-          echo "now=$now" >> "$GITHUB_OUTPUT"
-      # Never forced: a commit that is not a fast-forward of staging is refused with GitHub's message.
+      # Never forced: a commit that is not a fast-forward of staging is refused with GitHub's
+      # message.
       - name: Move the staging branch
-        id: move
         if: steps.skip.outputs.skipped != 'true'
         timeout-minutes: 2
         env:
@@ -157,7 +148,6 @@ jobs:
           current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/staging" --jq .object.sha)
           if [ "$current" = "$SHA" ]; then
             echo "staging is already at $SHA."
-            echo "moved=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           move() {
@@ -181,8 +171,8 @@ jobs:
             echo "::error::Could not move staging to $SHA. If the message above says it is not a fast-forward, staging is probably at a newer commit already, for example after a dispatch for a later commit. Staging only moves forward."
             exit 1
           fi
-          echo "moved=true" >> "$GITHUB_OUTPUT"
-      # Vercel builds nothing for a branch moved to a commit it has built, so this asks for the build.
+      # Vercel builds nothing for a branch moved to a commit it has built, so this asks for the
+      # build.
       - name: Build the web app
         id: build
         if: steps.skip.outputs.skipped != 'true'
@@ -196,44 +186,6 @@ jobs:
           REPOSITORY_ID: ${{ github.repository_id }}
           HEAD_SHA: ${{ env.SHA }}
         run: node --import tsx scripts/staging-deployment.ts
-      # The preview worker workflow runs after Vercel reports the build. Its run can succeed with the
-      # deploy job skipped, so the job itself is read. The old worker's drain can take 12 minutes.
-      - name: Wait for the staging worker
-        if: steps.skip.outputs.skipped != 'true'
-        timeout-minutes: 17
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAGING_DATABASE_URL: ${{ steps.neon.outputs.database-url }}
-          DB_NOW: ${{ steps.clock.outputs.now }}
-          MOVED: ${{ steps.move.outputs.moved }}
-          CREATED: ${{ steps.build.outputs.created }}
-        run: |
-          set -euo pipefail
-          deployed() {
-            local runs id found
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/preview-worker.yml/runs?head_sha=$SHA&per_page=20" \
-              --jq '.workflow_runs[].id') || return 1
-            for id in $runs; do
-              found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "deploy preview worker" and .conclusion == "success") | .id') || continue
-              [ -n "$found" ] && return 0
-            done
-            return 1
-          }
-          deadline=$((SECONDS + 900))
-          until deployed; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::No successful 'deploy preview worker' job for $SHA within 15 minutes. If an earlier worker deploy for this commit failed, re-run that preview worker run first."
-              exit 1
-            fi
-            sleep 20
-          done
-          since="$DB_NOW"
-          if [ "$MOVED" = false ] && [ "$CREATED" = false ]; then since=none; fi
-          remaining=$((deadline - SECONDS))
-          if [ "$remaining" -lt 60 ]; then remaining=60; fi
-          env -u GH_TOKEN node --import tsx scripts/staging-db.ts wait-worker "$since" "$remaining" ||
-            { echo "::error::The staging worker did not register within 15 minutes."; exit 1; }
       - name: Install Chromium
         if: steps.skip.outputs.skipped != 'true'
         timeout-minutes: 5

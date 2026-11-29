@@ -405,8 +405,8 @@ export async function deleteSpriteIfEligible(spriteName: string) {
 
 // How long a sprite whose last check failed or showed a session is left alone.
 const SETTLE_BACKOFF_MS = 10_000;
-// ponytail: per-process memory, shared by the loops of one worker process. A restart only costs
-// one early re-check; move it to the database if several worker processes hammer one sprite.
+// ponytail: per-instance memory, shared by the drains of one function instance. A fresh instance
+// only costs one early re-check; move it to the database if several instances hammer one sprite.
 const recentlyChecked = new Map<string, number>();
 
 // A command the runner could not see finish is `unknown`. Once its sprite holds no exec session,

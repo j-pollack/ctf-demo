@@ -46,8 +46,7 @@ test("real mode answers with the staging values", async () => {
      assert.equal(stack.newEmail("a"), "delivered@resend.dev");
      assert.deepEqual(stack.visitorHeaders(), { "x-vercel-skip-toolbar": "1" });
      assert.deepEqual(stack.takeViolations(), []);
-     assert.deepEqual(stack.takeServerFailures(), []);
-     assert.deepEqual(stack.takeWorkerFailures(), []);`,
+     assert.deepEqual(stack.takeServerFailures(), []);`,
   );
   assert.deepEqual(result, { ok: true, stderr: "" });
 });

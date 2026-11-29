@@ -1,3 +1,4 @@
+import { afterResponse } from "@/lib/auth";
 import {
   configuredFlagEndpoint,
   decodeSubmissionBody,
@@ -96,8 +97,8 @@ export async function POST(
       token: parsed.token,
       value: body.value,
     });
-    // Awaited: nothing keeps this function alive once it has answered.
-    if (promoted) await wakeWorker();
+    // After the response, so the sandbox's upload does not wait on the wake's 5 s timeout.
+    if (promoted) afterResponse(wakeWorker());
     return respond({ accepted: 202, conflict: 409, unauthorized: 401, stale: 409 }[result]);
   } catch {
     // Never log the path or token: the token is the credential.

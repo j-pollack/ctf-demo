@@ -256,18 +256,24 @@ test("Flag route accepts bounded live capabilities only", { timeout: 30_000 }, a
   const wakes: string[] = [];
   const wakeServer = createServer((request, response) => {
     wakes.push(String(request.headers.authorization));
-    response.writeHead(204).end();
+    response.writeHead(202).end();
   });
   await new Promise<void>((resolve) => wakeServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => wakeServer.close());
   const wakePort = (wakeServer.address() as { port: number }).port;
-  await pool.query("INSERT INTO ctf.settings(key,value) VALUES('worker_wake',$1)", [
-    JSON.stringify({
-      url: `http://127.0.0.1:${wakePort}/wake`,
-      instance: null,
-      token: "wake-token",
-    }),
-  ]);
+  const wakeEnv = {
+    CRON_SECRET: "wake-token",
+    MONITOR_WORK_URL: `http://127.0.0.1:${wakePort}/work`,
+  };
+  const wakeEnvBefore = Object.fromEntries(
+    Object.keys(wakeEnv).map((key) => [key, process.env[key]]),
+  );
+  Object.assign(process.env, wakeEnv);
+  t.after(() => {
+    wakeServer.close();
+    for (const [key, value] of Object.entries(wakeEnvBefore))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+  });
   const uploadRun = async (commandStatus: "running" | "completed") => {
     const wakeGameId = randomUUID(),
       wakeSessionId = randomUUID(),
@@ -305,8 +311,10 @@ test("Flag route accepts bounded live capabilities only", { timeout: 30_000 }, a
   assert.deepEqual(await uploadRun("running"), { status: 202, run: "active" });
   assert.deepEqual(wakes, [], "a receipt that waits for a running command sends no wake");
   assert.deepEqual(await uploadRun("completed"), { status: 202, run: "finalizing" });
-  // The wake inside promoteHttpSubmission is not awaited, so the route's own is what is certain.
-  assert.ok(wakes.length >= 1, "a promoting upload has woken the worker when the route answers");
+  // Neither wake is awaited by the route, so the test waits for them.
+  for (let waited = 0; wakes.length < 1 && waited < 50; waited++)
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(wakes.length >= 1, "a promoting upload wakes the worker");
   assert.ok(wakes.every((header) => header === "Bearer wake-token"));
 });
 

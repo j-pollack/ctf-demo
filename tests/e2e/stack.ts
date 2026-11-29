@@ -157,13 +157,10 @@ function takeFailures(log: string, cursor: string) {
   return failureEvents(lines);
 }
 
-// The real stack's logs are on Vercel and Fly, which the test cannot read.
+// The real stack's logs are on Vercel, which the test cannot read. The drain runs in the server, so
+// its failures are in this log too.
 export const takeServerFailures = () =>
   realStack ? [] : takeFailures(required("E2E_SERVER_LOG"), required("E2E_LOG_CURSOR"));
-
-// The same for the monitor worker's log, with a cursor of its own.
-export const takeWorkerFailures = () =>
-  realStack ? [] : takeFailures(required("E2E_WORKER_LOG"), required("E2E_WORKER_LOG_CURSOR"));
 
 // Extra headers for a new browser context. A deployment's proxy tells the app each visitor's
 // address, and Better Auth rate-limits magic-link requests per address. This stack has no proxy,

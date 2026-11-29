@@ -29,22 +29,18 @@ try {
     BETTER_AUTH_URL: info.origin,
     TRIPWIRE_COOKIE_PREFIX: info.cookiePrefix,
     SITE_URL: siteUrl,
+    // The dev server runs the monitor's work, so a wake goes to it and not to the public origin.
+    MONITOR_WORK_URL: `http://127.0.0.1:${info.port}/api/monitor/work`,
   };
   const nextBin = createRequire(import.meta.url).resolve("next/dist/bin/next");
-  // The app, the monitor worker and the tunnel form one system: without the worker, async
-  // reviews and pending submissions never progress, and without the tunnel no upload arrives.
-  // If any of them stops, stop the rest.
+  // The app and the tunnel form one system: without the tunnel no upload arrives. If either stops,
+  // stop the other.
   const children: ChildProcess[] = [
     ...(tunnel && "child" in tunnel ? [tunnel.child] : []),
     spawn(process.execPath, [nextBin, "dev", "--port", String(info.port), ...args], {
       stdio: "inherit",
       env,
     }),
-    spawn(
-      process.execPath,
-      ["--env-file=.env.local", "--import", "tsx", "scripts/monitor-worker.ts"],
-      { stdio: "inherit", env },
-    ),
   ];
   const stopAll = (signal: NodeJS.Signals) => children.forEach((child) => child.kill(signal));
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => stopAll(signal));
