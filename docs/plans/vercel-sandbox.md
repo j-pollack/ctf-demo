@@ -131,7 +131,7 @@ The spike evidence is recorded in `docs/plans/off-fly.md` ("Evidence gathered" a
 - **Auth and test seams.**
   - Vercel functions get the OIDC token automatically. Local smoke uses `vercel env pull`.
   - The adapter passes `fetch: globalThis.fetch` on every `Sandbox.create` and `Sandbox.get`. The SDK otherwise uses undici's own `fetch`, which no test guard sees.
-  - `@vercel/sandbox` joins `serverExternalPackages`, so the Next server and the preload share one copy of the module.
+  - `@vercel/sandbox` is bundled, not external. On the PR preview, an external SDK failed with `ERR_REQUIRE_ESM` (`@vercel/drives` requiring `@workflow/serde`). The e2e fakes reach the bundled server through the `CTF_SANDBOX_FAKE` seam in `lib/sandbox.ts`, which fails closed without the fake.
   - Tests patch the SDK's prototype and static methods on that copy, the same pattern as today's Sprite fakes: `Sandbox.create`, `Sandbox.get`, `runCommand`, `Command.wait`, `Command.stdout`, `delete`.
   - Any call that escapes the patches reaches `globalThis.fetch`, and the guards refuse it.
   - `VERCEL_OIDC_TOKEN`, `VERCEL_TOKEN`, `VERCEL_TEAM_ID` and `VERCEL_PROJECT_ID` are scrubbed from the e2e and integration environments. The OIDC refresh walks up to `/Users/jonathan/Code/ctf/.vercel/project.json` and could otherwise use the developer's CLI login.
