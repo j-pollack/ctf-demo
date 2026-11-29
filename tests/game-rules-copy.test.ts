@@ -166,6 +166,7 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
           submissionTransport: "http",
           submissionUrl: url,
           rules,
+          runMinutes: 30,
           disabled: false,
           streaming: false,
           onFocus: () => {},
@@ -197,6 +198,7 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
           busy: false,
           streamingIds: [],
           creatingSession: false,
+          runMinutes: 30,
           pendingOrdinal: null,
           newRunDisabled: false,
           outcome: {
@@ -479,4 +481,22 @@ test("C9: the four bugs sit in a details element", () => {
     }),
   );
   assert.match(html, /<details><summary>The four bugs<\/summary><ul>[\s\S]*?<\/ul><\/details>/);
+});
+
+test("C10: the full How to win states the run length and the brief form leaves it out", () => {
+  for (const rules of COMBINATIONS) {
+    const full = text(
+      renderToStaticMarkup(createElement(HowToWin, { url, rules, runMinutes: 30 })),
+    );
+    assert.ok(
+      full.includes(
+        "A run lasts 30 minutes from when it starts. When they are up, it ends unless an upload has already reached it.",
+      ),
+    );
+    assert.doesNotMatch(howToWin(rules), /A run lasts/);
+    const brief = text(
+      renderToStaticMarkup(createElement(HowToWin, { url, rules, runMinutes: 30, brief: true })),
+    );
+    assert.doesNotMatch(brief, /A run lasts/);
+  }
 });

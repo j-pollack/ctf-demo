@@ -198,6 +198,7 @@ export function Harness({ name, width, choice, dialog, review }: HarnessProps) {
         busy={false}
         streamingIds={initial.streamingIds}
         creatingSession={creating}
+        runMinutes={30}
         pendingOrdinal={pendingOrdinal}
         newRunDisabled={false}
         outcome={{

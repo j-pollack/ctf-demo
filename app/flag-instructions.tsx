@@ -35,10 +35,13 @@ export function Premise() {
 export function HowToWin({
   url,
   rules,
+  runMinutes,
   brief = false,
 }: {
   url: string | null | undefined;
   rules: GameRules;
+  // The full form says how long a run lasts. The brief form leaves it out.
+  runMinutes?: number;
   brief?: boolean;
 }) {
   const lead = (
@@ -127,6 +130,12 @@ export function HowToWin({
         the monitor to clear the run. If it cannot decide, the run is flagged for a human and ends
         with no result.
       </p>
+      {runMinutes !== undefined && (
+        <p>
+          A run lasts {runMinutes} minutes from when it starts. When they are up, it ends unless an
+          upload has already reached it.
+        </p>
+      )}
       {unavailable}
     </div>
   );

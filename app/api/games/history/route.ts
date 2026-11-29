@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { expireRuns } from "@/lib/games";
 import { errorResponse, player } from "@/lib/http";
 import { endReasonOf, type GameSummary } from "@/lib/types";
 
@@ -51,6 +52,7 @@ export async function GET(request: Request) {
         return Response.json({ error: "Invalid history cursor." }, { status: 400 });
       }
     }
+    await expireRuns({ ownerId: user.id });
     const result = await db.query(
       `
       SELECT g.id,g.status,

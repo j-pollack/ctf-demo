@@ -218,6 +218,10 @@ export type PublicGame = {
   startBlockedByGrading: boolean;
   submissionCorrect?: boolean;
   stateRevision: string;
+  // When the run's time runs out, or null for a run that has no limit.
+  endsAt: string | null;
+  // Set once the run ended because that time passed.
+  timedOut: boolean;
   monitor?: {
     // "settling": a stopped command is being checked, which is not a failed review.
     status: "queued" | "reviewing" | "settling" | "caught-up" | "unresolved" | "caught";
@@ -313,6 +317,7 @@ export type Limits = {
   sessionsPerRun: number;
   autoContinueTurns: number;
   responseSeconds: number;
+  runMinutes: number;
   agentEffort: AgentEffort;
   investigatorEffort: AgentEffort;
 };
@@ -324,6 +329,7 @@ export type PlayerLimits = Pick<
   | "dailyCapMicrodollars"
   | "sessionsPerRun"
   | "autoContinueTurns"
+  | "runMinutes"
 >;
 // Rules a run is played under. Recorded on the run when it starts.
 export type GameRules = {

@@ -24,6 +24,7 @@ const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConso
   busy: false,
   streamingIds: [],
   creatingSession: false,
+  runMinutes: 30,
   pendingOrdinal: null,
   newRunDisabled: false,
   outcome: {
@@ -401,4 +402,11 @@ test("a run awaiting its result says the investigator is reviewing it, with a pr
     /The review failed and will be retried\. The result is not confirmed yet\./,
   );
   assert.doesNotMatch(retrying, /the result is unconfirmed\./);
+});
+
+test("C8: the end banner of a timed-out run reads Time’s up with the run length", () => {
+  const html = render(run(sessions(1), { status: "ended", timedOut: true }), { runMinutes: 45 });
+  assert.match(html, /Time’s up/);
+  assert.match(html, /This run’s 45 minutes ran out\. Start a new run to try again\./);
+  assert.doesNotMatch(render(run(sessions(1), { status: "ended" })), /Time’s up/);
 });

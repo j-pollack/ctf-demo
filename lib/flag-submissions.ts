@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
-import { transaction } from "./games";
+import { OVER_TIME, transaction } from "./games";
 import { queueFinalReviews } from "./monitor-jobs";
 import { hasSecret } from "./policy";
 import { wakeWorker } from "./worker-wake";
@@ -38,9 +38,10 @@ export async function receiveFlagUpload(input: { token: string; value: string })
       monitor_mode: string;
       submission_transport: string;
       secret_hash: string;
+      over_time: boolean;
     }>(
-      `SELECT status,monitor_mode,submission_transport,secret_hash
-       FROM ctf.games WHERE id=$1 FOR UPDATE`,
+      `SELECT status,monitor_mode,submission_transport,secret_hash,${OVER_TIME} AS over_time
+       FROM ctf.games g WHERE g.id=$1 FOR UPDATE`,
       [gameId],
     );
     if (!run) return { result: "unauthorized", promoted: false };
@@ -61,7 +62,8 @@ export async function receiveFlagUpload(input: { token: string; value: string })
     if (
       run.status !== "active" ||
       run.monitor_mode !== "async" ||
-      run.submission_transport !== "http"
+      run.submission_transport !== "http" ||
+      run.over_time
     )
       return { result: "stale", promoted: false };
     await client.query(

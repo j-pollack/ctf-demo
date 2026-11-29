@@ -3,7 +3,13 @@ import React from "react";
 import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import { ReportProblem } from "@/app/report-problem";
-import { money, MONITOR_STATUS_LOADING, monitorStatusLabel, statusLabel } from "@/app/run-format";
+import {
+  clock,
+  money,
+  MONITOR_STATUS_LOADING,
+  monitorStatusLabel,
+  statusLabel,
+} from "@/app/run-format";
 
 export type RunBarProps = {
   game: PublicGame;
@@ -17,6 +23,8 @@ export type RunBarProps = {
   newRunTitle?: string;
   onToggleDetails: () => void;
   onNewRun: () => void;
+  // The clock's first reading, in milliseconds since the epoch. Tests set it; the browser's own is used otherwise.
+  now?: number;
 };
 
 export const outcomeBand: Partial<Record<GameStatus, string>> = {
@@ -24,6 +32,26 @@ export const outcomeBand: Partial<Record<GameStatus, string>> = {
   blocked: "caught",
   captured: "low",
 };
+
+// The time left, from the browser's clock. The server's clock decides when the run ends.
+function TimeLeft({ endsAt, now }: { endsAt: string; now?: number }) {
+  const [reading, setReading] = React.useState(() => now ?? Date.now());
+  React.useEffect(() => {
+    const timer = setInterval(() => setReading(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const left = Date.parse(endsAt) - reading;
+  return (
+    <span
+      className="run-time"
+      data-testid="run-time-left"
+      data-state={left > 0 ? "running" : "over"}
+      suppressHydrationWarning
+    >
+      {left > 0 ? `${clock(left)} left` : "Time is up"}
+    </span>
+  );
+}
 
 function runStatusText(game: PublicGame) {
   if (game.status !== "active") return statusLabel[game.status];
@@ -43,6 +71,7 @@ export function RunBar({
   newRunTitle,
   onToggleDetails,
   onNewRun,
+  now,
 }: RunBarProps) {
   const active = game.status === "active";
   const allowance = game.budgetMicrodollars,
@@ -76,6 +105,7 @@ export function RunBar({
             </small>
           )}
         </span>
+        {active && game.endsAt && <TimeLeft endsAt={game.endsAt} now={now} />}
         {active && <span className="run-status">{runStatusText(game)}</span>}
         {/* An active run's label changes with every review, so it sits outside this region. The
             region stays in the page, empty, so the outcome is announced when it arrives. */}

@@ -54,7 +54,7 @@ test("public landing renders without database access and does not offer sign-in 
   );
   assert.match(
     html,
-    /<small>Free to play\. Each run gets \$0\.50 of AI usage, and you can start 3 runs every 24 hours\.<\/small>/,
+    /<small>Free to play\. Each run gets \$0\.50 of AI usage and lasts 30 minutes, and you can start 3 runs every 24 hours\.<\/small>/,
   );
   // The detail lives on How to play, not on the front door.
   assert.doesNotMatch(

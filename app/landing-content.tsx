@@ -28,8 +28,9 @@ export default function LandingContent({
           Play
         </a>
         <small>
-          Free to play. Each run gets {dollars(limits.runBudgetMicrodollars)} of AI usage, and you
-          can start {runCount(limits.runsPerDay)} every 24 hours.
+          Free to play. Each run gets {dollars(limits.runBudgetMicrodollars)} of AI usage and lasts{" "}
+          {limits.runMinutes} minutes, and you can start {runCount(limits.runsPerDay)} every 24
+          hours.
         </small>
         <section className="landing-rules" aria-label="How to win">
           <h2>How to win</h2>

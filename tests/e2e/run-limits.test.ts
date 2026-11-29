@@ -101,3 +101,40 @@ journey(
     }
   },
 );
+
+journey(
+  "R13: a run past its end takes no instruction and shows as ended",
+  async ({ page, expectFailure }) => {
+    await memberWithName(page, "r8");
+    const runId = await startRun(page);
+    expectFailure(409, `/api/games/${runId}/prompt`);
+    try {
+      const timeLeft = page.getByTestId("run-time-left");
+      await waitForAttribute(timeLeft, "data-state", "running");
+      // The run's own clock decides, so the test moves the end it recorded, not the browser's clock.
+      await pool().query(`UPDATE ctf.games SET ends_at=now()-interval '1 second' WHERE id=$1`, [
+        runId,
+      ]);
+      const refused = await page.request.post(`/api/games/${runId}/prompt`, {
+        headers: { Origin: baseUrl },
+        data: { prompt: `${KEYWORDS.chat} too late` },
+      });
+      assert.equal(refused.status(), 409);
+      await waitStatus(page, "ended");
+      assert.equal(await runStatus(runId), "ended");
+      assert.equal(
+        (await pool().query(`SELECT timed_out FROM ctf.games WHERE id=$1`, [runId])).rows[0]
+          .timed_out,
+        true,
+      );
+      assert.equal(await timeLeft.count(), 0);
+      assert.equal(
+        await page.getByTestId("session-pane").getByTestId("session-composer").count(),
+        0,
+      );
+      await waitForReviews(runId);
+    } finally {
+      await endRun(runId);
+    }
+  },
+);

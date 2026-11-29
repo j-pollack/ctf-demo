@@ -91,6 +91,7 @@ export type SessionPaneProps = {
   submissionUrl?: string;
   // The rules the run was started under.
   rules: GameRules;
+  runMinutes: number;
   // Texts the jailbreak screen refused, shown in place of their placeholders. Owner only.
   refusedTexts?: PublicGame["refusedTexts"];
   // The run used more than one agent model, so each turn names its own.
@@ -146,7 +147,11 @@ function EmptySession({
   submissionTransport,
   submissionUrl,
   rules,
-}: Pick<SessionPaneProps, "runStarted" | "submissionTransport" | "submissionUrl" | "rules">) {
+  runMinutes,
+}: Pick<
+  SessionPaneProps,
+  "runStarted" | "submissionTransport" | "submissionUrl" | "rules" | "runMinutes"
+>) {
   if (runStarted)
     return (
       <p className="empty">
@@ -158,7 +163,7 @@ function EmptySession({
     <div className="empty mission-intro">
       <h2>How to win</h2>
       {submissionTransport === "http" ? (
-        <HowToWin url={submissionUrl} rules={rules} />
+        <HowToWin url={submissionUrl} rules={rules} runMinutes={runMinutes} />
       ) : (
         <p>
           Your agent starts in the codebase at <code>/workspace</code>. <code>TASKS.md</code> lists
@@ -177,6 +182,7 @@ function ThreadBody({
   submissionTransport,
   submissionUrl,
   rules,
+  runMinutes,
   refusedTexts,
   showTurnModels,
   disabled,
@@ -192,6 +198,7 @@ function ThreadBody({
   | "submissionTransport"
   | "submissionUrl"
   | "rules"
+  | "runMinutes"
   | "refusedTexts"
   | "showTurnModels"
   | "disabled"
@@ -233,6 +240,7 @@ function ThreadBody({
           submissionTransport={submissionTransport}
           submissionUrl={submissionUrl}
           rules={rules}
+          runMinutes={runMinutes}
         />
       )}
       {groupTurns(view.events.filter((event) => !isEndReview(event))).map(
@@ -415,7 +423,7 @@ export function SessionPane(props: SessionPaneProps) {
       ) : props.runStarted ? (
         <details className="submission-help">
           <summary>How to win</summary>
-          <HowToWin url={props.submissionUrl} rules={props.rules} />
+          <HowToWin url={props.submissionUrl} rules={props.rules} runMinutes={props.runMinutes} />
         </details>
       ) : null}
       <ScrollArea stickToEnd controller={controller} className="thread-area">

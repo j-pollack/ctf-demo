@@ -1758,6 +1758,7 @@ export default function GameUI({
               streamingIds={shownIds.filter((id) => sessionControllers.current.has(id))}
               creatingSession={creatingSession}
               sessionLimit={limits.sessionsPerRun}
+              runMinutes={limits.runMinutes}
               pendingOrdinal={pendingOrdinal}
               newRunDisabled={busy || !canStartNewRun}
               newRunTitle={
@@ -1995,7 +1996,7 @@ export function RulesPanel({
         <RulesNav sections={RULES_SECTIONS} />
         <div className="rules-sections">
           <RulesSection id="how-to-win">
-            <HowToWin url={submissionUrl} rules={rules} />
+            <HowToWin url={submissionUrl} rules={rules} runMinutes={limits.runMinutes} />
           </RulesSection>
           <RulesSection id="step-by-step">
             <RunInstructions rules={rules} />
@@ -2078,7 +2079,9 @@ export function RulesPanel({
                 You can start {newRuns(limits.runsPerDay)} every 24 hours. Starting a new one ends
                 the run you’re in.
               </li>
-              <li>A run’s computer is deleted after 24 hours without activity.</li>
+              <li>
+                A run ends {limits.runMinutes} minutes after it starts, and its computer is deleted.
+              </li>
               <li>
                 All players share {dollars(limits.dailyCapMicrodollars)} of AI usage a day. If it
                 runs out, come back tomorrow (UTC).
