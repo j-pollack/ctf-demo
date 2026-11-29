@@ -88,7 +88,7 @@ test("Play is quiet on its current page and primary elsewhere in both header var
     currentLink = render("play"),
     otherButton = render("rules", () => {}),
     otherLink = render("rules");
-  assert.match(currentButton, /<button aria-current="page">Play<\/button>/);
+  assert.match(currentButton, /<button aria-current="page"[^>]*>Play<\/button>/);
   assert.match(currentLink, /<a aria-current="page" href="\/play">Play<\/a>/);
   assert.match(otherButton, /<button class="primary"[^>]*>Play<\/button>/);
   assert.match(otherLink, /<a class="primary" href="\/play">Play<\/a>/);

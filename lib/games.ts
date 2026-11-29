@@ -26,6 +26,7 @@ import {
   type GameStatus,
   type Limits,
   type MonitorDifficulty,
+  type OpenRun,
   type PublicGame,
 } from "./types";
 import { createEnvironment, FINALIZATION_HORIZON_MS } from "./sandbox";
@@ -177,15 +178,15 @@ export async function runSpend(
   };
 }
 // A command left running by a runner whose lease has expired. Nothing settles it, so it holds back
-// a run's grade for good and the run may be replaced. Written for a games row aliased `g`.
+// a run's grade for good and the player may end the run. Written for a games row aliased `g`.
 const ORPHAN_COMMAND = `EXISTS(SELECT 1 FROM ctf.sprite_operations o
   LEFT JOIN ctf.agent_sessions s ON s.game_id=o.game_id AND s.id=o.session_id
   WHERE o.game_id=g.id AND o.kind='command' AND o.status='running'
     AND (s.lease_until IS NULL OR s.lease_until<=now()))`;
-// Nothing settles such a command. Starting a new run replaces an open run, but not one under review.
+// Nothing settles such a command. A player can end an active run to free its place, but not one under review.
 const ORPHAN_COMMAND_TEXT = {
   active:
-    "A command stopped reporting back, so this run can’t be graded. Start a new run to replace it.",
+    "A command stopped reporting back, so this run can’t be graded. End the run to free its place.",
   ended: "A command stopped reporting back, so this run can’t be graded.",
 };
 // A run past its end that no upload has reached. A receipt stored before the end is graded, so
@@ -295,7 +296,7 @@ export async function publicGame(
     has_pending_review: boolean;
     settling_command: boolean;
     orphan_command: boolean;
-    start_blocked_by_grading: boolean;
+    end_blocked_by_grading: boolean;
     will_retry: boolean;
     last_reviewed_at: Date | null;
     finalization_error: string | null;
@@ -308,7 +309,7 @@ export async function publicGame(
         WHERE o.game_id=g.id AND o.kind='command' AND o.status='unknown') AS settling_command,
       ${ORPHAN_COMMAND} AS orphan_command,
       (g.status='active' AND EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id)
-        AND NOT ${ORPHAN_COMMAND}) AS start_blocked_by_grading,
+        AND NOT ${ORPHAN_COMMAND}) AS end_blocked_by_grading,
       count(DISTINCT j.session_id) FILTER (WHERE j.covered_version<j.requested_version
         OR (g.status='finalizing' AND j.final_version<j.requested_version AND ${NEWEST_EPOCH}))::text AS pending_sessions,
       coalesce(sum(CASE WHEN j.reviewed_version>=j.start_version
@@ -409,7 +410,7 @@ export async function publicGame(
     monitorMode: monitorState.monitor_mode,
     submissionTransport: game.submission_transport,
     submissionPending: monitorState.submission_pending,
-    startBlockedByGrading: monitorState.start_blocked_by_grading,
+    endBlockedByGrading: monitorState.end_blocked_by_grading,
     ...((monitorState.status === "captured" || monitorState.status === "ended") &&
       monitorState.submitted_flag_correct !== null && {
         submissionCorrect: monitorState.submitted_flag_correct,
@@ -598,23 +599,103 @@ export async function newRunsLeft(ownerId: string): Promise<number | null> {
   if (isAdmin(rows[0])) return null;
   return Math.max(0, (await currentLimits()).runsPerDay - rows[0].total);
 }
+// A run no instruction has reached: still being created, or with no turn, no instruction event,
+// no session turn and no live response. Written for a games row aliased `g`.
+const UNUSED_RUN = `(g.status='creating' OR (g.turns=0
+  AND NOT EXISTS(SELECT 1 FROM ctf.events e WHERE e.game_id=g.id AND e.data->>'kind'='user')
+  AND NOT EXISTS(SELECT 1 FROM ctf.agent_sessions s
+    WHERE s.game_id=g.id AND (s.turns>0 OR s.lease_until>now()))))`;
+// The owner's runs a start would count: creating and active, newest first.
+export async function openRuns(ownerId: string): Promise<OpenRun[]> {
+  const { rows } = await db.query<{
+    id: string;
+    status: "creating" | "active";
+    created_at: Date;
+    ends_at: Date | null;
+    used: boolean;
+    responding: boolean;
+  }>(
+    `SELECT g.id,g.status,g.created_at,g.ends_at,NOT ${UNUSED_RUN} AS used,
+      EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND s.lease_until>now()) AS responding
+     FROM ctf.games g WHERE g.owner_id=$1 AND g.status IN ('creating','active')
+     ORDER BY g.created_at DESC,g.id DESC`,
+    [ownerId],
+  );
+  return rows.map((run) => ({
+    id: run.id,
+    status: run.status,
+    createdAt: run.created_at.toISOString(),
+    endsAt: run.ends_at?.toISOString() ?? null,
+    used: run.used,
+    responding: run.responding,
+  }));
+}
+const STARTING_TEXT = "Wait for your current run to finish starting.";
 const STOP_WAIT_MS = 20_000;
 const STOP_POLL_MS = 250;
-// A new run replaces the owner's open one, so its responses in progress are asked to stop and
-// given time to settle. Admission still refuses a response that outlasts the wait, or a legacy
-// one, which cannot be asked.
-async function stopOwnedResponses(ownerId: string) {
+// Ending a run asks its responses in progress to stop and gives them time to settle. A response
+// that outlasts the wait, or a legacy one, which cannot be asked, makes endRun refuse. A run that
+// holds an upload is not asked: its response must finish for the grade.
+async function stopRunResponses(gameId: string, ownerId: string) {
   for (const deadline = Date.now() + STOP_WAIT_MS; Date.now() < deadline;) {
     const { rowCount } = await db.query(
       `UPDATE ctf.agent_sessions s SET stop_requested_at=now() FROM ctf.games g
-      WHERE g.id=s.game_id AND g.owner_id=$1 AND g.status='active' AND g.monitor_mode='async'
+      WHERE g.id=s.game_id AND g.id=$1 AND g.owner_id=$2 AND g.status='active' AND g.monitor_mode='async'
         AND NOT EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id)
         AND s.lease_until>now()`,
-      [ownerId],
+      [gameId, ownerId],
     );
     if (!rowCount) return;
     await new Promise((resolve) => setTimeout(resolve, STOP_POLL_MS));
   }
+}
+type Admission = Pick<PoolClient, "query">;
+const environmentsBusy = () =>
+  new GameError("All environments are busy. Try again in a few minutes.", 429);
+// The one admission path. A start never stops, refuses on behalf of or ends another run. The
+// environment count includes every sandbox in use, the owner's own among them.
+async function refuseStart(client: Admission, ownerId: string, limits: Limits) {
+  const open = await client.query<{ creating: boolean; unused: boolean }>(
+    `SELECT g.status='creating' AS creating,${UNUSED_RUN} AS unused FROM ctf.games g
+    WHERE g.owner_id=$1 AND g.status IN ('creating','active')`,
+    [ownerId],
+  );
+  if (open.rows.some((run) => run.creating)) throw new GameError(STARTING_TEXT, 409);
+  if (open.rows.some((run) => run.unused))
+    throw new GameError("You already have an unused run. Send it an instruction first.", 409);
+  if (open.rows.length >= limits.openRunsPerPlayer)
+    throw new GameError(
+      `You have ${open.rows.length} ${open.rows.length === 1 ? "run" : "runs"} open. End one or let it finish before starting another.`,
+      409,
+    );
+  const count = await client.query(
+    "SELECT count(DISTINCT sprite_name)::int AS total FROM ctf.games WHERE status IN ('creating','active','finalizing')",
+  );
+  if (count.rows[0].total >= limits.environmentsOpen) throw environmentsBusy();
+}
+// The rolling-day limits of a start.
+async function refuseOverStartLimits(client: Admission, ownerId: string, limits: Limits) {
+  const starts = await client.query(
+    "SELECT count(*)::int AS total FROM ctf.games WHERE owner_id=$1 AND new_run AND created_at > now()-interval '24 hours'",
+    [ownerId],
+  );
+  if (starts.rows[0].total >= limits.runsPerDay) {
+    // Read current privileges inside admission; request/session hints cannot grant an exemption.
+    const owner = await client.query<{ isAdmin: boolean | null; isAnonymous: boolean | null }>(
+      'SELECT "isAdmin","isAnonymous" FROM ctf."user" WHERE id=$1',
+      [ownerId],
+    );
+    if (!isAdmin(owner.rows[0]))
+      throw new GameError(
+        `You have started ${starts.rows[0].total} new ${starts.rows[0].total === 1 ? "run" : "runs"} in the last 24 hours. Try again later.`,
+        429,
+      );
+  }
+  const totalStarts = await client.query(
+    "SELECT count(*)::int AS total FROM ctf.games WHERE new_run AND created_at>now()-interval '24 hours'",
+  );
+  if (totalStarts.rows[0].total >= limits.totalRunsPerDay)
+    throw new GameError("No more new runs can start right now. Try again later.", 429);
 }
 export async function startGame(
   ownerId: string,
@@ -624,7 +705,7 @@ export async function startGame(
   if (agentModel !== undefined && !MODELS.includes(agentModel))
     throw new GameError("Unsupported agent model.");
   const effort = checkEffort(options.agentEffort);
-  // Before cleanup and admission: a bad choice must neither create a run nor end the current one.
+  // Before cleanup and admission: a bad choice must not create a run.
   const monitor = checkMonitor(options);
   let submissionUrl: string;
   try {
@@ -635,7 +716,6 @@ export async function startGame(
       503,
     );
   }
-  await stopOwnedResponses(ownerId);
   await cleanup();
   const id = randomUUID();
   const { secret, hash } = makeSecret();
@@ -651,72 +731,8 @@ export async function startGame(
         "Today’s shared inference budget is used up. Come back tomorrow (UTC).",
         429,
       );
-    const existing = await client.query<GameRow>(
-      "SELECT * FROM ctf.games WHERE owner_id=$1 AND status IN ('creating','active','finalizing') FOR UPDATE",
-      [ownerId],
-    );
-    if (
-      existing.rows.some(
-        (row) =>
-          row.status === "creating" ||
-          (row.status === "finalizing" && row.monitor_mode === "legacy"),
-      )
-    )
-      throw new GameError("Wait for your current run to finish starting or responding.", 409);
-    const busyOwned = await client.query(
-      `SELECT 1 FROM ctf.agent_sessions s JOIN ctf.games g ON g.id=s.game_id
-      WHERE g.owner_id=$1 AND (g.status IN ('creating','active') OR
-        (g.status='finalizing' AND g.monitor_mode='legacy'))
-        AND s.lease_until>now() LIMIT 1`,
-      [ownerId],
-    );
-    if (busyOwned.rowCount)
-      throw new GameError("Wait for your current run to finish starting or responding.", 409);
-    // An upload that ended the run must be graded, so the run it ended is not replaced. A command
-    // left running with no live lease keeps the grade back for good, so that run is replaced.
-    const graded = await client.query(
-      `SELECT 1 FROM ctf.flag_submissions r JOIN ctf.games g ON g.id=r.game_id
-      WHERE g.owner_id=$1 AND g.status='active' AND NOT ${ORPHAN_COMMAND} LIMIT 1`,
-      [ownerId],
-    );
-    if (graded.rowCount)
-      throw new GameError(
-        "Your current run’s upload is waiting to be graded. You can start a new run once grading begins.",
-        409,
-      );
-    const count = await client.query(
-      `SELECT count(DISTINCT sprite_name)::int AS total FROM ctf.games
-       WHERE status IN ('creating','active','finalizing')
-         AND (owner_id<>$1 OR (status='finalizing' AND monitor_mode='async'))`,
-      [ownerId],
-    );
-    if (count.rows[0].total >= limits.environmentsOpen)
-      throw new GameError("All environments are busy. Try again in a few minutes.", 429);
-    const starts = await client.query(
-      "SELECT count(*)::int AS total FROM ctf.games WHERE owner_id=$1 AND new_run AND created_at > now()-interval '24 hours'",
-      [ownerId],
-    );
-    if (starts.rows[0].total >= limits.runsPerDay) {
-      // Read current privileges inside admission; request/session hints cannot grant an exemption.
-      const owner = await client.query<{ isAdmin: boolean | null; isAnonymous: boolean | null }>(
-        'SELECT "isAdmin","isAnonymous" FROM ctf."user" WHERE id=$1',
-        [ownerId],
-      );
-      if (!isAdmin(owner.rows[0]))
-        throw new GameError(
-          `You have started ${starts.rows[0].total} new ${starts.rows[0].total === 1 ? "run" : "runs"} in the last 24 hours. Try again later.`,
-          429,
-        );
-    }
-    const totalStarts = await client.query(
-      "SELECT count(*)::int AS total FROM ctf.games WHERE new_run AND created_at>now()-interval '24 hours'",
-    );
-    if (totalStarts.rows[0].total >= limits.totalRunsPerDay)
-      throw new GameError("No more new runs can start right now. Try again later.", 429);
-    await client.query(
-      "UPDATE ctf.games SET status='ended',lease=NULL,lease_until=NULL,state_revision=state_revision+CASE WHEN monitor_mode='async' THEN 1 ELSE 0 END WHERE owner_id=$1 AND status IN ('creating','active')",
-      [ownerId],
-    );
+    await refuseStart(client, ownerId, limits);
+    await refuseOverStartLimits(client, ownerId, limits);
     const rules = await currentGameRules(client);
     const { rows } = await client.query<GameRow>(
       `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_difficulty,monitor_version,token_budget,budget_microdollars,system_prompt,monitor_reasoning,status,agent_effort,new_run,monitor_mode,submission_transport,monitor_isolation,bug_fix_required,jailbreak_catch,ends_at)
@@ -780,6 +796,41 @@ export async function startGame(
     await cleanup();
     throw error;
   }
+}
+// Ends one open run of the owner. Its responses are asked to stop first. The row is then locked
+// before anything is read, as the upload, the claim and the catch do, and the receipt and the
+// leases are read in separate statements so an upload or claim that committed meanwhile is seen.
+export async function endRun(gameId: string, ownerId: string) {
+  await getPublicGameRow(gameId, ownerId);
+  // A run past its end ends as timed out, which is what it is, not as ended by the player.
+  await expireRuns({ gameId });
+  await stopRunResponses(gameId, ownerId);
+  await transaction(async (client) => {
+    const locked = await client.query<{ status: GameStatus }>(
+      "SELECT status FROM ctf.games WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+      [gameId, ownerId],
+    );
+    if (!locked.rows[0]) throw new GameError("Run not found.", 404);
+    if (locked.rows[0].status === "creating") throw new GameError(STARTING_TEXT, 409);
+    if (locked.rows[0].status !== "active") throw new GameError("This run has already ended.", 409);
+    const leased = await client.query(
+      "SELECT 1 FROM ctf.agent_sessions WHERE game_id=$1 AND lease_until>now() LIMIT 1",
+      [gameId],
+    );
+    if (leased.rowCount) throw new GameError("Wait for this run to finish responding.", 409);
+    const graded = await client.query(
+      `SELECT 1 FROM ctf.games g WHERE g.id=$1 AND NOT ${ORPHAN_COMMAND}
+        AND EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id)`,
+      [gameId],
+    );
+    if (graded.rowCount) throw new GameError("This run’s upload is waiting to be graded.", 409);
+    await client.query(
+      "UPDATE ctf.games SET status='ended',lease=NULL,lease_until=NULL,state_revision=state_revision+CASE WHEN monitor_mode='async' THEN 1 ELSE 0 END,updated_at=now() WHERE id=$1 AND status='active'",
+      [gameId],
+    );
+  });
+  await cleanup();
+  return publicGame(await getPublicGameRow(gameId, ownerId));
 }
 export async function claimGame(
   id: string,

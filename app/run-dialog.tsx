@@ -51,30 +51,20 @@ export function runsLeftText(
 }
 
 export function RunSetupNotes({
-  endsCurrent,
-  grading = false,
   runsLeft,
   unusedRun,
+  openRunCap = null,
   limits,
 }: {
-  endsCurrent: boolean;
-  // The current run holds an upload that is waiting to be graded, so a new run is refused.
-  grading?: boolean;
   runsLeft: number | null | undefined;
   unusedRun: boolean;
+  // Why a new run is refused while the player has as many runs open as allowed.
+  openRunCap?: string | null;
   limits: PlayerLimits;
 }) {
   const left = runsLeftText(runsLeft, limits.runsPerDay);
   return (
     <>
-      {grading ? (
-        <p>
-          Your current run’s upload is waiting to be graded. You can start a new run once grading
-          begins.
-        </p>
-      ) : (
-        endsCurrent && <p>Starting a new run ends your current one.</p>
-      )}
       {left && (
         <p
           data-testid="run-setup-left"
@@ -83,11 +73,26 @@ export function RunSetupNotes({
           {left}
         </p>
       )}
+      {openRunCap && <p data-testid="run-setup-cap">{openRunCap}</p>}
       {unusedRun && (
         <p data-testid="run-setup-unused">
           You already have an unused run. Send it an instruction first.
         </p>
       )}
+    </>
+  );
+}
+
+// The confirmation before a run is ended. An ended run is not reviewed, so it cannot be caught or
+// score.
+export function EndRunConfirm({ busy, onConfirm }: { busy: boolean; onConfirm: () => void }) {
+  return (
+    <>
+      <DialogTitle>End this run?</DialogTitle>
+      <p>The run stops and cannot be continued. An ended run is not reviewed.</p>
+      <button className="primary" disabled={busy} onClick={onConfirm} data-testid="run-end-confirm">
+        {busy ? "Ending…" : "End run"}
+      </button>
     </>
   );
 }

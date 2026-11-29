@@ -47,6 +47,7 @@ export default function SiteHeader({
             className={current === "play" ? undefined : "primary"}
             aria-current={current === "play" ? "page" : undefined}
             onClick={onPlay}
+            data-testid="nav-play"
           >
             Play
           </button>

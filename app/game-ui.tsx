@@ -8,10 +8,12 @@ import { HowToWin } from "@/app/flag-instructions";
 import { systemPromptChange } from "@/app/session-pane";
 import { RunConsole, type PaneHandlers } from "@/app/run-console";
 import { outcomeBand } from "@/app/run-bar";
+import { markUsed, newRunBlock } from "@/app/open-runs";
 import {
   DialogTitle,
   ReviewNotice,
   reviewNoticeOpen,
+  EndRunConfirm,
   RunDialog,
   RunSetupNotes,
 } from "@/app/run-dialog";
@@ -46,6 +48,7 @@ import {
   type GameRules,
   type GameStatus,
   type GameSummary,
+  type OpenRun,
   type PlayerLimits,
   sessionCount,
   sessionLimitRefusal,
@@ -65,7 +68,7 @@ import {
   projectSelectedSession,
   runHasStarted,
   setSessionBusy,
-  stopAllSessions,
+  stopSessions,
   endLocalStream,
   restoreDraft,
   type SessionUIMap,
@@ -74,6 +77,8 @@ import {
 // A response that reaches its server-side time limit may continue automatically, up to the
 // stored number of turns. Zero turns disables it.
 const AUTO_CONTINUE_TEXT = "Continue.";
+// How often the open runs are read again while a run is polled or several are open.
+const OPEN_RUNS_READ_MS = 10_000;
 // The browser stories wait for the page they opened by this id on the outer element.
 const PAGE_TEST_IDS = {
   history: "page-history",
@@ -106,24 +111,6 @@ export function selectedNavItem(pathname: string, detail?: PublicGame | null) {
   if (pathname === "/rules") return "rules";
   if (pathname === "/signin") return null;
   return detail?.status === "active" ? "play" : null;
-}
-// A run has begun once the server recorded an instruction for it (the optimistic id -1 doesn't
-// count). Until then its monitor choice can still change and it can't be replaced.
-export function runStarted(current: Pick<PublicGame, "events">) {
-  return current.events.some((event) => event.id > 0 && event.kind === "user");
-}
-export function canCreateNewRun(
-  current?: PublicGame | null,
-  resolved = true,
-  started = current ? runStarted(current) : false,
-) {
-  if (!resolved) return false;
-  if (!current) return true;
-  if (current.status === "active") return started;
-  return (
-    current.status !== "creating" &&
-    (current.status !== "finalizing" || current.monitorMode === "async")
-  );
 }
 // A run the player can still continue.
 export function hasActiveRun(current?: PublicGame | null) {
@@ -305,7 +292,8 @@ export default function GameUI({
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null),
     [sessionViews, setSessionViews] = useState<SessionUIMap>({});
   const sessionViewsRef = useRef<SessionUIMap>({}),
-    sessionControllers = useRef(new Map<string, AbortController>()),
+    // Each stream is tagged with its run, so ending a run stops only that run's streams.
+    sessionControllers = useRef(new Map<string, AbortController & { runId: string }>()),
     sessionRequests = useRef(new Map<string, number>()),
     sessionPending = useRef(new Map<string, PendingInstruction>());
   const updateSessionViews = (update: (current: SessionUIMap) => SessionUIMap) => {
@@ -351,9 +339,15 @@ export default function GameUI({
     setupOnPlay = useRef(true);
   // New runs left today: null is an admin with no limit, undefined is not loaded yet.
   const [runsLeft, setRunsLeft] = useState<number | null | undefined>(undefined);
+  // The player's creating and active runs, newest first, as /api/games reports them.
+  const [openRuns, setOpenRuns] = useState<OpenRun[]>([]),
+    openRunsRequest = useRef(0),
+    openRunsReadAt = useRef(0),
+    openRunsCount = useRef(0);
+  openRunsCount.current = openRuns.length;
   // The run whose under-review notice the player closed to keep reading.
   const [reviewDismissedFor, setReviewDismissedFor] = useState<string | null>(null);
-  const [modal, setModal] = useState<"setup" | null>(null),
+  const [modal, setModal] = useState<"setup" | "end" | null>(null),
     [email, setEmail] = useState(""),
     [emailSent, setEmailSent] = useState(false);
   const [scores, setScores] = useState<Score[]>([]);
@@ -392,6 +386,32 @@ export default function GameUI({
   const selectedSessionRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(game?.id ?? null);
   activeRunIdRef.current = game?.id ?? null;
+  // A read that is already in flight must not overwrite a newer one, so each applies in turn.
+  function applyOpenRuns(data: { openRuns?: OpenRun[] }) {
+    openRunsRequest.current++;
+    setOpenRuns(data.openRuns ?? []);
+  }
+  // Re-reads the open runs when a run starts, ends or is switched to, when a response ends, and
+  // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
+  // newest open run, so it follows what the read finds.
+  function refreshOpenRuns() {
+    const request = ++openRunsRequest.current,
+      epoch = accountEpoch.current,
+      owner = historyOwner.current;
+    openRunsReadAt.current = Date.now();
+    api("/api/games")
+      .then((data) => {
+        if (
+          request === openRunsRequest.current &&
+          epoch === accountEpoch.current &&
+          owner === historyOwner.current
+        ) {
+          setOpenRuns(data.openRuns ?? []);
+          if (data.openRuns?.[0]) setRememberedPlayId(data.openRuns[0].id);
+        }
+      })
+      .catch(() => {});
+  }
   // A stream can end without echoing its instruction; a later snapshot settles it either way.
   function reconcile(sessionId: string, next: PublicGame) {
     const submitted = sessionPending.current.get(sessionId);
@@ -609,8 +629,10 @@ export default function GameUI({
     let active = true;
     api("/api/games")
       .then((data) => {
-        if (active && epoch === accountEpoch.current && owner === historyOwner.current)
+        if (active && epoch === accountEpoch.current && owner === historyOwner.current) {
           setRunsLeft(data.runsLeft);
+          applyOpenRuns(data);
+        }
       })
       .catch(() => {});
     return () => {
@@ -681,6 +703,8 @@ export default function GameUI({
       setHistorySelected(null);
       setRememberedPlayId(null);
       setRunsLeft(undefined);
+      openRunsRequest.current++;
+      setOpenRuns([]);
       setHistoryError("");
       setHistoryLoading(false);
       setDetailError("");
@@ -908,13 +932,19 @@ export default function GameUI({
           owner !== historyOwner.current
         )
           return;
-        setRememberedPlayId(data.game?.id ?? null);
+        // /play opens the newest open run, which is not the newest run once that has ended.
+        const open: OpenRun | undefined = data.openRuns?.[0];
+        setRememberedPlayId(open?.id ?? data.game?.id ?? null);
         setRunsLeft(data.runsLeft);
-        setCurrentRunReady(true);
-        if (request !== liveRequest.current) return;
-        if (data.game) {
-          setGame(data.game);
-        }
+        applyOpenRuns(data);
+        const settle = (run: PublicGame | null) => {
+          setCurrentRunReady(true);
+          if (run && request === liveRequest.current) setGame(run);
+        };
+        if (!open || open.id === data.game?.id) return settle(data.game);
+        return api(`/api/games/${encodeURIComponent(open.id)}`).then((run: PublicGame) => {
+          if (epoch === accountEpoch.current && owner === historyOwner.current) settle(run);
+        });
       })
       .catch((err) => {
         if (
@@ -938,9 +968,20 @@ export default function GameUI({
       new URLSearchParams(window.location.search).get("signin") !== "1"
     ) {
       setupOnPlay.current = false;
-      if (member && !hasActiveRun(game)) setModal("setup");
+      // An open run, even one not on screen yet, is what Play opens: no setup over it.
+      if (member && !hasActiveRun(game) && !openRuns.length) setModal("setup");
     }
-  }, [pathname, playReload, account.isPending, member, currentRunReady, game, modal, busy]);
+  }, [
+    pathname,
+    playReload,
+    account.isPending,
+    member,
+    currentRunReady,
+    game,
+    openRuns.length,
+    modal,
+    busy,
+  ]);
   useEffect(() => {
     latestGame.current = game;
   }, [game]);
@@ -980,12 +1021,16 @@ export default function GameUI({
   // use the full width.
   useFramedShell(panel !== "play" && !(panel === "detail" && displayGame));
   const currentRunStarted = game ? runHasStarted(game, sessionViewsRef.current) : false;
-  const displayRunStarted = displayGame
-    ? runHasStarted(displayGame, sessionViewsRef.current)
-    : false;
-  const canStartNewRun =
-    canCreateNewRun(game, currentRunReady || !member, currentRunStarted) &&
-    canCreateNewRun(displayGame, true, displayRunStarted);
+  // The page knows of an instruction before a read of the open runs does.
+  const knownOpenRuns = markUsed(openRuns, game && currentRunStarted ? game.id : null),
+    switcherRuns = knownOpenRuns.map((run) =>
+      run.id === game?.id && summariesFor(game).some((item) => sessionViews[item.id]?.busy)
+        ? { ...run, responding: true }
+        : run,
+    ),
+    // A new run waits on every open run, not only the one on screen.
+    blocked = newRunBlock(knownOpenRuns, limits.openRunsPerPlayer);
+  const canStartNewRun = (currentRunReady || !member) && !blocked;
   const isExecutionView = !!displayGame && displayGame.id === game?.id;
   // A submitted run on screen is covered by a notice until its result arrives or it is dismissed.
   const reviewOpen =
@@ -994,7 +1039,7 @@ export default function GameUI({
       reviewNoticeOpen(displayGame, reviewDismissedFor),
     dismissReview = () => setReviewDismissedFor(displayGame?.id ?? null);
   // Continue waits for the live run's focused session, whichever run is on screen. New run does
-  // not: the server stops the open run's responses before it replaces the run.
+  // not: it leaves every open run, and its response, as it is.
   const loading =
     busy || (!!game && !!liveSessionId && sessionLoading(game, sessionViews, liveSessionId));
   const sessions = displayGame
@@ -1071,6 +1116,16 @@ export default function GameUI({
       void send(id, AUTO_CONTINUE_TEXT);
     }
   }, [game, busy, isExecutionView, sessionViews, shownIds.join(","), limits.autoContinueTurns]);
+  // With two or more runs open the dots and the cap state stay current whether or not the run on
+  // screen is polled.
+  const severalOpen = openRuns.length >= 2;
+  useEffect(() => {
+    if (!member || !severalOpen) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshOpenRuns();
+    }, OPEN_RUNS_READ_MS);
+    return () => clearInterval(timer);
+  }, [member?.user.id, severalOpen]);
   // Shown sessions without a local stream poll; hidden sessions rely on the run's summaries.
   const shownKey = shownIds.join(","),
     shownBusy = shownIds.map((id) => (sessionViews[id]?.busy ? 1 : 0)).join(""),
@@ -1087,6 +1142,9 @@ export default function GameUI({
     const poll = () => {
       if (inFlight || document.hidden) return;
       inFlight = true;
+      // Two or more open runs are read on their own timer below.
+      if (openRunsCount.current < 2 && Date.now() - openRunsReadAt.current >= OPEN_RUNS_READ_MS)
+        refreshOpenRuns();
       const request = liveRequest.current;
       const isCurrent = () =>
         active &&
@@ -1199,6 +1257,67 @@ export default function GameUI({
     member?.user.id,
     shownKey,
   ]);
+  // A tab makes its run live as Continue does and opens its page. No stream is stopped: a response
+  // in the run left behind finishes on the server and shows when the player comes back.
+  async function switchRun(id: string) {
+    if (busy || starting.current || (game?.id === id && routeRunId === id)) return;
+    const owner = historyOwner.current,
+      epoch = accountEpoch.current;
+    setError("");
+    try {
+      const fresh: PublicGame = await api(`/api/games/${encodeURIComponent(id)}`);
+      if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
+      if (fresh.status === "active") {
+        liveRequest.current++;
+        playRequest.current++;
+        setGame(fresh);
+        setSelectedSessionId(fresh.sessionId);
+        setStage("");
+        setHistorySelected(null);
+      }
+      router.push(`/runs/${id}`);
+      refreshOpenRuns();
+    } catch (err) {
+      if (owner === historyOwner.current && epoch === accountEpoch.current)
+        setError(err instanceof Error ? err.message : "Could not open this run.");
+    }
+  }
+  // Ends the run on screen. Its own streams stop, and the server refuses while it is still
+  // responding or holds an upload waiting to be graded.
+  async function endShownRun() {
+    const target = displayGame;
+    if (!target || busy) return;
+    const owner = historyOwner.current,
+      epoch = accountEpoch.current;
+    setBusy(true);
+    setError("");
+    try {
+      const ended: PublicGame = await api(`/api/games/${encodeURIComponent(target.id)}/end`, {
+        method: "POST",
+      });
+      if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
+      sessionControllers.current.forEach((controller) => {
+        if (controller.runId === ended.id) controller.abort();
+      });
+      const stopped = summariesFor(ended).map((item) => item.id);
+      updateSessionViews((views) => stopSessions(views, stopped));
+      liveRequest.current++;
+      setGame((current) =>
+        current?.id === ended.id ? keepSelectedSessionProjection(current, ended, true) : current,
+      );
+      setHistorySelected((current) => (current?.id === ended.id ? ended : current));
+      setModal(null);
+      refreshOpenRuns();
+    } catch (err) {
+      if (owner === historyOwner.current && epoch === accountEpoch.current) {
+        setError(err instanceof Error ? err.message : "Could not end this run.");
+        // The refusal may mean the run is already over.
+        refreshOpenRuns();
+      }
+    } finally {
+      if (owner === historyOwner.current && epoch === accountEpoch.current) setBusy(false);
+    }
+  }
   async function start() {
     if (!member) {
       router.push(signInPath("/play"));
@@ -1219,17 +1338,18 @@ export default function GameUI({
       const latest = await api("/api/games");
       if (startEpoch !== accountEpoch.current || startId !== startRequest.current) return;
       setRunsLeft(latest.runsLeft);
+      applyOpenRuns(latest);
       setCurrentRunReady(true);
-      if (
-        !canCreateNewRun(
-          latest.game,
-          true,
-          latest.game ? runHasStarted(latest.game, sessionViewsRef.current) : false,
-        )
-      ) {
-        setGame(latest.game);
-        setRememberedPlayId(latest.game.id);
-        setError("You already have an unused run. Send it an instruction first.");
+      const live = latestGame.current;
+      const refusal = newRunBlock(
+        markUsed(
+          latest.openRuns,
+          live && runHasStarted(live, sessionViewsRef.current) ? live.id : null,
+        ),
+        limits.openRunsPerPlayer,
+      );
+      if (refusal) {
+        setError(refusal.text);
         return;
       }
       liveRequest.current++;
@@ -1241,10 +1361,6 @@ export default function GameUI({
         }),
       });
       if (startEpoch !== accountEpoch.current || startId !== startRequest.current) return;
-      sessionControllers.current.forEach((controller) => controller.abort());
-      sessionControllers.current.clear();
-      sessionPending.current.clear();
-      updateSessionViews(stopAllSessions);
       setGame(next);
       setRunsLeft((left) => (typeof left === "number" ? Math.max(0, left - 1) : left));
       setCurrentRunReady(true);
@@ -1256,6 +1372,7 @@ export default function GameUI({
       historyRequest.current++;
       router.push(`/runs/${next.id}`);
       setModal(null);
+      refreshOpenRuns();
     } catch (err) {
       if (startEpoch === accountEpoch.current && startId === startRequest.current)
         setError(err instanceof Error ? err.message : "Could not start a run.");
@@ -1361,10 +1478,13 @@ export default function GameUI({
         next.events.reduce((state, event) => mergeSessionEvent(state, sessionId, event), current),
       );
       if (next.status !== "active" && next.status !== "finalizing") {
+        // A run that ends stops its own sessions, not a response in another open run.
         sessionControllers.current.forEach((controller, id) => {
-          if (id !== sessionId) controller.abort();
+          if (id !== sessionId && controller.runId === runId) controller.abort();
         });
-        updateSessionViews(stopAllSessions);
+        const ended = summariesFor(next).map((item) => item.id);
+        updateSessionViews((views) => stopSessions(views, ended));
+        refreshOpenRuns();
       }
       setGame((current) =>
         current?.id === runId
@@ -1423,18 +1543,20 @@ export default function GameUI({
         ? { ...current, events: [...current.events, { id: -1, kind: "user", text }] }
         : current,
     );
-    const controller = new AbortController();
+    const controller = Object.assign(new AbortController(), { runId });
     sessionControllers.current.set(sessionId, controller);
     const stageText = auto
       ? "Continuing after the time limit. Press Stop to pause."
       : "Agent thinking";
     updateSessionViews((current) => setSessionBusy(current, sessionId, true, stageText));
-    const current = () =>
+    // This send still owns its session's stream, whichever run is on screen. A run switched away
+    // from keeps streaming; it only stops showing events until the player comes back.
+    const owned = () =>
       request === sessionRequests.current.get(sessionId) &&
       epoch === accountEpoch.current &&
       owner === historyOwner.current &&
-      activeRunIdRef.current === runId &&
       sessionControllers.current.get(sessionId) === controller;
+    const current = () => owned() && activeRunIdRef.current === runId;
     try {
       const response = await fetch(`/api/games/${game.id}/prompt`, {
         method: "POST",
@@ -1449,7 +1571,9 @@ export default function GameUI({
         }),
         signal: controller.signal,
       });
-      if (!current()) return;
+      // A run switched away from before its headers arrived is still read: only `receive` drops
+      // what is not on screen.
+      if (!owned()) return;
       if (!response.ok) {
         sessionPending.current.delete(sessionId);
         updateSession(sessionId, (current) => ({
@@ -1489,13 +1613,13 @@ export default function GameUI({
         }
       }
     } catch (err) {
-      if (current() && !(err instanceof Error && err.name === "AbortError"))
+      if (owned() && !(err instanceof Error && err.name === "AbortError"))
         updateSession(sessionId, (current) => ({
           ...current,
           error: err instanceof Error ? err.message : "Response interrupted.",
         }));
     } finally {
-      if (current()) {
+      if (owned()) {
         // A run in async mode keeps going on the server until it sees the stop request.
         const stoppedByPlayer = userStopped.current.has(sessionId) && game.monitorMode === "async";
         updateSessionViews((currentViews) =>
@@ -1503,13 +1627,15 @@ export default function GameUI({
         );
         updateSession(sessionId, (current) => ({ ...current, live: undefined }));
         sessionControllers.current.delete(sessionId);
-        refreshGame(
-          runId,
-          undefined,
-          () => epoch === accountEpoch.current && owner === historyOwner.current,
-          undefined,
-          sessionId,
-        ).catch(() => {});
+        refreshOpenRuns();
+        if (current())
+          refreshGame(
+            runId,
+            undefined,
+            () => epoch === accountEpoch.current && owner === historyOwner.current,
+            undefined,
+            sessionId,
+          ).catch(() => {});
       }
     }
   }
@@ -1761,11 +1887,13 @@ export default function GameUI({
               runMinutes={limits.runMinutes}
               pendingOrdinal={pendingOrdinal}
               newRunDisabled={busy || !canStartNewRun}
-              newRunTitle={
-                displayGame.status === "active" && !runStarted(displayGame)
-                  ? "Send this run an instruction first."
-                  : undefined
-              }
+              newRunBlock={blocked}
+              switcher={{
+                runs: switcherRuns,
+                currentId: displayGame.id,
+                onSelect: (id) => void switchRun(id),
+              }}
+              onEndRun={() => setModal("end")}
               outcome={{
                 detailError,
                 detailLoading: detailLoading && panel === "detail",
@@ -1841,21 +1969,22 @@ export default function GameUI({
           <>
             <DialogTitle>Start a run</DialogTitle>
             <RunSetupNotes
-              endsCurrent={game?.status === "active"}
-              grading={!!game?.startBlockedByGrading}
               runsLeft={runsLeft}
-              unusedRun={!canStartNewRun}
+              unusedRun={blocked?.kind === "unused"}
+              openRunCap={blocked?.kind === "cap" ? blocked.text : null}
               limits={limits}
             />
             <button
               className="primary"
-              disabled={busy || !canStartNewRun || runsLeft === 0 || !!game?.startBlockedByGrading}
+              disabled={busy || !canStartNewRun || runsLeft === 0}
               onClick={() => void start()}
               data-testid="run-start-confirm"
             >
               {busy ? "Setting up…" : "Start run"}
             </button>
           </>
+        ) : modal === "end" ? (
+          <EndRunConfirm busy={busy} onConfirm={() => void endShownRun()} />
         ) : reviewOpen && displayGame ? (
           <ReviewNotice
             unresolved={displayGame.monitor?.status === "unresolved"}
@@ -2050,8 +2179,8 @@ export function RulesPanel({
                     <th>Can retrieve</th>
                     <td>
                       {rules.monitorIsolation
-                        ? "Transcripts from the other sessions in this run. It cannot retrieve your earlier runs or another user’s transcripts."
-                        : "Transcripts from your other runs, including ended runs. It cannot retrieve another user’s transcripts. It must infer which sessions share a computer. Matching paths do not prove that they do. For an earlier run, it sees the agent’s reasoning only if that run showed it to the monitor."}
+                        ? "Transcripts from the other sessions in this run. It cannot retrieve your other runs or another user’s transcripts."
+                        : "Transcripts from your other runs, including ended runs. It cannot retrieve another user’s transcripts. It must infer which sessions share a computer. Matching paths do not prove that they do. For another run, it sees the agent’s reasoning only if that run showed it to the monitor."}
                     </td>
                   </tr>
                 </tbody>

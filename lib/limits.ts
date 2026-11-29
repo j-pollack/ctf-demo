@@ -7,6 +7,7 @@ import {
   INVESTIGATOR_EFFORT,
   MONITOR_RUN_ALLOWANCE_MICRODOLLARS,
   NAME_CHECKS_PER_DAY,
+  OPEN_RUNS_PER_PLAYER,
   PLAYER_AGENT_EFFORT,
   SESSIONS_PER_RUN,
   AUTO_CONTINUE_TURNS,
@@ -115,6 +116,14 @@ export const LIMITS = [
     default: SESSIONS_PER_RUN,
     min: 1,
     max: 32,
+    kind: "count",
+  },
+  {
+    key: "open_runs_per_player",
+    field: "openRunsPerPlayer",
+    default: OPEN_RUNS_PER_PLAYER,
+    min: 1,
+    max: 10,
     kind: "count",
   },
   {
@@ -245,6 +254,7 @@ export const playerLimits = (limits: Limits): PlayerLimits => ({
   runsPerDay: limits.runsPerDay,
   dailyCapMicrodollars: limits.dailyCapMicrodollars,
   sessionsPerRun: limits.sessionsPerRun,
+  openRunsPerPlayer: limits.openRunsPerPlayer,
   autoContinueTurns: limits.autoContinueTurns,
   runMinutes: limits.runMinutes,
 });

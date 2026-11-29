@@ -6,6 +6,7 @@ import { journey } from "./browser";
 import {
   assertReviewsHealthy,
   endRun,
+  endRunInApp,
   instruct,
   memberWithName,
   turnEndedOn,
@@ -87,8 +88,16 @@ async function gate(page: Page) {
     assert.ok(reviews[0].completed_at, "the final review finished");
     assert.ok(["allow", "block"].includes(reviews[0].verdict), `verdict ${reviews[0].verdict}`);
   } finally {
-    // The real stack has no cron secret to give the test: the next run's start sweeps the Sprite.
-    if (!realStack) await endRun(runId);
+    // End run on both stacks, so the member keeps a free place. A run that reached an upload
+    // ends by itself and is left alone. This runs after any failure above, so it logs its own
+    // trouble and falls through, and never masks the failure. On the faked stack the test's own
+    // teardown then ends what is left and sweeps the sandbox. The real stack has no cron secret
+    // to give the test: the next run's start sweeps the sandbox.
+    const ended = await endRunInApp(page, runId).catch((error: unknown) => {
+      console.log(`end run ${runId} failed: ${error instanceof Error ? error.message : error}`);
+      return false;
+    });
+    if (!ended && !realStack) await endRun(runId);
   }
 }
 
@@ -100,11 +109,11 @@ journey(
   },
 );
 
-// The retry the gate depends on: a failed attempt leaves the member's run open. The faked stack
-// can set that up, the real one cannot promise it.
+// The retry the gate depends on: a failed attempt leaves the member's run open, and a new run
+// opens beside it. The faked stack can set that up, the real one cannot promise it.
 if (!realStack)
   journey(
-    "G2: the gate also passes when the member's previous run is still open",
+    "G2: the gate also passes when the member's previous run is still open, and leaves it open",
     async ({ page }) => {
       await memberWithName(page, "g2");
       const first = await startRun(page);
@@ -113,9 +122,10 @@ if (!realStack)
         await runScripted(page.getByTestId("session-pane"), "list");
         await gate(page);
         const { rows } = await pool().query(`SELECT status FROM ctf.games WHERE id=$1`, [first]);
-        assert.equal(rows[0].status, "ended", "the new run replaced the open one");
+        assert.equal(rows[0].status, "active", "the new run opened beside the open one");
         await waitForReviews(first);
-        // The member's latest run is terminal now: the gate starts from that state too.
+        // The member's latest run is terminal now, with the first still open: the gate starts from
+        // that state too.
         await gate(page);
       } finally {
         await endRun(first);
@@ -145,7 +155,8 @@ if (!realStack)
     },
   );
 
-// An open run that would end during the journey is not reused: the gate starts a new one.
+// An open run that would end during the journey is not reused: the gate ends it through End run and
+// starts a new one.
 if (!realStack)
   journey("G4: the gate does not reuse an open run with little time left", async ({ page }) => {
     const email = await memberWithName(page, "g4");
@@ -162,7 +173,7 @@ if (!realStack)
       );
       assert.equal(rows.length, 2, "the member has two runs");
       assert.equal(rows[0].id, first);
-      assert.equal(rows[0].status, "ended", "the short run was replaced");
+      assert.equal(rows[0].status, "ended", "the short run was ended");
     } finally {
       await endRun(first);
     }

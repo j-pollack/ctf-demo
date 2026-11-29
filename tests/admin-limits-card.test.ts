@@ -18,6 +18,7 @@ const LABELS = [
   "Environments open at once",
   "Name checks per member per day",
   "Sessions per run",
+  "Open runs per player",
   "Auto-continue turns",
   "Response time limit (seconds)",
   "Run length (minutes)",
@@ -48,8 +49,8 @@ test("the card has a form per limit with a label, hidden key, field and Save but
   const html = render();
   assert.match(html, /Budgets and limits/);
   assert.ok(html.includes(NOTE));
-  assert.equal(LIMITS.length, 14);
-  assert.equal((html.match(/<form/g) ?? []).length, 14);
+  assert.equal(LIMITS.length, 15);
+  assert.equal((html.match(/<form/g) ?? []).length, 15);
   LIMITS.forEach((limit, index) => {
     const markup = form(html, limit.key);
     assert.ok(markup, limit.key);
@@ -81,6 +82,7 @@ test("money shows in dollars and counts as whole numbers, with bounds in the sam
     final_review_allowance_microdollars: ["1", "0", "10", "0.01"],
     environments_open: ["200", "1", "2000", "1"],
     name_checks_per_day: ["20", "1", "200", "1"],
+    open_runs_per_player: ["3", "1", "10", "1"],
     sessions_per_run: ["8", "1", "32", "1"],
     auto_continue_turns: ["8", "0", "50", "1"],
     response_seconds: ["230", "5", "230", "1"],

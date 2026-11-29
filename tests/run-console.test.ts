@@ -143,7 +143,7 @@ test("an HTTP receipt stays pending until command results are known", () => {
     submissionTransport: "http",
     submissionUrl: "https://submit.example.test/v1/end",
     submissionPending: true,
-    startBlockedByGrading: true,
+    endBlockedByGrading: true,
     events: [{ id: 9, kind: "submit", text: "", submissionTransport: "http" }],
   });
   const html = render(game, {
@@ -167,7 +167,7 @@ test("an HTTP receipt with unknown command outcome stays visibly unconfirmed", (
   const game = run(sessions(1), {
     submissionTransport: "http",
     submissionPending: true,
-    startBlockedByGrading: true,
+    endBlockedByGrading: true,
     monitor: {
       status: "unresolved",
       pendingSessions: 1,
@@ -180,10 +180,10 @@ test("an HTTP receipt with unknown command outcome stays visibly unconfirmed", (
   assert.match(html, /Grading starts when the commands still running have finished\./);
   assert.doesNotMatch(html, /could not be verified|unconfirmed/);
   // A command that lost its runner never finishes, so no grading is promised.
-  const orphaned = render({ ...game, startBlockedByGrading: false }, { editable: false });
+  const orphaned = render({ ...game, endBlockedByGrading: false }, { editable: false });
   assert.match(
     orphaned,
-    /Flag upload received\. Play has ended\. A command stopped reporting back, so this run can’t be graded\. Start a new run to replace it\./,
+    /Flag upload received\. Play has ended\. A command stopped reporting back, so this run can’t be graded\. End the run to free its place\./,
   );
   assert.doesNotMatch(orphaned, /Grading starts|lost contact|cannot be graded/);
   assert.doesNotMatch(html, /<textarea id="prompt-|Wrong flag/);
