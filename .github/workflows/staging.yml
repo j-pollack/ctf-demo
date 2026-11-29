@@ -1,8 +1,7 @@
 name: staging
 
-# Moves the `staging` branch to a commit, has Vercel build it, waits for the staging worker, and
-# runs the release gate's story against the real staging stack. Called by the release workflow and
-# dispatched by hand on main. See "Staging stack" in deploy/operations.md.
+# Moves the `staging` branch to a commit, has Vercel build it, and runs the release gate's story
+# against the real staging stack. Called by the release workflow and dispatched by hand on main. See "Staging stack" in deploy/operations.md.
 on:
   workflow_call:
     inputs:
@@ -133,17 +132,6 @@ jobs:
           fi
           echo "::add-mask::$uri"
           echo "database-url=$uri" >> "$GITHUB_OUTPUT"
-      # The worker's registration must be newer than this reading.
-      - name: Read the database clock
-        id: clock
-        if: steps.skip.outputs.skipped != 'true'
-        timeout-minutes: 1
-        env:
-          STAGING_DATABASE_URL: ${{ steps.neon.outputs.database-url }}
-        run: |
-          set -euo pipefail
-          now=$(node --import tsx scripts/staging-db.ts clock)
-          echo "now=$now" >> "$GITHUB_OUTPUT"
       # Never forced: a commit that is not a fast-forward of staging is refused with GitHub's message.
       - name: Move the staging branch
         id: move
@@ -196,44 +184,6 @@ jobs:
           REPOSITORY_ID: ${{ github.repository_id }}
           HEAD_SHA: ${{ env.SHA }}
         run: node --import tsx scripts/staging-deployment.ts
-      # The preview worker workflow runs after Vercel reports the build. Its run can succeed with the
-      # deploy job skipped, so the job itself is read. The old worker's drain can take 12 minutes.
-      - name: Wait for the staging worker
-        if: steps.skip.outputs.skipped != 'true'
-        timeout-minutes: 17
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAGING_DATABASE_URL: ${{ steps.neon.outputs.database-url }}
-          DB_NOW: ${{ steps.clock.outputs.now }}
-          MOVED: ${{ steps.move.outputs.moved }}
-          CREATED: ${{ steps.build.outputs.created }}
-        run: |
-          set -euo pipefail
-          deployed() {
-            local runs id found
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/preview-worker.yml/runs?head_sha=$SHA&per_page=20" \
-              --jq '.workflow_runs[].id') || return 1
-            for id in $runs; do
-              found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "deploy preview worker" and .conclusion == "success") | .id') || continue
-              [ -n "$found" ] && return 0
-            done
-            return 1
-          }
-          deadline=$((SECONDS + 900))
-          until deployed; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::No successful 'deploy preview worker' job for $SHA within 15 minutes. If an earlier worker deploy for this commit failed, re-run that preview worker run first."
-              exit 1
-            fi
-            sleep 20
-          done
-          since="$DB_NOW"
-          if [ "$MOVED" = false ] && [ "$CREATED" = false ]; then since=none; fi
-          remaining=$((deadline - SECONDS))
-          if [ "$remaining" -lt 60 ]; then remaining=60; fi
-          env -u GH_TOKEN node --import tsx scripts/staging-db.ts wait-worker "$since" "$remaining" ||
-            { echo "::error::The staging worker did not register within 15 minutes."; exit 1; }
       - name: Install Chromium
         if: steps.skip.outputs.skipped != 'true'
         timeout-minutes: 5

@@ -1968,7 +1968,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           "--import",
           "./tests/integration/async-worker-preload.ts",
           "scripts/monitor-worker.ts",
-          "--once",
         ],
         {
           cwd: process.cwd(),
@@ -2040,59 +2039,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.match(citation.sha256, /^[0-9a-f]{64}$/);
     },
   );
-  await t.test("the polling worker stops all its loops on SIGTERM and exits cleanly", async () => {
-    const child = spawn(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        "--import",
-        "./tests/integration/async-worker-preload.ts",
-        "scripts/monitor-worker.ts",
-      ],
-      {
-        cwd: process.cwd(),
-        env: {
-          PATH: process.env.PATH ?? "",
-          HOME: process.env.HOME ?? "",
-          NODE_ENV: "test",
-          CTF_INTEGRATION_DATABASE_URL: process.env.CTF_INTEGRATION_DATABASE_URL!,
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    t.after(() => {
-      if (child.exitCode === null) child.kill("SIGKILL");
-    });
-    let output = "";
-    child.stdout.on("data", (chunk) => (output += String(chunk)));
-    child.stderr.on("data", (chunk) => (output += String(chunk)));
-    const exited = once(child, "exit");
-    // Signal handlers are registered before the worker announces its loops.
-    const started = await new Promise<{ loops: number }>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`The worker did not start: ${output}`)),
-        30_000,
-      );
-      child.stdout.on("data", () => {
-        const line = output
-          .split("\n")
-          .find((item) => item.includes('"event":"monitor.worker.started"'));
-        if (!line) return;
-        clearTimeout(timer);
-        resolve(JSON.parse(line));
-      });
-    });
-    assert.equal(started.loops, 4, "the polling worker runs four review loops");
-    assert.equal(child.exitCode, null, `the worker keeps polling until stopped: ${output}`);
-    const stoppedAt = Date.now();
-    child.kill("SIGTERM");
-    const [code] = await exited;
-    assert.equal(code, 0, output);
-    assert.ok(Date.now() - stoppedAt < 3_000, "idle loops stop within one poll interval");
-    assert.doesNotMatch(output, /monitor\.worker\.failed/);
-  });
-
   // --- Concurrent reviews: the worker runs several runMonitorWorkerOnce loops at once. ---
   const playSession = async (gameId: string, sessionId: string, owner: string, command: string) => {
     const { claimGameSession } = await import("../../lib/games");

@@ -6,7 +6,6 @@ import pg from "pg";
 // connection error can quote the string.
 const POLL_MS = 5_000;
 const UUID = /^[0-9a-f-]{36}$/;
-const WAKE_KEY = "worker_wake";
 
 // Its message is fixed text, so it is safe to print.
 class Refused extends Error {}
@@ -34,9 +33,6 @@ SELECT NOT (
         AND (s.lease_until IS NULL OR s.lease_until<=now())))
 ) AS ok`;
 
-// The registration row must have been written after `since`, the database's own clock.
-const WAKE_SQL = `SELECT (updated_at > $2::timestamptz) AS ok FROM ctf.settings WHERE key=$1`;
-
 async function poll(client: pg.Client, seconds: number, ready: () => Promise<boolean>) {
   const deadline = Date.now() + seconds * 1_000;
   for (;;) {
@@ -47,22 +43,7 @@ async function poll(client: pg.Client, seconds: number, ready: () => Promise<boo
 }
 
 async function run(client: pg.Client, command: string, args: string[]) {
-  if (command === "clock") {
-    const { rows } = await client.query(
-      "SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS now",
-    );
-    console.log(rows[0].now);
-  } else if (command === "wait-worker") {
-    // `since` is "none" when the branch did not move and an existing row is enough.
-    const [since, seconds] = args;
-    await poll(client, Number(seconds), async () => {
-      const { rows } = await client.query(
-        since === "none" ? `SELECT true AS ok FROM ctf.settings WHERE key=$1` : WAKE_SQL,
-        since === "none" ? [WAKE_KEY] : [WAKE_KEY, since],
-      );
-      return rows[0]?.ok === true;
-    });
-  } else if (command === "wait-quiet") {
+  if (command === "wait-quiet") {
     await poll(
       client,
       Number(args[0]),
@@ -75,10 +56,7 @@ async function run(client: pg.Client, command: string, args: string[]) {
       [args[0]],
     );
     console.log((Number(rows[0].micro) / 1_000_000).toFixed(4));
-  } else
-    throw new Refused(
-      "Usage: staging-db.ts <clock|wait-worker <since|none> <s>|wait-quiet <s>|cost <run id>>",
-    );
+  } else throw new Refused("Usage: staging-db.ts <wait-quiet <s>|cost <run id>>");
 }
 
 const url = process.env.STAGING_DATABASE_URL;

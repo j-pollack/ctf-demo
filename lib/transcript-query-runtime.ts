@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createRequire } from "node:module";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export type SqlProjection = {
@@ -12,8 +13,11 @@ export type SqlResult =
   | { ok: true; rows: Record<string, unknown>[]; truncated: boolean }
   | { ok: false; error: string };
 
+// The child process loads this file from disk. Resolving from the working directory, not from
+// `import.meta.url`, keeps the bundler from swapping the call for a module id. next.config.ts ships
+// the package's files with the work route.
 const SQLITE_MODULE_URL = pathToFileURL(
-  createRequire(import.meta.url).resolve("@sqlite.org/sqlite-wasm"),
+  createRequire(join(process.cwd(), "package.json")).resolve("@sqlite.org/sqlite-wasm"),
 ).href;
 
 const CHILD_SOURCE = String.raw`

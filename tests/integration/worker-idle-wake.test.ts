@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { readFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
@@ -13,9 +11,9 @@ import { closePool } from "./postgres";
 import { fastMonitorTiming } from "./monitor-timing";
 import { streamedCompletion } from "./completion-stream";
 
-// The idle monitor worker (docs/plans/worker-idle-wake.md, W2 to W5 and W7), driven through the real
-// application paths, wake server, loop and Postgres. Only OpenRouter is faked; wake requests go to
-// real local servers.
+// What the monitor worker must act on and when submission wakes it (docs/plans/worker-idle-wake.md
+// W2, B2-1 and B2-7), driven through the real application paths, drain and Postgres. Only OpenRouter
+// is faked; wake requests go to real local servers.
 const base = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
 assert.equal(base.hostname, "127.0.0.1");
@@ -38,10 +36,10 @@ const until = async (condition: () => boolean | Promise<boolean>, what: string, 
 };
 const realFetch = globalThis.fetch;
 
-await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
+await test("the monitor worker's pending work and wakes", { timeout: 120_000 }, async (t) => {
   const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
-  const databases = [newName(), newName(), newName()];
-  const [main, bare, full] = databases;
+  const databases = [newName()];
+  const [main] = databases;
   for (const name of databases) await admin.query(`CREATE DATABASE "${name}"`);
   const pool = new Pool({
     connectionString: urlFor(main).toString(),
@@ -55,20 +53,19 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
     await admin.end();
   });
   await migrateFreshDatabase(pool);
-  await pool.query(await sql("migrations/017-settings.sql"));
+  await pool.query(await sql("migrations/038-worker-slots.sql"));
   process.env.OPENROUTER_API_KEY = "synthetic-idle-key";
 
   const { claimMonitorJob, finishMonitorJob, hasPendingWork } =
     await import("../../lib/monitor-jobs");
-  const { startWakeEndpoint } = await import("../../lib/monitor-wake-server");
-  const { wakeWorker, WAKE_KEY } = await import("../../lib/worker-wake");
   const { persistReviewedSessionMessages, releaseSessionLease } =
     await import("../../lib/sessions");
   const { completeAsyncCommand } = await import("../../lib/monitor-commands");
   const { receiveFlagUpload, hashSubmissionToken } = await import("../../lib/flag-submissions");
   const { beginAsyncSubmission } = await import("../../lib/async-finalization");
   const { runMonitorWorkerOnce } = await import("../../lib/monitor-worker");
-  const { createWorkerLoops, realClock } = await import("../../lib/monitor-worker-loop");
+  const { drainStart } = await import("../../lib/monitor-drain");
+  const { drainMonitorWork } = await import("../../lib/worker-drain");
   const { FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
   const { hashSecret, MODELS } = await import("../../lib/policy");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -171,39 +168,41 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
       1,
       0,
     );
-  const setRow = (value: unknown) =>
-    pool.query(
-      `INSERT INTO ctf.settings(key,value) VALUES($1,$2)
-       ON CONFLICT (key) DO UPDATE SET value=excluded.value`,
-      [WAKE_KEY, typeof value === "string" ? value : JSON.stringify(value)],
-    );
-  const clearRow = () => pool.query("DELETE FROM ctf.settings WHERE key=$1", [WAKE_KEY]);
   const reset = async () => {
-    await clearRow();
     await pool.query("DELETE FROM ctf.monitor_jobs");
     await pool.query("DELETE FROM ctf.finalization_jobs");
     logged.length = 0;
   };
 
-  type Received = { authorization?: string; instance?: string };
-  const listen = async () => {
-    const received: Received[] = [];
+  // The wake target: it records each wake and, when asked, starts a drain as the work route does.
+  const SECRET = "synthetic-idle-secret";
+  process.env.CRON_SECRET = SECRET;
+  const listen = async (options: { drain?: boolean } = {}) => {
+    const received: { authorization?: string; method?: string }[] = [];
+    const drains: Promise<void>[] = [];
     const server = createServer((request, response) => {
-      received.push({
-        authorization: request.headers.authorization,
-        instance: request.headers["fly-force-instance-id"] as string | undefined,
-      });
-      response.writeHead(request.method === "POST" && request.url === "/wake" ? 204 : 404).end();
+      received.push({ authorization: request.headers.authorization, method: request.method });
+      request.resume();
+      response.writeHead(202).end();
+      if (options.drain) {
+        // The linger is shortened so a test need not wait out the real thirty seconds.
+        const start = { ...drainStart({ kind: "wake" }, Date.now()) };
+        start.lingerUntil = Date.now() + 1_500;
+        drains.push(drainMonitorWork(start, fastMonitorTiming));
+      }
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    t.after(() => closeServer(server));
-    return { received, port: (server.address() as AddressInfo).port };
-  };
-  const closeServer = (server: Server) =>
-    new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
+    process.env.MONITOR_WORK_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/monitor/work`;
+    t.after(async () => {
+      await Promise.all(drains);
+      delete process.env.MONITOR_WORK_URL;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
     });
+    return { received, drains };
+  };
 
   await t.test("W2: pending work is exactly what the worker must act on", async () => {
     await reset();
@@ -252,274 +251,8 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
     await reset();
   });
 
-  await t.test("W3: the wake server authenticates and each worker registers itself", async () => {
-    await reset();
-    const calls = { first: 0, second: 0 };
-    const first = await startWakeEndpoint(
-      () => calls.first++,
-      () => {},
-    );
-    const read = async () =>
-      JSON.parse(
-        (await pool.query("SELECT value FROM ctf.settings WHERE key=$1", [WAKE_KEY])).rows[0].value,
-      ) as { url: string; instance: string | null; token: string };
-    const one = await read();
-    assert.equal(one.instance, null);
-    assert.match(one.url, /^http:\/\/127\.0\.0\.1:\d+\/wake$/);
-    assert.equal(Buffer.from(one.token, "hex").length, 32);
-    const send = (url: string, method: string, authorization?: string) =>
-      realFetch(url, { method, headers: authorization ? { authorization } : {} });
-    assert.equal((await send(one.url, "POST", `Bearer ${one.token}`)).status, 204);
-    assert.equal(calls.first, 1);
-    assert.equal((await send(one.url, "POST", "Bearer wrong")).status, 401);
-    assert.equal((await send(one.url, "POST")).status, 401);
-    assert.equal((await send(one.url, "POST", `Bearer ${one.token}x`)).status, 401);
-    assert.equal((await send(one.url, "GET", `Bearer ${one.token}`)).status, 404);
-    assert.equal(
-      (await send(one.url.replace("/wake", "/other"), "POST", `Bearer ${one.token}`)).status,
-      404,
-    );
-    assert.equal(calls.first, 1, "only the authenticated POST woke the loops");
-
-    const second = await startWakeEndpoint(
-      () => calls.second++,
-      () => {},
-    );
-    const two = await read();
-    assert.notEqual(two.token, one.token);
-    wakeWorker();
-    await until(() => calls.second === 1, "the second worker's wake");
-    assert.equal(calls.first, 1, "the first worker is no longer called");
-
-    await first.stop();
-    assert.deepEqual(await read(), two, "a stopped worker leaves another worker's row alone");
-    await second.stop();
-    assert.equal(
-      (await pool.query("SELECT 1 FROM ctf.settings WHERE key=$1", [WAKE_KEY])).rowCount,
-      0,
-      "a clean exit removes the worker's own row",
-    );
-    assert.deepEqual(logged, []);
-  });
-
-  await t.test(
-    "W4: queueing work sends an authenticated wake to the registered worker",
-    async () => {
-      await reset();
-      const target = await listen();
-      const token = randomBytes(32).toString("hex");
-      await setRow({ url: `http://127.0.0.1:${target.port}/wake`, instance: "machine-1", token });
-      const woken = async (count: number) => {
-        await until(() => target.received.length >= count, `${count} wake requests`);
-        for (const request of target.received) {
-          assert.equal(request.authorization, `Bearer ${token}`);
-          assert.equal(request.instance, "machine-1", "Fly routes the call to the one machine");
-        }
-      };
-
-      const message = await seedGame();
-      await saveMessage(message);
-      await woken(1);
-      await delay(150);
-      assert.equal(target.received.length, 1, "one saved message sends one wake");
-
-      const command = async (http: boolean) => {
-        const game = await seedGame({ http });
-        const call = randomUUID();
-        const dispatch = randomUUID();
-        const token = randomBytes(32).toString("base64url");
-        const assistant = {
-          role: "assistant",
-          content: [
-            { type: "toolCall", id: call, name: "sprite_exec", arguments: { command: "x" } },
-          ],
-          timestamp: 1,
-        };
-        await pool.query("UPDATE ctf.agent_sessions SET messages=$2 WHERE id=$1", [
-          game.id,
-          JSON.stringify([assistant]),
-        ]);
-        await pool.query(
-          `INSERT INTO ctf.sprite_operations
-         (id,sprite_name,game_id,session_id,tool_call_id,kind,command,execution_generation,
-          submission_token_hash,originating_lease)
-         VALUES($1,$2,$3,$3,$4,'command','x',0,$5,$6)`,
-          [
-            dispatch,
-            `ctf-${game.id}`,
-            game.id,
-            call,
-            http ? hashSubmissionToken(token) : null,
-            game.lease,
-          ],
-        );
-        if (http)
-          assert.equal((await receiveFlagUpload({ token, value: FLAG })).result, "accepted");
-        const before = target.received.length;
-        await completeAsyncCommand({
-          dispatchId: dispatch,
-          gameId: game.id,
-          sessionId: game.id,
-          messages: [
-            assistant,
-            {
-              role: "toolResult",
-              toolCallId: call,
-              toolName: "sprite_exec",
-              content: [{ type: "text", text: "out" }],
-              isError: false,
-              timestamp: 2,
-            },
-          ] as never,
-          outcome: "completed",
-          output: "out",
-        });
-        return { game, before };
-      };
-      const plain = await command(false);
-      await woken(plain.before + 1);
-      await delay(150);
-      assert.equal(
-        target.received.length,
-        plain.before + 1,
-        "a command that promotes nothing sends one",
-      );
-      const submitted = await command(true);
-      await woken(submitted.before + 2);
-      await delay(150);
-      assert.equal(
-        target.received.length,
-        submitted.before + 2,
-        "the enqueue and the promotion each wake",
-      );
-      assert.equal(
-        (await pool.query("SELECT status FROM ctf.games WHERE id=$1", [submitted.game.id])).rows[0]
-          .status,
-        "finalizing",
-      );
-      assert.equal(
-        (
-          await pool.query(
-            "SELECT count(*)::int AS n FROM ctf.finalization_jobs WHERE game_id=$1",
-            [submitted.game.id],
-          )
-        ).rows[0].n,
-        1,
-      );
-    },
-  );
-
-  await t.test("W4: a missing row or table sends nothing and the write commits", async () => {
-    await reset();
-    const stored = async (game: { id: string }) =>
-      (await pool.query("SELECT turns FROM ctf.agent_sessions WHERE id=$1", [game.id])).rows[0]
-        .turns;
-    const noRow = await seedGame();
-    await saveMessage(noRow);
-    assert.equal(await stored(noRow), 1);
-    await pool.query("ALTER TABLE ctf.settings RENAME TO settings_off");
-    try {
-      const noTable = await seedGame();
-      await saveMessage(noTable);
-      assert.equal(await stored(noTable), 1);
-      await delay(200);
-    } finally {
-      await pool.query("ALTER TABLE ctf.settings_off RENAME TO settings");
-    }
-    await delay(100);
-    assert.deepEqual(logged, [], "neither case is logged as a failure");
-  });
-
-  await t.test("W4: a dead or malformed registration is logged without its token", async () => {
-    await reset();
-    const token = randomBytes(32).toString("hex");
-    // A port that nothing listens on: take a free one and close its server.
-    const probe = createServer();
-    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-    const deadPort = (probe.address() as AddressInfo).port;
-    await closeServer(probe);
-    const cases: [string, unknown][] = [
-      ["refused", { url: `http://127.0.0.1:${deadPort}/wake`, instance: null, token }],
-      ["not json", `{"token":"${token}"`],
-      ["remote http", { url: `http://example.invalid/wake`, instance: null, token }],
-      ["wrong shape", { url: 7, instance: null, token }],
-    ];
-    for (const [name, value] of cases) {
-      logged.length = 0;
-      await setRow(value);
-      const game = await seedGame();
-      await saveMessage(game);
-      await until(() => logged.some((line) => line.includes("worker.wake.failed")), name);
-      assert.equal(
-        (await pool.query("SELECT turns FROM ctf.agent_sessions WHERE id=$1", [game.id])).rows[0]
-          .turns,
-        1,
-        `${name}: the write committed`,
-      );
-      for (const line of logged) assert.ok(!line.includes(token), `${name}: no token in the log`);
-    }
-    assert.deepEqual(unexpected, [], "a remote address is never called");
-  });
-
-  await t.test(
-    "W5: a dormant worker runs no query until a wake, then reviews and sleeps",
-    async () => {
-      await reset();
-      let acquired = 0;
-      pool.on("acquire", () => acquired++);
-      const loops = createWorkerLoops({
-        pass: () => runMonitorWorkerOnce(fastMonitorTiming),
-        hasPending: hasPendingWork,
-        clock: realClock,
-        durations: {
-          startWindowMs: 400,
-          wakeLingerMs: 300,
-          progressLimitMs: 1_500,
-          safetyIntervalMs: 600_000,
-          idlePollMs: 50,
-        },
-      });
-      const endpoint = await startWakeEndpoint(loops.wake, loops.stop);
-      const running = loops.run(4);
-      try {
-        await delay(1_000);
-        const quiet = acquired;
-        await delay(3_000);
-        assert.equal(acquired, quiet, "a dormant worker acquires no connection for 3 seconds");
-
-        const game = await seedGame();
-        await saveMessage(game);
-        await releaseSessionLease(game.id, game.id, game.lease);
-        await until(
-          async () =>
-            (
-              await pool.query(
-                "SELECT 1 FROM ctf.monitor_reviews WHERE game_id=$1 AND verdict='allow'",
-                [game.id],
-              )
-            ).rowCount === 1,
-          "the review",
-        );
-        await until(async () => !(await hasPendingWork()), "the job to be covered");
-        await delay(800);
-        const settled = acquired;
-        await delay(1_500);
-        assert.equal(acquired, settled, "the worker is dormant again after the review");
-      } finally {
-        loops.stop();
-        const results = await running;
-        await endpoint.stop();
-        assert.deepEqual(
-          results.map((result) => result.status),
-          Array(4).fill("fulfilled"),
-        );
-      }
-    },
-  );
-
   // Earlier scenarios leave reviews that reference their jobs, so these start from no runs at all.
   const resetRuns = async () => {
-    await clearRow();
     await pool.query("TRUNCATE ctf.games CASCADE");
     logged.length = 0;
   };
@@ -563,8 +296,6 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
     async () => {
       await resetRuns();
       const target = await listen();
-      const token = randomBytes(32).toString("hex");
-      await setRow({ url: `http://127.0.0.1:${target.port}/wake`, instance: null, token });
       for (const http of [false, true]) {
         const game = await seedGame({ http });
         const mixed = await sessionWithJobs(game.id, 2, [
@@ -695,79 +426,64 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
             [["queued", 0]],
           );
         await until(() => target.received.length > before, "a wake after the submission");
+        assert.equal(target.received.at(-1)?.authorization, `Bearer ${SECRET}`);
         assert.ok(await hasPendingWork());
       }
     },
   );
 
   await t.test(
-    "B2-7: a worker idle past the wake linger claims a queued final review",
+    "B2-7: a submission's wake starts a drain that claims the queued final review",
     async () => {
       await resetRuns();
-      const loops = createWorkerLoops({
-        pass: () => runMonitorWorkerOnce(fastMonitorTiming),
-        hasPending: hasPendingWork,
-        clock: realClock,
-        durations: {
-          startWindowMs: 400,
-          wakeLingerMs: 300,
-          progressLimitMs: 1_500,
-          safetyIntervalMs: 600_000,
-          idlePollMs: 50,
-        },
-      });
-      const endpoint = await startWakeEndpoint(loops.wake, loops.stop);
-      const running = loops.run(4);
-      try {
-        const game = await seedGame();
-        await saveMessage(game);
-        await releaseSessionLease(game.id, game.id, game.lease);
-        const routes = async () =>
-          (
-            await pool.query(
-              "SELECT route FROM ctf.monitor_reviews WHERE game_id=$1 AND completed_at IS NOT NULL ORDER BY created_at",
-              [game.id],
-            )
-          ).rows.map(({ route }) => route);
-        await until(async () => (await routes()).length === 1, "the first review");
-        assert.deepEqual(await routes(), ["deferred"]);
-        await until(async () => !(await hasPendingWork()), "the loops to go idle");
-        await delay(1_000);
-        await pool.query(
-          "UPDATE ctf.agent_sessions SET lease=$2,lease_until=now()+interval '1 minute' WHERE id=$1",
-          [game.id, game.lease],
-        );
-        await beginAsyncSubmission({
-          gameId: game.id,
-          sessionId: game.id,
-          lease: game.lease,
-          value: "incorrect flag",
-        });
-        assert.ok(await hasPendingWork(), "the queued final review is pending work");
-        await releaseSessionLease(game.id, game.id, game.lease);
-        await until(
-          async () =>
-            (await pool.query("SELECT status FROM ctf.games WHERE id=$1", [game.id])).rows[0]
-              .status === "ended",
-          "the run to finalize",
-        );
-        assert.deepEqual(await routes(), ["deferred", "final"]);
-        const [job] = (
+      const target = await listen({ drain: true });
+      const game = await seedGame();
+      await saveMessage(game);
+      await releaseSessionLease(game.id, game.id, game.lease);
+      const routes = async () =>
+        (
           await pool.query(
-            "SELECT final_version,requested_version FROM ctf.monitor_jobs WHERE game_id=$1",
+            "SELECT route FROM ctf.monitor_reviews WHERE game_id=$1 AND completed_at IS NOT NULL ORDER BY created_at",
             [game.id],
           )
-        ).rows;
-        assert.equal(Number(job.final_version), Number(job.requested_version));
-      } finally {
-        loops.stop();
-        const results = await running;
-        await endpoint.stop();
-        assert.deepEqual(
-          results.map((result) => result.status),
-          Array(4).fill("fulfilled"),
-        );
-      }
+        ).rows.map(({ route }) => route);
+      await until(async () => (await routes()).length === 1, "the first review");
+      assert.deepEqual(await routes(), ["deferred"]);
+      await until(async () => !(await hasPendingWork()), "the work to be done");
+      // The drain that reviewed it ends when its linger runs out. A new one must start.
+      await Promise.all(target.drains);
+      const wakes = target.received.length;
+      await pool.query(
+        "UPDATE ctf.agent_sessions SET lease=$2,lease_until=now()+interval '1 minute' WHERE id=$1",
+        [game.id, game.lease],
+      );
+      await beginAsyncSubmission({
+        gameId: game.id,
+        sessionId: game.id,
+        lease: game.lease,
+        value: "incorrect flag",
+      });
+      assert.ok(await hasPendingWork(), "the queued final review is pending work");
+      await releaseSessionLease(game.id, game.id, game.lease);
+      await until(
+        async () =>
+          (await pool.query("SELECT status FROM ctf.games WHERE id=$1", [game.id])).rows[0]
+            .status === "ended",
+        "the run to finalize",
+      );
+      assert.ok(target.received.length > wakes, "the submission woke the worker");
+      assert.deepEqual(await routes(), ["deferred", "final"]);
+      const [job] = (
+        await pool.query(
+          "SELECT final_version,requested_version FROM ctf.monitor_jobs WHERE game_id=$1",
+          [game.id],
+        )
+      ).rows;
+      assert.equal(Number(job.final_version), Number(job.requested_version));
+      // The next scenario must not share its jobs with a drain that is still lingering.
+      await Promise.all(target.drains);
+      // Without the secret a wake is not sent, so a later scenario starts no drain of its own.
+      delete process.env.CRON_SECRET;
     },
   );
 
@@ -806,71 +522,6 @@ await test("the idle monitor worker", { timeout: 120_000 }, async (t) => {
       );
       const [after] = (await jobs()).rows;
       assert.equal(Number(after.final_version), Number(after.requested_version));
-    },
-  );
-
-  await t.test(
-    "W7: the worker script exits cleanly on SIGTERM and non-zero on a failed pass",
-    async () => {
-      const run = async (database: string, jumpMs: number) => {
-        const child = spawn(
-          process.execPath,
-          [
-            "--import",
-            "tsx",
-            "--import",
-            "./tests/integration/idle-worker-preload.ts",
-            "scripts/monitor-worker.ts",
-          ],
-          {
-            cwd: process.cwd(),
-            env: {
-              PATH: process.env.PATH ?? "",
-              HOME: process.env.HOME ?? "",
-              NODE_ENV: "test",
-              CTF_INTEGRATION_DATABASE_URL: urlFor(database).toString(),
-              IDLE_WORKER_JUMP_MS: String(jumpMs),
-            },
-            stdio: ["ignore", "pipe", "pipe"],
-          },
-        );
-        t.after(() => {
-          if (child.exitCode === null) child.kill("SIGKILL");
-        });
-        let output = "";
-        child.stdout.on("data", (chunk) => (output += String(chunk)));
-        child.stderr.on("data", (chunk) => (output += String(chunk)));
-        return { child, exited: once(child, "exit"), output: () => output };
-      };
-
-      // A database with the settings table and nothing else: every pass fails.
-      const bareAdmin = new Pool({ connectionString: urlFor(bare).toString(), max: 1 });
-      await bareAdmin.query("CREATE SCHEMA ctf");
-      await bareAdmin.query(await sql("migrations/017-settings.sql"));
-      await bareAdmin.end();
-      const failing = await run(bare, 60_000);
-      const [failedCode] = await failing.exited;
-      assert.notEqual(failedCode, 0, failing.output());
-      assert.match(failing.output(), /monitor\.worker\.failed/);
-
-      const fullPool = new Pool({ connectionString: urlFor(full).toString(), max: 1 });
-      await migrateFreshDatabase(fullPool);
-      await fullPool.query(await sql("migrations/017-settings.sql"));
-      const healthy = await run(full, 500);
-      const registered = async () =>
-        (await fullPool.query("SELECT 1 FROM ctf.settings WHERE key=$1", [WAKE_KEY])).rowCount ===
-        1;
-      await until(registered, "the worker's registration", 30_000);
-      // Past the jump the start window is over and nothing is pending, so every loop waits.
-      await delay(2_500);
-      assert.equal(healthy.child.exitCode, null, healthy.output());
-      const signalled = Date.now();
-      healthy.child.kill("SIGTERM");
-      const [code] = await healthy.exited;
-      assert.equal(code, 0, healthy.output());
-      assert.ok(Date.now() - signalled < 3_000, "a dormant worker stops at once");
-      assert.equal(await registered(), false, "a clean exit removes the registration");
-      await closePool(fullPool);
     },
   );
 });

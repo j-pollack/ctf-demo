@@ -1,68 +1,53 @@
-import { db } from "./db";
+import { publicOrigin } from "./flag-submission-protocol";
 
-export const WAKE_KEY = "worker_wake";
-const WAKE_TIMEOUT_MS = 2_000;
-const UNDEFINED_TABLE = "42P01";
+const WAKE_TIMEOUT_MS = 5_000;
+const WORK_PATH = "/api/monitor/work";
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-// Its message is safe to log: it never carries the registration.
+// Its message is safe to log: it never carries the secret or the target.
 class WakeFailure extends Error {}
 
-export type WakeRegistration = { url: string; instance: string | null; token: string };
-
-export function parseRegistration(value: string): WakeRegistration | null {
-  let parsed: unknown;
+// MONITOR_WORK_URL is for e2e and local development. Otherwise the app's public origin: a preview
+// wakes its branch alias. https only, or http on a loopback address.
+function wakeTarget(): URL {
+  let target: URL;
   try {
-    parsed = JSON.parse(value);
+    target = new URL(process.env.MONITOR_WORK_URL || `${publicOrigin()}${WORK_PATH}`);
   } catch {
-    return null;
+    throw new WakeFailure("unconfigured");
   }
-  if (typeof parsed !== "object" || parsed === null) return null;
-  const { url, instance, token } = parsed as Record<string, unknown>;
-  if (typeof url !== "string" || typeof token !== "string" || !token) return null;
-  if (instance !== null && typeof instance !== "string") return null;
-  try {
-    const target = new URL(url);
-    const local = target.protocol === "http:" && target.hostname === "127.0.0.1";
-    if (target.protocol !== "https:" && !local) return null;
-  } catch {
-    return null;
-  }
-  return { url, instance, token };
+  if (
+    target.protocol !== "https:" &&
+    !(target.protocol === "http:" && LOOPBACK_HOSTS.has(target.hostname))
+  )
+    throw new WakeFailure("unconfigured");
+  return target;
 }
 
-async function sendWake() {
-  let value: string | undefined;
-  try {
-    ({
-      rows: [{ value } = { value: undefined }],
-    } = await db.query<{ value: string }>("SELECT value FROM ctf.settings WHERE key=$1", [
-      WAKE_KEY,
-    ]));
-  } catch (error) {
-    if ((error as { code?: string }).code === UNDEFINED_TABLE) return;
-    throw error;
-  }
-  if (value === undefined) return;
-  const registration = parseRegistration(value);
-  if (!registration) throw new WakeFailure("malformed");
-  const headers: Record<string, string> = { authorization: `Bearer ${registration.token}` };
-  if (registration.instance) headers["fly-force-instance-id"] = registration.instance;
-  const response = await fetch(registration.url, {
+async function sendWake(progressAt?: number) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret) throw new WakeFailure("unconfigured");
+  const target = wakeTarget();
+  const response = await fetch(target, {
     method: "POST",
-    headers,
-    // A redirect could point the request at a host the URL check never saw.
+    headers: {
+      authorization: `Bearer ${secret}`,
+      ...(progressAt !== undefined && { "content-type": "application/json" }),
+    },
+    body: progressAt === undefined ? undefined : JSON.stringify({ progressAt }),
+    // A redirect could point the request, with its secret, at a host the URL check never saw.
     redirect: "manual",
     signal: AbortSignal.timeout(WAKE_TIMEOUT_MS),
   });
   await response.body?.cancel();
-  if (response.status !== 204) throw new WakeFailure(`status ${response.status}`);
+  if (response.status !== 202) throw new WakeFailure(`status ${response.status}`);
 }
 
-// Tells the monitor worker that work was queued. It never rejects and never touches the caller's
-// transaction: a worker that is already polling needs no wake, and one that misses it still runs
-// its safety pass. Callers inside a transaction or a long response do not await it.
-export function wakeWorker(): Promise<void> {
-  return sendWake().catch((error: unknown) => {
+// Tells the monitor worker that work was queued, or, with `progressAt`, that a drain ended with
+// work left. It never rejects and never touches the caller's transaction: a wake that is lost is
+// caught by the cron pass. Callers inside a transaction or a long response do not await it.
+export function wakeWorker({ progressAt }: { progressAt?: number } = {}): Promise<void> {
+  return sendWake(progressAt).catch((error: unknown) => {
     const cause = (error as { cause?: { code?: string } }).cause?.code;
     const reason = error instanceof WakeFailure ? error.message : (cause ?? (error as Error).name);
     console.error(JSON.stringify({ event: "worker.wake.failed", reason }));

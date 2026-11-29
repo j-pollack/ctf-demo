@@ -256,18 +256,24 @@ test("Flag route accepts bounded live capabilities only", { timeout: 30_000 }, a
   const wakes: string[] = [];
   const wakeServer = createServer((request, response) => {
     wakes.push(String(request.headers.authorization));
-    response.writeHead(204).end();
+    response.writeHead(202).end();
   });
   await new Promise<void>((resolve) => wakeServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => wakeServer.close());
   const wakePort = (wakeServer.address() as { port: number }).port;
-  await pool.query("INSERT INTO ctf.settings(key,value) VALUES('worker_wake',$1)", [
-    JSON.stringify({
-      url: `http://127.0.0.1:${wakePort}/wake`,
-      instance: null,
-      token: "wake-token",
-    }),
-  ]);
+  const wakeEnv = {
+    CRON_SECRET: "wake-token",
+    MONITOR_WORK_URL: `http://127.0.0.1:${wakePort}/work`,
+  };
+  const wakeEnvBefore = Object.fromEntries(
+    Object.keys(wakeEnv).map((key) => [key, process.env[key]]),
+  );
+  Object.assign(process.env, wakeEnv);
+  t.after(() => {
+    wakeServer.close();
+    for (const [key, value] of Object.entries(wakeEnvBefore))
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+  });
   const uploadRun = async (commandStatus: "running" | "completed") => {
     const wakeGameId = randomUUID(),
       wakeSessionId = randomUUID(),

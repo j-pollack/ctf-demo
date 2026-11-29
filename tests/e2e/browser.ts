@@ -10,7 +10,6 @@ import {
   signInLink,
   takeServerFailures,
   takeViolations,
-  takeWorkerFailures,
   visitorHeaders,
 } from "./stack";
 
@@ -95,15 +94,12 @@ export function journey(name: string, body: (session: Session) => Promise<void>)
         expectedEvents,
         `the server logged failures: ${JSON.stringify(failures)}`,
       );
-      assert.deepEqual(takeWorkerFailures(), [], "the worker logged failures");
     } catch (error) {
       // Violations and failures this journey caused must not fail the next one.
       for (const violation of takeViolations())
         console.error(`${name}: server violation ${JSON.stringify(violation)}`);
       for (const failure of takeServerFailures())
         console.error(`${name}: server failure ${JSON.stringify(failure)}`);
-      for (const failure of takeWorkerFailures())
-        console.error(`${name}: worker failure ${JSON.stringify(failure)}`);
       if (!realStack) {
         mkdirSync(EVIDENCE, { recursive: true });
         await Promise.all(
