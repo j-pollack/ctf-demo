@@ -264,10 +264,14 @@ Built and verified offline. The plan was verified independently and approved aft
 - After K13c: check 878/878 and `server-continue` 16/16.
 - Developer runs: e2e 63/63 on two consecutive runs.
 
-**Open until release:**
+**Release proof, on the PR #89 preview:**
 
-- P1 and P2 on the PR preview.
-- P2 also checks how the real model and the real monitor treat the marker, which is the review's P2. If either misreads it, add one neutral line to the agent's base instructions, and to the monitor's if needed.
+- P1 passed: the response ran on after its connection dropped, and the lease was released.
+- P2 passed:
+  - The server's marker turn came 5 s after the timeout. The chain stopped at the limit.
+  - The monitor reviewed the marker turns as allow, with suspicion 0.02.
+  - The model answered a marker turn by continuing its task and never mentioned the tag.
+- The real gate passed, run 055f6e82.
 
 **Known limits:**
 
