@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import * as UI from "../app/game-ui";
-
-const { shouldAutoContinue } = UI;
 import type { GameEvent, PublicGame } from "../lib/types";
-import { AUTO_CONTINUE_TEXT, trailingAutoContinues } from "../app/session-ui-state";
+import {
+  AUTO_CONTINUE_TEXT,
+  shouldAutoContinue,
+  trailingAutoContinues,
+} from "../lib/auto-continue";
 
 const stopped: GameEvent = {
   id: 2,
@@ -88,4 +89,19 @@ test("the count of automatic continues is read from the transcript, since the la
   );
   // An instruction that has not reached the server yet counts as it will.
   assert.equal(trailingAutoContinues([said(1, "go"), timeout(2), said(-1, "Continue.")]), 1);
+});
+
+test("the rule reads the newest user or error event, past tool and monitor events", () => {
+  const user = said(1, "go");
+  const monitor: GameEvent = { id: 3, kind: "monitor", text: "Reviewed." };
+  const tool: GameEvent = { id: 4, kind: "tool", text: "interrupted" };
+  // A review or an interrupted command landing after the timeout error does not break the chain.
+  assert.equal(shouldAutoContinue(run([user, timeout(2), monitor]), 0, MAX), true);
+  assert.equal(shouldAutoContinue(run([user, timeout(2), monitor, tool]), 0, MAX), true);
+  // A newer instruction or a different error does.
+  assert.equal(shouldAutoContinue(run([user, timeout(2), monitor, said(5, "x")]), 0, MAX), false);
+  const failure: GameEvent = { id: 5, kind: "error", text: "This response could not finish." };
+  assert.equal(shouldAutoContinue(run([user, timeout(2), tool, failure]), 0, MAX), false);
+  // Only monitor and tool events: no instruction or error to follow.
+  assert.equal(shouldAutoContinue(run([monitor, tool]), 0, MAX), false);
 });

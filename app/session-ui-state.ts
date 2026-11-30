@@ -35,21 +35,6 @@ export type SessionUIState = {
 
 export type SessionUIMap = Record<string, SessionUIState>;
 
-// The text the page sends by itself when a response reaches its time limit.
-export const AUTO_CONTINUE_TEXT = "Continue.";
-
-// How many automatic continues the session's transcript shows since the last instruction that was
-// something else. The transcript is the one count every browser and every reload agrees on.
-export function trailingAutoContinues(events: readonly GameEvent[]): number {
-  let count = 0;
-  for (const event of events.toReversed()) {
-    if (event.kind !== "user") continue;
-    if (event.text !== AUTO_CONTINUE_TEXT) break;
-    count++;
-  }
-  return count;
-}
-
 // An instruction that did not go through returns to the field unless the player typed another.
 export const restoreDraft = (draft: string, sent: string) => (draft.trim() ? draft : sent);
 

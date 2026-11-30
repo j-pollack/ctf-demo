@@ -83,7 +83,7 @@ export function ticketState(
   if (run.gradingSoon) return "grading";
   if (working || run.responding) return "working";
   if (!run.used) return "new";
-  return run.disconnected ? "disconnected" : "waiting";
+  return "waiting";
 }
 
 // The ticket outcome of the run on screen, from the page's own copy, so a run that just left the
@@ -153,7 +153,6 @@ export function ticketRuns(
       used: started,
       responding: false,
       gradingSoon: live.endBlockedByGrading ?? false,
-      disconnected: false,
     },
     ...others,
   ];

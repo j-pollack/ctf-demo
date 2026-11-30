@@ -270,6 +270,7 @@ test("C6: after the stories no run is open and the Sprite directories are the un
 test("W1: the server knows where to send a wake, and the tests know the app's origin", () => {
   assert.equal(env("server").E2E_APP_ORIGIN, "http://127.0.0.1:3123");
   assert.equal(env("server").MONITOR_WORK_URL, "http://127.0.0.1:3123/api/monitor/work");
+  assert.equal(env("server").WAKE_ORIGIN, "http://127.0.0.1:3123");
   assert.equal(env("server").CRON_SECRET, env("test").CRON_SECRET);
   assert.equal(env("test").E2E_SERVER_LOG, SERVER_LOG);
 });

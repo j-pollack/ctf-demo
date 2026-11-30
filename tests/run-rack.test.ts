@@ -17,7 +17,6 @@ const open = (letter: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
-  disconnected: false,
   ...overrides,
 });
 const render = (
@@ -214,17 +213,6 @@ test("C5: a run whose upload waits for its commands shows grading soon with its 
   assert.deepEqual(states(render({ runs: [open("a", { gradingSoon: true, responding: true })] })), [
     "grading",
   ]);
-});
-
-test("C4: a run whose page closed shows stopped, and a working one does not", () => {
-  const html = render({ runs: [open("a", { disconnected: true })] });
-  assert.deepEqual(states(html), ["disconnected"]);
-  assert.match(tickets(html)[0], />Stopped: page closed</);
-  assert.doesNotMatch(html, /run-ticket-close"[^>]*disabled/);
-  assert.deepEqual(
-    states(render({ runs: [open("a", { disconnected: true })], workingIds: new Set([ID("a")]) })),
-    ["working"],
-  );
 });
 
 test("C6: a ticket that lists no open run shows its outcome, closeable and without a clock", () => {

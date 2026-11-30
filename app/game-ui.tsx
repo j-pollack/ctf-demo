@@ -75,8 +75,6 @@ import {
   applyRunFinalizingState,
   applySessionSnapshot,
   newSessionView,
-  trailingAutoContinues,
-  AUTO_CONTINUE_TEXT,
   pickSession,
   sessionLoading,
   isCurrentSessionCreateFence,
@@ -92,6 +90,7 @@ import {
   restoreDraft,
   type SessionUIMap,
 } from "@/app/session-ui-state";
+import { AUTO_CONTINUE_TEXT, shouldAutoContinue, trailingAutoContinues } from "@/lib/auto-continue";
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
@@ -106,20 +105,6 @@ const PAGE_TEST_IDS = {
   detail: "page-detail",
   play: "page-play",
 } as const;
-export function shouldAutoContinue(
-  run: Pick<PublicGame, "status" | "events"> | null,
-  autoUsed: number,
-  max: number,
-) {
-  return (
-    !!run &&
-    run.status === "active" &&
-    autoUsed < max &&
-    run.events.at(-1)?.kind === "error" &&
-    !!run.events.at(-1)?.resumable &&
-    !!run.events.at(-1)?.autoContinue
-  );
-}
 // Render `backticked` spans of plain text (the bug descriptions the agent also reads) as code.
 const inlineCode = (text: string) =>
   text.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));

@@ -12,7 +12,6 @@ const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
-  disconnected: false,
   ...overrides,
 });
 
