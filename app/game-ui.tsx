@@ -326,7 +326,9 @@ export default function GameUI({
   // The ticket the player clicked, until its run is on screen. The switch itself is a transition, so
   // the run on screen stays until the new one is ready.
   const [switching, startSwitch] = useTransition();
-  const [pendingRunId, setPendingRunId] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ id: string; request: number } | null>(null),
+    switchRequest = useRef(0),
+    fetching = useRef(false);
   const [busy, setBusy] = useState(false),
     [stage, setStage] = useState(""),
     [error, setError] = useState("");
@@ -419,7 +421,9 @@ export default function GameUI({
   const liveSessionId = game ? pickSession(game, selectedSessionId) : null;
   const selectedSessionRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(game?.id ?? null);
-  activeRunIdRef.current = game?.id ?? null;
+  useLayoutEffect(() => {
+    activeRunIdRef.current = game?.id ?? null;
+  }, [game?.id]);
   // A read that is already in flight must not overwrite a newer one, so each applies in turn.
   function applyOpenRuns(
     data: { openRuns?: OpenRun[]; tickets?: { id: string; state: TicketOutcome }[] },
@@ -1361,14 +1365,33 @@ export default function GameUI({
   // A tab makes its run live as Continue does and opens its page. No stream is stopped: a response
   // in the run left behind finishes on the server and shows when the player comes back.
   async function switchRun(id: string) {
-    if (busy || starting.current || (game?.id === id && routeRunId === id)) return;
-    const owner = historyOwner.current,
+    // A click on the run on screen takes back a switch that is still waiting.
+    if (game?.id === id && routeRunId === id) {
+      switchRequest.current++;
+      fetching.current = false;
+      setPending(null);
+      return;
+    }
+    if (busy || starting.current) return;
+    const request = ++switchRequest.current,
+      owner = historyOwner.current,
       epoch = accountEpoch.current;
+    // Only the latest click may open its run, and every way out of this one lets go of its look.
+    const latest = () =>
+      request === switchRequest.current &&
+      owner === historyOwner.current &&
+      epoch === accountEpoch.current;
+    const settle = () => {
+      if (request === switchRequest.current) fetching.current = false;
+      setPending((current) => (current?.request === request ? null : current));
+    };
     setError("");
-    setPendingRunId(id);
+    setPending({ id, request });
+    fetching.current = true;
     try {
       const fresh: PublicGame = await api(`/api/games/${encodeURIComponent(id)}`);
-      if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
+      if (request === switchRequest.current) fetching.current = false;
+      if (!latest()) return settle();
       // The state and the route commit together, so no frame shows the run that is not yet routed
       // to as a missing one. The views come first, so a first visit has them on its first render.
       startSwitch(() => {
@@ -1384,15 +1407,17 @@ export default function GameUI({
       });
       refreshOpenRuns();
     } catch (err) {
-      setPendingRunId(null);
-      if (owner === historyOwner.current && epoch === accountEpoch.current)
-        setError(err instanceof Error ? err.message : "Could not open this run.");
+      const mine = latest();
+      settle();
+      if (mine) setError(err instanceof Error ? err.message : "Could not open this run.");
     }
   }
   // The selected look settles on the run that arrived, and returns to the run on screen when the
-  // switch ended without it.
+  // switch ended without it. While a newer click still waits for its read, an earlier commit does
+  // not end its look.
   useEffect(() => {
-    if (pendingRunId && (routeRunId === pendingRunId || !switching)) setPendingRunId(null);
+    if (pending && (routeRunId === pending.id || (!switching && !fetching.current)))
+      setPending(null);
   }, [routeRunId, switching]);
   // Ends a run, which the player confirmed from its ticket. Its own streams stop, and the server
   // refuses while it is still responding or holds an upload waiting to be graded.
@@ -1907,7 +1932,7 @@ export default function GameUI({
       currentId={displayGame?.id ?? routeRunId}
       workingIds={workingRunIds}
       streamingRuns={streamingRuns}
-      pendingId={pendingRunId}
+      pendingId={pending?.id ?? null}
       outcomes={outcomes}
       shown={displayGame ? shownOutcome(displayGame) : null}
       limit={limits.openRunsPerPlayer}

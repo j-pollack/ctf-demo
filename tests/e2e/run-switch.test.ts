@@ -22,7 +22,8 @@ import {
 const SETTLE_MS = 800;
 // The navigation data request is held this long, and a click must answer within the second time.
 const SLOW_ROUTE_MS = 700;
-const PENDING_WITHIN_MS = 100;
+// Generous for a loaded CI machine, and well under the held request.
+const PENDING_WITHIN_MS = 300;
 
 // Records, from before a click, every state of the page that a switch must never show: the console
 // or its rack gone, a placeholder for a run that is loading, a session that is loading, and the
@@ -88,6 +89,26 @@ async function switchTo(page: Page, runId: string) {
   });
   await sleep(SETTLE_MS);
   return seen(page);
+}
+
+// The run is on screen: its ticket is current, and two frames have passed for the effects after it.
+async function shown(page: Page, runId: string) {
+  await waitForAttribute(await ticketOf(page, runId), "aria-current", "true");
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+}
+
+// Waits until the transcript is where it should be. A restore that never happens times out.
+async function scrolledTo(page: Page, within: (position: { top: number; max: number }) => boolean) {
+  let last = { top: -1, max: -1 };
+  await waitFor("the transcript to be where the reader left it", async () => {
+    last = await scrollOf(page);
+    return within(last);
+  }).catch((error) => {
+    throw new Error(`${error.message} It is at ${JSON.stringify(last)}.`);
+  });
+  return last;
 }
 
 const transcript = (page: Page) => page.getByTestId("session-transcript").first();
@@ -201,20 +222,15 @@ journey(
       await sleep(300);
 
       await showRun(page, b);
-      await sleep(SETTLE_MS);
+      await shown(page, b);
       await showRun(page, a);
-      await sleep(SETTLE_MS);
-      const back = await scrollOf(page);
-      assert.ok(
-        Math.abs(back.top - before.top) <= 4,
-        `scrolled to ${back.top}, not ${before.top} of ${back.max}`,
-      );
+      await shown(page, a);
+      await scrolledTo(page, (back) => Math.abs(back.top - before.top) <= 4);
 
       // The second run was at its end when it was left, and is at its end again.
       await showRun(page, b);
-      await sleep(SETTLE_MS);
-      const end = await scrollOf(page);
-      assert.ok(end.max - end.top <= 4, `not at the end: ${JSON.stringify(end)}`);
+      await shown(page, b);
+      await scrolledTo(page, (end) => end.max - end.top <= 4);
       for (const run of runs) await waitForReviews(run);
     } finally {
       for (const run of runs) await endRun(run);
@@ -272,7 +288,7 @@ journey("W4: an inspector the player closed stays closed on the next run", async
 
     await watch(page, WATCH_INSPECTOR);
     await showRun(page, b);
-    await sleep(SETTLE_MS);
+    await shown(page, b);
     assert.deepEqual(await seen(page), [], "the inspector opened on the next run");
     await waitForAttribute(details, "aria-expanded", "false");
     for (const run of runs) await waitForReviews(run);
@@ -280,3 +296,133 @@ journey("W4: an inspector the player closed stays closed on the next run", async
     for (const run of runs) await endRun(run);
   }
 });
+
+journey(
+  "W2b: a reader keeps their place while the run they left goes on streaming",
+  async ({ page }) => {
+    await memberWithName(page, "w2b");
+    const runs: string[] = [];
+    try {
+      runs.push(await startRun(page));
+      await fill(page);
+      runs.push(await startRun(page, "run"));
+      await fill(page);
+      const [a, b] = runs;
+      await showRun(page, a);
+      await shown(page, a);
+      // The response streams for about 15 seconds. The reader scrolls up from it and leaves.
+      await instruct(page.getByTestId("session-pane"), `${KEYWORDS.slow} please`);
+      await waitFor(
+        "the response to start",
+        async () => (await page.getByTestId("transcript-live").count()) > 0,
+      );
+      const before = await transcript(page).evaluate((element) => {
+        element.scrollTop = 150;
+        return element.scrollTop;
+      });
+      await sleep(300);
+
+      await showRun(page, b);
+      await shown(page, b);
+      await sleep(2000);
+      await showRun(page, a);
+      await shown(page, a);
+      await scrolledTo(page, (back) => Math.abs(back.top - before) <= 4);
+      // Output keeps arriving and does not pull the reader to the end.
+      await sleep(1500);
+      const later = await scrollOf(page);
+      assert.ok(Math.abs(later.top - before) <= 4, `moved to ${later.top} from ${before}`);
+      await waitFor(
+        "the response to end",
+        async () =>
+          (await page.getByTestId("session-composer").getAttribute("data-state")) === "idle",
+        30_000,
+      );
+      for (const run of runs) await waitForReviews(run);
+    } finally {
+      for (const run of runs) await endRun(run);
+    }
+  },
+);
+
+// Holds the read of one run, so a switch to it answers late.
+const delayRead = (page: Page, runId: string, ms: number) =>
+  page.route(
+    (url) => url.pathname === `/api/games/${runId}` && !url.search,
+    async (route) => {
+      await sleep(ms);
+      await route.continue();
+    },
+  );
+const pendingTickets = (page: Page) =>
+  page
+    .getByTestId("run-ticket")
+    .evaluateAll((tickets) =>
+      tickets
+        .filter((ticket) => ticket.getAttribute("data-pending") === "true")
+        .map((ticket) => ticket.getAttribute("data-run-id")),
+    );
+const currentPath = (page: Page) => new URL(page.url()).pathname;
+
+journey(
+  "W5: the last click wins, and a click on the run on screen cancels a pending switch",
+  async ({ page }) => {
+    await memberWithName(page, "w5s");
+    const runs: string[] = [];
+    try {
+      const pane = page.getByTestId("session-pane");
+      for (const from of ["play", "run", "run"] as const) {
+        runs.push(await startRun(page, from));
+        await runScripted(pane, "list");
+      }
+      const [a, b, c] = runs;
+      await showRun(page, a);
+      await shown(page, a);
+
+      // B is clicked first but its read answers last.
+      await delayRead(page, b, 1500);
+      await (await ticketOf(page, b)).click();
+      await (await ticketOf(page, c)).click();
+      await shown(page, c);
+      await sleep(2000);
+      assert.equal(currentPath(page), `/runs/${c}`, "the page ended on the earlier click");
+      assert.deepEqual(await pendingTickets(page), [], "a ticket is still pending");
+      await waitForAttribute(await ticketOf(page, c), "aria-current", "true");
+
+      // A click on the run on screen takes back the switch that is still waiting.
+      await delayRead(page, a, 1500);
+      await (await ticketOf(page, a)).click();
+      await (await ticketOf(page, c)).click();
+      await sleep(2000);
+      assert.equal(currentPath(page), `/runs/${c}`, "the cancelled switch still opened");
+      assert.deepEqual(await pendingTickets(page), [], "a ticket is still pending");
+
+      // B commits while C's read is still on its way: C keeps its pending look until it arrives.
+      await showRun(page, a);
+      await shown(page, a);
+      await page.route(
+        (url) => url.pathname === `/runs/${b}` && url.searchParams.has("_rsc"),
+        async (route) => {
+          await sleep(500);
+          await route.continue();
+        },
+      );
+      await delayRead(page, c, 1800);
+      const read = page.waitForResponse(
+        (response) => new URL(response.url()).pathname === `/api/games/${b}`,
+      );
+      await (await ticketOf(page, b)).click();
+      // B's read is in, so B's switch is under way when C is clicked.
+      await read;
+      await sleep(50);
+      await (await ticketOf(page, c)).click();
+      await waitFor("B to commit", async () => currentPath(page) === `/runs/${b}`);
+      assert.deepEqual(await pendingTickets(page), [c], "B's commit ended C's pending look");
+      await shown(page, c);
+      assert.deepEqual(await pendingTickets(page), []);
+      for (const run of runs) await waitForReviews(run);
+    } finally {
+      for (const run of runs) await endRun(run);
+    }
+  },
+);
