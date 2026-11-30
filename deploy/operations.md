@@ -132,7 +132,7 @@ done
 
 ## Staging stack and the staging check
 
-Staging is a second copy of the app with its own data, used to run one real game before a release. Its address is `https://ctf-demo-git-staging-jonathans-projects-4c8e1b72.vercel.app`. It is the Vercel preview of the git branch `staging`, with the Neon branch `preview/staging`. The Neon branch is a copy of production that was scrubbed once and is never refreshed. Its two rows in `ctf.settings` set `daily_cap_microdollars` to 2000000 and `runs_per_day` to 50.
+Staging is a second copy of the app with its own data, used to run one real game before a release. Its address is `https://ctf-demo-git-staging-gnobel-4c8e1b72.vercel.app`. The address contains the Vercel team's slug, so renaming the team changes it: then update the GitHub variable `STAGING_ORIGIN`, or the release waits for the old address and fails after 10 minutes. It is the Vercel preview of the git branch `staging`, with the Neon branch `preview/staging`. The Neon branch is a copy of production that was scrubbed once and is never refreshed. Its two rows in `ctf.settings` set `daily_cap_microdollars` to 2000000 and `runs_per_day` to 50.
 
 The workflow [staging](../.github/workflows/staging.yml) moves `staging` to a commit, asks Vercel for the build, and runs `npm run test:e2e:real` against the address. A failed attempt gets one retry after the member's runs have settled, with none creating, responding or waiting to be graded. The job summary lists both attempts with their duration, the `gate run` id and the run's cost from `ctf.inference`. Runs queue one at a time in the group `staging-stack`.
 
