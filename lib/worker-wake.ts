@@ -8,15 +8,15 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]"]);
 class WakeFailure extends Error {}
 
 // The URL a wake for `path` goes to. MONITOR_WORK_URL, for e2e and local development, replaces the
-// monitor's. Otherwise the origin is WAKE_ORIGIN when set, else the app's public origin: a preview
-// wakes its branch alias. https only, or http on a loopback address.
+// monitor's. Otherwise the origin is WAKE_ORIGIN when it is set and VERCEL_ENV is not, else the
+// app's public origin: a preview wakes its branch alias. https only, or http on a loopback address.
 function wakeTarget(path: string): URL {
   let target: URL;
   try {
     const override = path === WORK_PATH ? process.env.MONITOR_WORK_URL : undefined;
-    target = new URL(
-      override || `${process.env.WAKE_ORIGIN?.replace(/\/$/, "") || publicOrigin()}${path}`,
-    );
+    // WAKE_ORIGIN is for the browser stories. On Vercel the public origin is the only target.
+    const origin = process.env.VERCEL_ENV ? undefined : process.env.WAKE_ORIGIN?.replace(/\/$/, "");
+    target = new URL(override || `${origin || publicOrigin()}${path}`);
   } catch {
     throw new WakeFailure("unconfigured");
   }

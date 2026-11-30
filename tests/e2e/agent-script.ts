@@ -1,3 +1,4 @@
+import { AUTO_CONTINUE_TEXT } from "../../lib/auto-continue";
 import { smokeHttpUploadCall } from "../../scripts/smoke-contract";
 // The scripted agent's vocabulary, shared by the OpenRouter fake that issues a command and the
 // Sprite fake that answers it. A story puts one keyword in its instruction.
@@ -71,9 +72,9 @@ export const REPLIES: Record<string, Reply> = {
   [KEYWORDS.slow]: { text: SLOW_TEXT, wordMs: SLOW_WORD_MS },
 };
 
-// The text the page sends by itself when a response reaches its time limit. The agent answers it
-// as the last earlier instruction that carried a keyword.
-export const CONTINUE = "Continue.";
+// The marker a response that reached its time limit is continued with. The agent answers it as the
+// last earlier instruction that carried a keyword.
+export const CONTINUE = AUTO_CONTINUE_TEXT;
 
 export const AFTER_TOOL_TEXT = "The command finished.";
 

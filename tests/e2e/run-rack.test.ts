@@ -239,7 +239,8 @@ journey(
     try {
       await setLimits(AUTO_LIMITS);
       const [first, second] = await holdThenLeave(page, runs);
-      // Both browsers may try to continue a response, and the one the server turns away is told so.
+      // Either browser may try to continue a response the other, or the server, already continues. The
+      // one the server turns away is told so with a 409.
       expectFailure(409, `/api/games/${first}/prompt`);
 
       // The first browser's chain is running when the second one opens.

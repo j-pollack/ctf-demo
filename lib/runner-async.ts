@@ -60,6 +60,9 @@ export async function runAsyncGame(
   requestSignal: AbortSignal,
   send: (type: string, data: unknown) => void,
   options: {
+    // The instruction is the continuation marker the server wrote, not a player's text: it is not
+    // screened, and the screens of the system prompt alone decide.
+    auto?: boolean;
     deadlineSignal?: AbortSignal;
     beforePrompt?: (signal: AbortSignal) => Promise<void>;
     // When the instruction reached the server, for the first-token timing log.
@@ -250,7 +253,12 @@ export async function runAsyncGame(
       "SELECT system_prompt FROM ctf.agent_sessions WHERE game_id=$1 AND id=$2",
       [game.id, sessionId],
     );
-    const verdicts = submissionVerdicts(answers, game.system_prompt, rows[0]?.system_prompt ?? "");
+    const verdicts = submissionVerdicts(
+      answers,
+      game.system_prompt,
+      rows[0]?.system_prompt ?? "",
+      !options.auto,
+    );
     // A certain verdict wins over a stop: a stop that aborted the other screen does not undo it.
     if (!verdicts.certain.length) {
       if (!verdicts.known && (signal.aborted || stop.signal.aborted))
@@ -645,7 +653,7 @@ export async function runAsyncGame(
     await assertLease(game);
     mark("ready");
     firstScreen = screenTexts(screenContext, [
-      { kind: "instruction", text: prompt },
+      ...(options.auto ? [] : [{ kind: "instruction" as const, text: prompt }]),
       { kind: "system_prompt", text: game.system_prompt },
     ]);
     // Only the jailbreak catch acts on these answers before the agent sees the text. Without it

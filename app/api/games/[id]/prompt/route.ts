@@ -1,4 +1,5 @@
 import { afterResponse } from "@/lib/auth";
+import { AUTO_CONTINUE_TEXT, isContinueMarker } from "@/lib/auto-continue";
 import { currentLimits } from "@/lib/limits";
 import { currentAgentModel } from "@/lib/agent-model";
 import { claimGameSession, getGame } from "@/lib/games";
@@ -17,8 +18,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     checkOrigin(request);
     const user = await player(request),
       data = await body(request);
-    if (typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 8192)
+    // A page continuing a timed-out response names no text: only the server writes the marker.
+    const auto = data.auto === true;
+    if (
+      !auto &&
+      (typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 8192)
+    )
       throw new GameError("Enter an instruction of up to 8,192 characters.");
+    if (!auto && isContinueMarker(data.prompt as string))
+      throw new GameError("Enter an instruction of your own.");
+    const prompt = auto ? AUTO_CONTINUE_TEXT : (data.prompt as string);
     const limits = await currentLimits();
     const agent = publicAgentSettings(data, await currentAgentModel(), limits.agentEffort);
     const gameId = (await params).id;
@@ -69,7 +78,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const run = (async () => {
       const heartbeat = setInterval(() => send("heartbeat", null), 15000);
       try {
-        await runGame(game, data.prompt as string, responseDeadline, send, {
+        await runGame(game, prompt, responseDeadline, send, {
+          auto,
           deadlineSignal: responseDeadline,
           receivedAt,
         });

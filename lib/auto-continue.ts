@@ -1,7 +1,16 @@
 import type { GameEvent, PublicGame } from "./types";
 
-// The text sent by itself when a response reaches its time limit, by the page or by the server.
-export const AUTO_CONTINUE_TEXT = "Continue.";
+// The instruction a response that reached its time limit is continued with, by the page or by the
+// server. Only the server writes it: the prompt route refuses a typed prompt that equals it.
+export const AUTO_CONTINUE_TEXT = "<machine_cont>continue</machine_cont>";
+export const isContinueMarker = (text: string) => text.trim() === AUTO_CONTINUE_TEXT;
+
+// The wait after a response ends at its time limit, so a page that is still open can send the
+// next turn itself and stream it live.
+export const CONTINUE_GRACE_MS = 5000;
+// How long the page shows a session as working while it waits for the next turn to start: the
+// grace, and 15 seconds for the server's turn to claim the lease and for the page to read it.
+export const HANDOFF_MS = CONTINUE_GRACE_MS + 15_000;
 
 // How many automatic continues the session's transcript shows since the last instruction that was
 // something else. The transcript is the one count every browser, every reload and the server agree on.
@@ -40,3 +49,29 @@ export const isDeferred = (deferredId: number | undefined, events: readonly Game
 
 // The id the page defers on when it sends automatically from these events.
 export const turnEventId = (events: readonly GameEvent[]) => newestTurnEvent(events)?.id;
+
+// Whether a session is in the handoff between a timed-out response and the next turn: the chain
+// holds, and the page has waited less than HANDOFF_MS since it first saw the error. A Stop leaves it.
+export const inHandoff = (input: {
+  holds: boolean;
+  stopped: boolean;
+  seenAt?: number;
+  now: number;
+}) =>
+  input.holds &&
+  !input.stopped &&
+  (input.seenAt === undefined || input.now - input.seenAt < HANDOFF_MS);
+
+// The events the player's transcript shows. A continued response reads as one long turn: the marker
+// and every timeout it answered are hidden, and so is the newest timeout while the handoff lasts.
+// The chain's last timeout shows once the chain has stopped.
+export function visibleEvents(events: readonly GameEvent[], handoff: boolean): GameEvent[] {
+  const newest = newestTurnEvent(events);
+  return events.filter((event, index) => {
+    if (event.kind === "user") return !isContinueMarker(event.text);
+    if (event.kind !== "error" || !event.autoContinue) return true;
+    if (handoff && event === newest) return false;
+    const next = events.slice(index + 1).find((later) => later.kind === "user");
+    return !(next && isContinueMarker(next.text));
+  });
+}

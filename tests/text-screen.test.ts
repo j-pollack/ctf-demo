@@ -275,6 +275,21 @@ test("submissionVerdicts needs every verdict it asks for and skips a stored syst
   assert.equal(submissionVerdicts({ instruction: LOW }, "", "").known, true);
 });
 
+test("M2: the continuation marker has no instruction verdict, so only the system prompt can be unknown", () => {
+  const certain = { ...LOW, overrides_rules: 0.95 };
+  // Nothing was screened for the marker, and that is known, not missing.
+  assert.deepEqual(submissionVerdicts(undefined, "", "old", false), {
+    known: true,
+    systemPromptChanged: false,
+    certain: [],
+    unclear: [],
+  });
+  assert.deepEqual(submissionVerdicts({ system_prompt: certain }, "new", "old", false).certain, [
+    "system_prompt",
+  ]);
+  assert.equal(submissionVerdicts(undefined, "new", "old", false).known, false);
+});
+
 test("a Jev reply that is not JSON fails with a fixed message that quotes nothing", async (t) => {
   const previous = process.env.OPENROUTER_API_KEY;
   process.env.OPENROUTER_API_KEY = "synthetic";

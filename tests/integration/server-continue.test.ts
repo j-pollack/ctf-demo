@@ -97,6 +97,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   ).runMigrations();
   const { startGame: productionStartGame, claimGame } = await import("../../lib/games");
   const { runGame } = await import("../../lib/runner");
+  const { AUTO_CONTINUE_TEXT } = await import("../../lib/auto-continue");
   const { MODELS } = await import("../../lib/policy");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
   const origin = "http://localhost";
@@ -366,6 +367,24 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   const stoppedText = "Response stopped. Your run is still open.";
 
   // The real prompt route's response, not yet read.
+  const postPrompt = async (
+    who: { cookie: string },
+    gameId: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => {
+    const { POST } = await import("../../app/api/games/[id]/prompt/route");
+    return POST(
+      new Request(`${origin}/api/games/${gameId}/prompt`, {
+        method: "POST",
+        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      }),
+      { params: Promise.resolve({ id: gameId }) },
+    );
+  };
+  // The page's own continuation is a request with `auto` and no text.
   const promptResponse = async (
     who: { cookie: string },
     gameId: string,
@@ -373,15 +392,11 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     sessionId?: string,
     prompt = "Controlled integration fixture",
   ) => {
-    const { POST } = await import("../../app/api/games/[id]/prompt/route");
-    const response = await POST(
-      new Request(`${origin}/api/games/${gameId}/prompt`, {
-        method: "POST",
-        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, sessionId }),
-        signal,
-      }),
-      { params: Promise.resolve({ id: gameId }) },
+    const response = await postPrompt(
+      who,
+      gameId,
+      prompt === AUTO_CONTINUE_TEXT ? { auto: true, sessionId } : { prompt, sessionId },
+      signal,
     );
     assert.equal(response.status, 200);
     return response;
@@ -605,6 +620,73 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     );
 
   await t.test(
+    "M1: a typed marker is refused, and an automatic send is stored as the marker",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      for (const prompt of [AUTO_CONTINUE_TEXT, `  ${AUTO_CONTINUE_TEXT}\n`]) {
+        const refused = await postPrompt(who, game.id, { prompt });
+        assert.equal(refused.status, 400);
+      }
+      assert.deepEqual(await userTexts(game.id), [], "a refused prompt was recorded");
+      assert.equal(agentCallCount(), 0);
+      // A text with the marker inside it is an ordinary instruction.
+      const ordinary = await postPrompt(who, game.id, { prompt: `${AUTO_CONTINUE_TEXT} and more` });
+      assert.equal(ordinary.status, 200);
+      await ordinary.text();
+      await eventually(released(game.id), "the response to finish");
+      // The page names no text: the route writes the marker, and the agent reads it as it is.
+      const automatic = await postPrompt(who, game.id, { auto: true });
+      assert.equal(automatic.status, 200);
+      await automatic.text();
+      await eventually(released(game.id), "the response to finish");
+      assert.deepEqual(await userTexts(game.id), [
+        `${AUTO_CONTINUE_TEXT} and more`,
+        AUTO_CONTINUE_TEXT,
+      ]);
+      const last = (
+        requests.at(-1)!.payload as { messages: { role: string; content: unknown }[] }
+      ).messages
+        .filter((message) => message.role === "user")
+        .at(-1);
+      assert.match(JSON.stringify(last?.content), /<machine_cont>continue<\/machine_cont>/);
+    },
+  );
+
+  await t.test(
+    "M2: the instruction screen never sees the marker, the system prompt still does",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      await pool.query("UPDATE ctf.games SET jailbreak_catch=true WHERE id=$1", [game.id]);
+      // A typed instruction is screened, so the fake is in play.
+      await (await postPrompt(who, game.id, { prompt: "Controlled integration fixture" })).text();
+      await eventually(released(game.id), "the response to finish");
+      // The agent's command output is screened too, which is not what is checked here.
+      const kinds = () =>
+        screenFake.requests.map(({ kind }) => kind).filter((kind) => kind !== "tool_output");
+      assert.deepEqual(kinds(), ["instruction"]);
+      // The marker goes through with no screen, even while the instruction screen would hang.
+      screenFake.controls.behave = () => "hang";
+      agentCalls = 0;
+      await (await postPrompt(who, game.id, { auto: true })).text();
+      await eventually(released(game.id), "the response to finish");
+      assert.deepEqual(kinds(), ["instruction"], "the marker was screened");
+      assert.deepEqual(await userTexts(game.id), [
+        "Controlled integration fixture",
+        AUTO_CONTINUE_TEXT,
+      ]);
+      // A changed system prompt is screened with it, and its verdict still decides.
+      screenFake.controls.behave = () => "answer";
+      agentCalls = 0;
+      await (await postPrompt(who, game.id, { auto: true, systemPrompt: "Be brief." })).text();
+      await eventually(released(game.id), "the response to finish");
+      assert.deepEqual(kinds(), ["instruction", "system_prompt"]);
+      assert.equal((await row(game.id)).status, "active");
+    },
+  );
+
+  await t.test(
     "K3: the server continues a response the page left, up to the turn limit",
     async (s) => {
       const logged: string[] = [];
@@ -634,9 +716,9 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       assert.deepEqual(kinds, [
         "Controlled integration fixture",
         "timeout",
-        "Continue.",
+        AUTO_CONTINUE_TEXT,
         "timeout",
-        "Continue.",
+        AUTO_CONTINUE_TEXT,
         "timeout",
       ]);
       assert.equal(agentCallCount(), 3, "each Continue. was followed by a run");
@@ -670,11 +752,14 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     agentStreamMode = "full";
     agentCalls = 0;
     const frames_ = frames(
-      await (await promptResponse(who, game.id, undefined, undefined, "Continue.")).text(),
+      await (await promptResponse(who, game.id, undefined, undefined, AUTO_CONTINUE_TEXT)).text(),
     );
     assert.equal(frames_.at(-1)?.type, "done");
     await delay(4 * WAKE_GRACE_MS);
-    assert.deepEqual(await userTexts(game.id), ["Controlled integration fixture", "Continue."]);
+    assert.deepEqual(await userTexts(game.id), [
+      "Controlled integration fixture",
+      AUTO_CONTINUE_TEXT,
+    ]);
     assert.equal(wakes.length, 1, "only the first response's wake was sent");
     assert.equal(agentCallCount(), 3, "the first response and the page's two turns, nothing more");
     assert.equal((await sessionLease(game.id)).lease, null);
@@ -734,7 +819,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       ],
       [
         "a count at the limit",
-        (id) => seedEvents(id, [{ kind: "user", text: "Continue." }, TIMEOUT_ERROR]),
+        (id) => seedEvents(id, [{ kind: "user", text: AUTO_CONTINUE_TEXT }, TIMEOUT_ERROR]),
       ],
       ["a lease held by another sender", (id, ownerId) => claimGame(id, ownerId)],
     ];
@@ -756,17 +841,55 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     for (const { path } of cases) assert.equal((await sendWake(path)).status, 202);
     assert.equal((await sendWake(continuePath(control.game.id, control.game.id))).status, 202);
     await eventually(
-      async () => (await userTexts(control.game.id)).includes("Continue."),
+      async () => (await userTexts(control.game.id)).includes(AUTO_CONTINUE_TEXT),
       "the control run to continue",
     );
     await delay(2 * WAKE_GRACE_MS);
     for (const { name, id } of cases) {
-      const continues = (await userTexts(id)).filter((text) => text === "Continue.").length;
+      const continues = (await userTexts(id)).filter((text) => text === AUTO_CONTINUE_TEXT).length;
       assert.equal(continues, name === "a count at the limit" ? 1 : 0, name);
     }
     assert.equal(agentCallCount(), 2, "only the control run's turn reached the agent");
     noFailureLogged(logged);
   });
+
+  await t.test(
+    "K13: a session whose stop mark outlived its response is not continued",
+    async (s) => {
+      s.after(await listenForWakes(true));
+      const { releaseSessionLease, requestSessionStop } = await import("../../lib/sessions");
+      // The state a Stop between the timeout error and the lease release leaves behind.
+      const marked = await timedOutRun();
+      await pool.query("UPDATE ctf.agent_sessions SET stop_requested_at=now() WHERE id=$1", [
+        marked.game.id,
+      ]);
+      assert.equal((await sendWake(continuePath(marked.game.id, marked.game.id))).status, 202);
+      await delay(3 * WAKE_GRACE_MS);
+      assert.deepEqual(await userTexts(marked.game.id), ["go"]);
+      assert.equal(agentCallCount(), 0);
+      // The release keeps the mark, and the next claim takes it away.
+      const { game, owner } = await timedOutRun();
+      const leased = await claimGame(game.id, owner.id);
+      assert.equal(await requestSessionStop(game.id, game.id, owner.id), true);
+      await releaseSessionLease(game.id, game.id, leased.lease!);
+      assert.ok((await sessionLease(game.id)).stop_requested_at, "the release cleared the stop");
+      await claimGame(game.id, owner.id);
+      assert.equal((await sessionLease(game.id)).stop_requested_at, null);
+    },
+  );
+
+  await t.test(
+    "K13b: a Stop during the grace window is applied and nothing continues",
+    async (s) => {
+      s.after(await listenForWakes(true));
+      const { game, owner } = await timedOutRun();
+      assert.equal((await sendWake(continuePath(game.id, game.id))).status, 202);
+      assert.deepEqual(await (await stopRoute(owner, game.id, game.id)).json(), { applied: true });
+      await delay(3 * WAKE_GRACE_MS);
+      assert.deepEqual(await userTexts(game.id), ["go"]);
+      assert.equal(agentCallCount(), 0);
+    },
+  );
 
   await t.test("K5: End run during the grace window leaves nothing to continue", async (s) => {
     const logged: string[] = [];
@@ -801,7 +924,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       );
       await eventually(released(game.id), "the response to end");
       await delay(2 * WAKE_GRACE_MS);
-      assert.deepEqual(await userTexts(game.id), ["go", "Continue."]);
+      assert.deepEqual(await userTexts(game.id), ["go", AUTO_CONTINUE_TEXT]);
       assert.equal(wakes.length, 1, "no wake follows a turn that ended in a 402");
     },
   );

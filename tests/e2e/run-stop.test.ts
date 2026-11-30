@@ -1,15 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { KEYWORDS, REPLIES } from "./agent-script";
-import {
-  AUTO_LIMITS,
-  GRACE_MS,
-  clearLimits,
-  continues,
-  released,
-  setLimits,
-  settled,
-} from "./auto-continue";
+import { GRACE_MS, clearLimits, continues, released, setLimits, settled } from "./auto-continue";
 import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
@@ -24,6 +16,7 @@ import {
 import { pool } from "./stack";
 
 const CHAT = REPLIES[KEYWORDS.chat].text;
+const STOP_LIMITS = { response_seconds: "60", auto_continue_turns: "2" };
 
 journey(
   "R11: stopping a held response ends its stream, leaves the run active and resumable, and nothing continues it",
@@ -31,8 +24,9 @@ journey(
     expectServerFailure("inference.failed");
     expectServerFailure("game.response.failed");
     await memberWithName(page, "r11");
-    // Continuing is allowed, so a Stop that left a continuation behind would show.
-    await setLimits(AUTO_LIMITS);
+    // Continuing is allowed, and the held response outlasts the check, so a Stop that left a
+    // continuation behind would show and the response itself cannot time out into one.
+    await setLimits(STOP_LIMITS);
     const runId = await startRun(page);
     try {
       const pane = page.getByTestId("session-pane");
@@ -61,7 +55,7 @@ journey(
 
       // Neither the page nor the server continues a response the player stopped.
       await sleep(GRACE_MS + 3000);
-      assert.equal((await continues(runId)).length, 0, "a Continue. followed the Stop");
+      assert.equal((await continues(runId)).length, 0, "a continuation followed the Stop");
       assert.equal(
         await pane.getByTestId("transcript-entry").last().getAttribute("data-state"),
         "resumable",
@@ -75,7 +69,7 @@ journey(
       await waitForReviews(runId);
     } finally {
       await settled([runId]);
-      await clearLimits(AUTO_LIMITS);
+      await clearLimits(STOP_LIMITS);
       await endRun(runId);
     }
   },

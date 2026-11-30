@@ -7,6 +7,8 @@ export function runGame(
   signal: AbortSignal,
   send: (type: string, data: unknown) => void,
   options: {
+    // The instruction is the continuation marker: it is not screened.
+    auto?: boolean;
     deadlineSignal?: AbortSignal;
     beforePrompt?: (signal: AbortSignal) => Promise<void>;
     receivedAt?: number;

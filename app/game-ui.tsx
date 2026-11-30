@@ -82,9 +82,12 @@ import {
   endLocalStream,
   restoreDraft,
   type SessionUIMap,
+  type SessionUIState,
 } from "@/app/session-ui-state";
 import {
   AUTO_CONTINUE_TEXT,
+  HANDOFF_MS,
+  inHandoff,
   isDeferred,
   shouldAutoContinue,
   trailingAutoContinues,
@@ -1132,21 +1135,62 @@ export default function GameUI({
     shownLoads.current = loaded;
     if (source) for (const id of load) void loadSession(source, id);
   }, [displayGame?.id, shownIds.join(",")]);
+  // Whether a session's chain of automatic continues is still open: an active run, a count under
+  // the limit, and a timeout as the newest turn. A send the server refused for another reason ends it.
+  const chainHolds = (id: string, view: SessionUIState) =>
+    !!view.runId &&
+    shouldAutoContinue(
+      { status: runStatusFor(view.runId, game, openRuns, Date.now()), events: view.events },
+      autoRefused.current.has(id) ? Infinity : trailingAutoContinues(view.events),
+      limits.autoContinueTurns,
+    );
+  // The page first saw each session's newest timeout at this time, so a handoff to the server
+  // lasts a bounded time whatever the server does. The timer shows the error when it ends.
+  const handoffSeen = useRef(new Map<string, { eventId: number; at: number }>());
+  const [, setHandoffTick] = useState(0);
+  useEffect(() => {
+    for (const [id, view] of Object.entries(sessionViews)) {
+      const eventId = turnEventId(view.events);
+      if (eventId === undefined || !chainHolds(id, view)) {
+        handoffSeen.current.delete(id);
+        continue;
+      }
+      if (handoffSeen.current.get(id)?.eventId === eventId) continue;
+      handoffSeen.current.set(id, { eventId, at: Date.now() });
+      setTimeout(() => setHandoffTick((tick) => tick + 1), HANDOFF_MS + 100);
+    }
+  }, [game, sessionViews, openRuns, limits.autoContinueTurns]);
+  // Sessions between a timed-out response and the next turn, which the player's transcript shows
+  // as one response still working.
+  const handoffIds = new Set(
+    Object.entries(sessionViews).flatMap(([id, view]) => {
+      const seen = handoffSeen.current.get(id);
+      const eventId = turnEventId(view.events);
+      return !view.busy &&
+        inHandoff({
+          holds: chainHolds(id, view),
+          stopped: userStopped.current.has(id),
+          seenAt: seen?.eventId === eventId ? seen?.at : undefined,
+          now: Date.now(),
+        })
+        ? [id]
+        : [];
+    }),
+  );
   // A response that reaches its server-side time limit may continue automatically, up to the
   // stored number of turns, counted from the transcript. Zero turns disables it.
   // Drives the auto-continue chain of every session this page started, in any open run and
   // shown or not, and of each shown session after a reload. It runs from settled, idle state:
-  // Stop, typing or a run that is no longer active ends a chain. `send` registers its controller
-  // before awaiting, so it fires once.
+  // Stop or a run that is no longer active ends a chain. Stop is how a player interjects: a draft
+  // does not pause the chain, and a manual send takes the session over. `send` registers its
+  // controller before awaiting, so it fires once.
   useEffect(() => {
     if (busy) return;
-    const now = Date.now();
     for (const [id, view] of Object.entries(sessionViews)) {
       if (
         !view.runId ||
         view.busy ||
         view.unconfirmed ||
-        view.draft.trim() ||
         sessionControllers.current.has(id) ||
         userStopped.current.has(id) ||
         sessionPending.current.has(id) ||
@@ -1155,14 +1199,7 @@ export default function GameUI({
           sessionRequests.current.has(id) ||
           (isExecutionView && game?.id === view.runId && shownIds.includes(id))
         ) ||
-        !shouldAutoContinue(
-          {
-            status: runStatusFor(view.runId, game, openRuns, now),
-            events: view.events,
-          },
-          autoRefused.current.has(id) ? Infinity : trailingAutoContinues(view.events),
-          limits.autoContinueTurns,
-        )
+        !chainHolds(id, view)
       )
         continue;
       void send(id, AUTO_CONTINUE_TEXT);
@@ -1641,7 +1678,8 @@ export default function GameUI({
       pending: submitted,
       unconfirmed: true,
       error: "",
-      draft: "",
+      // An automatic send leaves what the player is typing alone.
+      draft: auto ? current.draft : "",
     }));
     updateSessionViews((current) =>
       mergeSessionEvent(current, sessionId, { id: -1, kind: "user", text }),
@@ -1670,7 +1708,8 @@ export default function GameUI({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: submitted.text,
+          // An automatic send names no text: the server writes the marker.
+          ...(auto ? { auto: true } : { prompt: submitted.text }),
           sessionId,
           ...systemPromptChange(view.systemPromptDraft ?? "", view.systemPrompt ?? ""),
         }),
@@ -1833,6 +1872,11 @@ export default function GameUI({
       await api(
         `/api/games/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/stop`,
         { method: "POST", signal: AbortSignal.timeout(STOP_REQUEST_MS) },
+      );
+      // A session with no response in progress, such as one waiting for its next automatic turn,
+      // has nothing that will end and clear this.
+      updateSession(sessionId, (current) =>
+        current.busy ? current : { ...current, stopping: false },
       );
     } catch (err) {
       userStopped.current.delete(sessionId);
@@ -2006,6 +2050,7 @@ export default function GameUI({
                 pendingOrdinal !== null && pendingFocused ? PENDING_SESSION : displaySessionId
               }
               shownIds={deckIds}
+              handoffIds={handoffIds}
               inspector={layout.inspector}
               workbenchRef={setWorkbench}
               seen={seen}

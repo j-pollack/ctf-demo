@@ -222,7 +222,7 @@ journey(
 );
 
 journey(
-  "S6: a run that ended while its response timed out gets no Continue. from the page or the server",
+  "S6: a run that ended while its response timed out gets no continuation from the page or the server",
   async ({ page, expectServerFailure }) => {
     expectTimeouts(expectServerFailure, 1);
     await memberWithName(page, "s6");

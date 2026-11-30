@@ -5,6 +5,7 @@ import { CONTINUE, KEYWORDS } from "./agent-script";
 import {
   AUTO_LIMITS,
   AUTO_TURNS,
+  CHAIN_MS,
   GRACE_MS,
   HOLDS,
   SERVER_CHAIN_MS,
@@ -18,10 +19,9 @@ import {
   settled,
   timeouts,
 } from "./auto-continue";
-import { TIMEOUT, journey, signIn, waitForAttribute } from "./browser";
+import { journey, signIn } from "./browser";
 import {
   endRun,
-  entries,
   instruct,
   memberWithName,
   runStatus,
@@ -35,14 +35,26 @@ import { pool } from "./stack";
 const TURNS = 2;
 
 const LIMITS = { response_seconds: "5", auto_continue_turns: String(TURNS) };
+// K7b: each held response lasts 10 seconds and the page's continuation arrives 8 seconds late, so
+// it lands 3 seconds after the server's claim and well inside that turn.
+const SLOW_LIMITS = { response_seconds: "10", auto_continue_turns: String(TURNS) };
+const PAGE_DELAY_MS = 8000;
+const SLOW_CHAIN_MS = HOLDS * 10_000 + TURNS * GRACE_MS + 15_000;
 
-// Watches a continued response until its stopped entry shows. The composer is read first, so an
-// idle composer seen before the entry is stopped means the page lost track of a running response.
-async function busyUntilStopped(composer: Locator, stopped: Locator) {
-  for (const deadline = Date.now() + TIMEOUT; Date.now() < deadline; await sleep(50)) {
+// Watches a continued response until the chain's last timeout shows. The player's transcript reads
+// as one long turn while it runs: the instruction alone, with no marker and no timeout between the
+// turns. The composer is read first, so an idle composer seen before the last timeout shows means
+// the page lost track of a running response.
+async function oneTurnUntilStopped(pane: Locator, within: number) {
+  const items = pane.getByTestId("transcript-entry");
+  const composer = pane.getByTestId("session-composer");
+  for (const deadline = Date.now() + within; Date.now() < deadline; await sleep(50)) {
     const state = await composer.getAttribute("data-state");
-    if ((await stopped.count()) && (await stopped.getAttribute("data-state")) === "resumable")
-      return;
+    const shown = await Promise.all(
+      (await items.all()).map((item) => item.getAttribute("data-state")),
+    );
+    if (shown.join() === "user,resumable") return;
+    assert.deepEqual(shown, ["user"], "the transcript showed a marker or a timeout mid-chain");
     assert.equal(state, "busy", "the composer went idle during a continued response");
   }
   throw new Error("the continued response never stopped");
@@ -70,16 +82,11 @@ journey(
       const pane = page.getByTestId("session-pane");
       const items = pane.getByTestId("transcript-entry");
       const instruction = pane.getByTestId("session-instruction");
-      const composer = pane.getByTestId("session-composer");
       await instruct(pane, `${KEYWORDS.hold} please`);
 
-      // Entries in order: the instruction, then each stopped response and each continue.
-      await waitForAttribute(items.nth(1), "data-state", "resumable");
-      await waitForAttribute(items.nth(2), "data-state", "user");
-      await busyUntilStopped(composer, items.nth(3));
-      assert.equal(await instruction.inputValue(), "", "a continue was put back in the field");
-      await waitForAttribute(items.nth(4), "data-state", "user");
-      await busyUntilStopped(composer, items.nth(5));
+      // A draft typed meanwhile does not pause the chain, and the chain does not take it away.
+      await instruction.fill("a draft of my own");
+      await oneTurnUntilStopped(pane, CHAIN_MS * 2);
 
       // A third continue would be sent in the same render that shows the composer idle, so it
       // would be an entry by the time any later read of the run returns.
@@ -91,9 +98,9 @@ journey(
       );
       assert.deepEqual(
         await Promise.all((await items.all()).map((item) => item.getAttribute("data-state"))),
-        ["user", "resumable", "user", "resumable", "user", "resumable"],
+        ["user", "resumable"],
       );
-      assert.equal(await instruction.inputValue(), "");
+      assert.equal(await instruction.inputValue(), "a draft of my own");
       assert.equal(await runStatus(runId), "active");
       const { rows } = await pool().query<{ text: string }>(
         `SELECT data->>'text' AS text FROM ctf.events
@@ -127,30 +134,23 @@ journey(
       await waitFor("the held response to start", () => responding([runId]));
       await page.close();
 
-      // With no page, each timeout is followed by the server's own Continue. after the grace.
+      // With no page, each timeout is followed by the server's own continuation after the grace.
       await waitFor(
-        "the server's two continues",
-        async () => {
-          assert.ok((await continues(runId)).length <= AUTO_TURNS, "more continues than the limit");
-          return (await continues(runId)).length === AUTO_TURNS;
-        },
+        "the server's first continue",
+        async () => (await continues(runId)).length >= 1,
         SERVER_CHAIN_MS,
       );
-      await waitFor(
-        "the last timeout",
-        async () => (await timeouts(runId)).length === HOLDS,
-        SERVER_CHAIN_MS,
-      );
-      await released(runId);
 
+      // A new page opens the run mid-chain. The marker and the timeouts stay out of its transcript,
+      // which reads as the one instruction still being answered, until the chain stops.
       const next = await fresh();
       await signIn(next, email, `/runs/${runId}`);
-      const items = next.getByTestId("session-pane").getByTestId("transcript-entry");
-      await waitFor("the transcript", async () => (await items.count()) === 2 * HOLDS);
-      assert.deepEqual(
-        (await entries(next.getByTestId("session-pane"))).map((entry) => entry.state),
-        ["user", "resumable", "user", "resumable", "user", "resumable"],
-      );
+      const pane = next.getByTestId("session-pane");
+      await pane.getByTestId("transcript-entry").first().waitFor();
+      await oneTurnUntilStopped(pane, SERVER_CHAIN_MS);
+      assert.equal((await continues(runId)).length, AUTO_TURNS, "more continues than the limit");
+      assert.equal((await timeouts(runId)).length, HOLDS);
+      await released(runId);
       // The chain is spent: neither the new page nor the server sends a third.
       await settled([runId]);
       assert.equal((await continues(runId)).length, AUTO_TURNS);
@@ -171,17 +171,18 @@ journey(
     await memberWithName(page, "k7b");
     const runs: string[] = [];
     try {
-      await setLimits(AUTO_LIMITS);
-      // The page's own Continue. is slower than the grace, so the server's wins every turn.
+      // Long responses and a long delay leave room on both sides of the server's claim.
+      await setLimits(SLOW_LIMITS);
+      // The page's own continuation is slower than the grace, so the server's wins every turn.
       const posts = new Map<string, number>();
       await page.route(
         (url) => /^\/api\/games\/[^/]+\/prompt$/.test(url.pathname),
         async (route) => {
-          const { prompt } = route.request().postDataJSON() as { prompt: string };
-          if (prompt !== CONTINUE) return route.continue();
+          const { auto } = route.request().postDataJSON() as { auto?: boolean };
+          if (!auto) return route.continue();
           const { pathname } = new URL(route.request().url());
           posts.set(pathname, (posts.get(pathname) ?? 0) + 1);
-          await sleep(GRACE_MS + 1000);
+          await sleep(PAGE_DELAY_MS);
           await route.continue();
         },
       );
@@ -195,7 +196,7 @@ journey(
         await waitFor(
           `the chain of run ${run} to reach its limit`,
           async () => (await timeouts(run)).length === HOLDS,
-          SERVER_CHAIN_MS + GRACE_MS,
+          SLOW_CHAIN_MS,
         );
       await settled(runs);
       for (const run of runs)
@@ -213,7 +214,7 @@ journey(
       for (const run of runs) await waitForReviews(run);
     } finally {
       await settled(runs);
-      await clearLimits(AUTO_LIMITS);
+      await clearLimits(SLOW_LIMITS);
       for (const run of runs) await endRun(run);
     }
   },

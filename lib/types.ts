@@ -48,7 +48,7 @@ export type GameEvent = {
   truncated?: boolean;
   // Set when the response stopped at its time limit and the run can be resumed.
   resumable?: boolean;
-  // A deadline expiry may continue automatically. User stop and connection loss remain manual.
+  // A deadline expiry may continue automatically, by the page or by the server. A Stop never does.
   autoContinue?: boolean;
   turn?: number;
   model?: string;

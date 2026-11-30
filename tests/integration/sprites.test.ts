@@ -5448,6 +5448,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         [sessionId],
       )
     ).rows[0];
+  // A response that ended after a Stop: the lease is released and the stop stays marked, so nothing
+  // continues the session. The next claim clears the mark.
+  const stoppedAndReleased = async (sessionId: string) => {
+    const state = await sessionLease(sessionId);
+    assert.equal(state.lease, null);
+    assert.equal(state.lease_until, null);
+    assert.ok(state.stop_requested_at, "the release cleared the stop");
+  };
   const withinSeconds = <T>(promise: Promise<T>, seconds = 5) =>
     Promise.race([
       promise,
@@ -5617,11 +5625,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       );
       assert.equal(run.events.at(-1)?.text, stoppedText);
       assert.equal(run.events.at(-1)?.resumable, true);
-      assert.deepEqual(await sessionLease(game.id), {
-        lease: null,
-        lease_until: null,
-        stop_requested_at: null,
-      });
+      await stoppedAndReleased(game.id);
       assert.deepEqual(
         (
           await pool.query(
@@ -5687,11 +5691,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         "TimeoutError",
         "the stop request, not the request timeout, released the response",
       );
-      assert.deepEqual(await sessionLease(game.id), {
-        lease: null,
-        lease_until: null,
-        stop_requested_at: null,
-      });
+      await stoppedAndReleased(game.id);
       assert.equal(
         requests.filter(({ role }) => role === "agent").length,
         0,
@@ -5722,13 +5722,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   );
 
   await t.test(
-    "a stop request changes nothing for an idle session, another player or a bad request",
+    "a stop request marks an idle session and changes nothing for another player or a bad request",
     async () => {
       const who = await member();
       const stranger = await member();
       const game = await productionStartGame(who.id);
-      assert.deepEqual(await (await stopRoute(who, game.id, game.id)).json(), { applied: false });
-      assert.equal((await sessionLease(game.id)).stop_requested_at, null);
+      // An idle session is marked, so a continuation waiting to start does not start.
+      assert.deepEqual(await (await stopRoute(who, game.id, game.id)).json(), { applied: true });
+      assert.ok((await sessionLease(game.id)).stop_requested_at);
       const sibling = await createSession(game.id, who.id);
       const { held, waitFor } = holdCommands();
       const first = respond(who, game.id);
@@ -5781,24 +5782,23 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     },
   );
 
-  await t.test("a stop request never outlives the response it was made for", async () => {
+  await t.test("a stop request lasts until the next claim, and a release keeps it", async () => {
     const who = await member();
     const game = await productionStartGame(who.id);
     const { claimGameSession } = await import("../../lib/games");
     const { requestSessionStop } = await import("../../lib/sessions");
-    // The response finishes before any heartbeat reads the request.
+    // The response finishes before any heartbeat reads the request, and the mark stays.
     const leased = await claimGameSession(game.id, game.id, who.id);
     assert.equal(await requestSessionStop(game.id, game.id, who.id), true);
     await releaseSessionLease(game.id, game.id, leased.lease!);
-    assert.equal((await sessionLease(game.id)).stop_requested_at, null);
-    // A request left by a crashed response is cleared by the next claim.
+    assert.ok((await sessionLease(game.id)).stop_requested_at, "a release clears the stop");
+    // A request left behind is cleared by the next claim, as is one left by a crashed response.
     const crashed = await claimGameSession(game.id, game.id, who.id);
     assert.equal(await requestSessionStop(game.id, game.id, who.id), true);
     await pool.query(
       "UPDATE ctf.agent_sessions SET lease_until=now()-interval '1 second' WHERE id=$1",
       [game.id],
     );
-    assert.equal(await requestSessionStop(game.id, game.id, who.id), false, "no live response");
     const next = await claimGameSession(game.id, game.id, who.id);
     assert.notEqual(next.lease, crashed.lease);
     assert.equal((await sessionLease(game.id)).stop_requested_at, null);
@@ -7205,11 +7205,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       "the response ended through the stop path before the run was ended",
     );
     assert.equal((await row(first.id)).status, "ended");
-    assert.deepEqual(await sessionLease(first.id), {
-      lease: null,
-      lease_until: null,
-      stop_requested_at: null,
-    });
+    await stoppedAndReleased(first.id);
     commandGate = undefined;
   });
 

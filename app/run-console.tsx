@@ -40,6 +40,8 @@ export type RunConsoleProps = {
   sessionViews: SessionUIMap;
   focusedId: string | null;
   shownIds: string[];
+  // Sessions waiting for their next automatic turn: the transcript shows them as working.
+  handoffIds?: ReadonlySet<string>;
   inspector: InspectorMode;
   workbenchRef: React.Ref<HTMLDivElement>;
   seen: Record<string, number>;
@@ -321,6 +323,7 @@ export function RunConsole(props: RunConsoleProps) {
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}
+                handoff={props.handoffIds?.has(id) ?? false}
                 onFocus={() => props.onFocusSession(id)}
                 onDraftChange={(value) => pane.onDraftChange(id, value)}
                 onSystemDraftChange={(value) => pane.onSystemDraftChange(id, value)}

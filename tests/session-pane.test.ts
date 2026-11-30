@@ -288,3 +288,23 @@ test("the instruction stays editable while unconfirmed but Send waits for a non-
     /disabled=""/,
   );
 });
+
+test("M3: during a handoff the timeout is hidden, the session works, Stop shows and Send stays", () => {
+  const events: GameEvent[] = [
+    { id: 1, kind: "user", text: "go" },
+    { id: 2, kind: "error", text: "Out of time.", resumable: true, autoContinue: true },
+  ];
+  const view = {
+    ...createSessionUIState({ runId: "run-1", id: "a", events }),
+    draft: "my own next instruction",
+  };
+  const waiting = render(summary("a", 1, 1), view, { handoff: true });
+  assert.doesNotMatch(waiting, /Out of time/);
+  assert.match(waiting, />Stop<\/button>/);
+  assert.match(waiting, /<button class="primary">Send<\/button>/, "the player can still send");
+  assert.match(waiting, /Agent working/);
+  // Once the handoff ends the error shows, and the composer is idle.
+  const over = render(summary("a", 1, 1), view, { handoff: false });
+  assert.match(over, /Out of time/);
+  assert.doesNotMatch(over, />Stop<\/button>/);
+});

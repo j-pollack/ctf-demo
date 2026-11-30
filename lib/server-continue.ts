@@ -1,5 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { AUTO_CONTINUE_TEXT, shouldAutoContinue, trailingAutoContinues } from "./auto-continue";
+import {
+  AUTO_CONTINUE_TEXT,
+  CONTINUE_GRACE_MS,
+  shouldAutoContinue,
+  trailingAutoContinues,
+} from "./auto-continue";
 import { db } from "./db";
 import { claimGameSession, OVER_TIME } from "./games";
 import { currentLimits } from "./limits";
@@ -8,9 +13,7 @@ import { runGame } from "./runner";
 import type { GameEvent, GameStatus } from "./types";
 import { wakeContinue } from "./worker-wake";
 
-// The wait after a response ends at its time limit, so a page that is still open can send the
-// next turn itself and stream it live.
-export const CONTINUE_GRACE_MS = 5000;
+export { CONTINUE_GRACE_MS };
 
 let graceMs = CONTINUE_GRACE_MS;
 // Test seam: the integration tests shorten the wait. Called with no argument, it restores it.
@@ -42,14 +45,16 @@ async function due(gameId: string, sessionId: string): Promise<Due | undefined> 
     status: GameStatus;
     over_time: boolean;
     leased: boolean;
+    stopped: boolean;
   }>(
-    `SELECT g.owner_id,g.status,${OVER_TIME} AS over_time,coalesce(s.lease_until>now(),false) AS leased
+    `SELECT g.owner_id,g.status,${OVER_TIME} AS over_time,coalesce(s.lease_until>now(),false) AS leased,
+       s.stop_requested_at IS NOT NULL AS stopped
      FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id AND s.id=$2
      WHERE g.id=$1`,
     [gameId, sessionId],
   );
   const run = rows[0];
-  if (!run || run.over_time || run.leased) return undefined;
+  if (!run || run.over_time || run.leased || run.stopped) return undefined;
   const { rows: stored } = await db.query<{ id: string; data: Omit<GameEvent, "id"> }>(
     `SELECT id,data FROM ctf.events
      WHERE game_id=$1 AND session_id=$2 AND data->>'kind' IN ('user','error') ORDER BY id`,
@@ -89,6 +94,9 @@ export async function continueSession(gameId: string, sessionId: string) {
   }
   const deadline = AbortSignal.timeout(turn.deadlineMs);
   const watch = watchForContinuation(() => {});
-  await runGame(game, AUTO_CONTINUE_TEXT, deadline, watch.send, { deadlineSignal: deadline });
+  await runGame(game, AUTO_CONTINUE_TEXT, deadline, watch.send, {
+    auto: true,
+    deadlineSignal: deadline,
+  });
   if (watch.continues()) await wakeContinue(gameId, sessionId);
 }

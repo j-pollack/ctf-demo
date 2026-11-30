@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Dialog, Page } from "playwright";
 import { KEYWORDS, SLOW_WORDS } from "./agent-script";
 import { released, responding } from "./auto-continue";
@@ -88,6 +89,8 @@ journey(
 
       // Closing the page, with its unload handlers run, asks nothing either.
       await page.close({ runBeforeUnload: true });
+      // A dialog is raised while the page unloads, so the check waits for it.
+      await sleep(1000);
       assert.deepEqual(asked.seen, [], "closing asked a question");
       await finished(runId);
       assert.equal(await lastError(runId), undefined, "closing the page stopped the response");

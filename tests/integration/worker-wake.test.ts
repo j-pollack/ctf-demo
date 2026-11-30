@@ -107,6 +107,24 @@ await test("the worker wake", { timeout: 60_000 }, async (t) => {
   );
 
   await t.test(
+    "W8: WAKE_ORIGIN is ignored on Vercel, where the public origin is the target",
+    async () => {
+      const decoy = await listen(accepted);
+      const real = await listen(accepted);
+      process.env.WAKE_ORIGIN = decoy.origin;
+      process.env.SITE_URL = real.origin;
+      process.env.VERCEL_ENV = "preview";
+      await wakeContinue("game-id", "session-id");
+      await wakeWorker();
+      assert.deepEqual(decoy.received, [], "a wake went to WAKE_ORIGIN on Vercel");
+      assert.deepEqual(
+        real.received.map(({ url }) => url),
+        ["/api/games/game-id/sessions/session-id/continue", "/api/monitor/work"],
+      );
+    },
+  );
+
+  await t.test(
     "W8: a failed continue wake logs continue.wake.failed and never rejects",
     async () => {
       const target = await listen((response) => void response.writeHead(500).end());
