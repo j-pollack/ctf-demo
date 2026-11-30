@@ -3,6 +3,7 @@
   "regions": ["pdx1"],
   "crons": [
     { "path": "/api/cleanup", "schedule": "0 9 * * *" },
-    { "path": "/api/monitor/work", "schedule": "0 */6 * * *" }
+    { "path": "/api/monitor/work", "schedule": "0 */6 * * *" },
+    { "path": "/api/continue/sweep", "schedule": "* * * * *" }
   ]
 }

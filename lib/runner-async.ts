@@ -17,14 +17,13 @@ import {
   assertLease,
   cleanup,
   finishSessionRun,
-  gameBilling,
   OVER_TIME,
-  publicGame,
   record,
   TIME_UP_TEXT,
   type GameRow,
 } from "./games";
 import { agentStream, diagnosticText, getModel, reasoningOf, textOf } from "./inference";
+import { liveDeltaWriter } from "./live-deltas";
 import { instructionMessage } from "./monitor-visibility";
 import {
   catchFlagOutput,
@@ -87,6 +86,8 @@ export async function runAsyncGame(
   const stopRequest = new AbortController();
   const signal = AbortSignal.any([requestSignal, stopRequest.signal]);
   const activeCommands = new Map<string, string>();
+  // The response's live text, for the pages attached to the run.
+  const live = liveDeltaWriter(game.id, sessionId);
   // Screens only record what Jev says about a text. They never touch the response's state.
   const screenContext: ScreenContext = {
     game,
@@ -151,7 +152,6 @@ export async function runAsyncGame(
       if (http && state?.status === "finalizing" && state.submission_received) {
         receiptReceived = true;
         game.status = "finalizing";
-        send("state", { status: "finalizing", sessionId });
         abort();
       } else if (
         state?.status !== "active" ||
@@ -227,23 +227,9 @@ export async function runAsyncGame(
       );
     }
   };
-  const emitBilling = async () => {
-    try {
-      send("billing", await gameBilling(game.id));
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: "billing.read.failed",
-          gameId: game.id,
-          error: diagnosticText(error instanceof Error ? error.message : error),
-        }),
-      );
-    }
-  };
   const emit = async (event: Omit<GameEvent, "id">) => {
     const saved = await record(game.id, event, lease, sessionId, generation);
     send("event", saved);
-    await emitBilling();
   };
 
   // Ends the response without the agent seeing the text when a verdict is certain. Returns whether
@@ -427,7 +413,7 @@ export async function runAsyncGame(
           generation,
         });
         activeCommands.set(id, dispatch.id);
-        send("stage", "Running command");
+        live.stage("Running command");
         const output = await executeCommand(
           game.sprite_name,
           command,
@@ -465,7 +451,6 @@ export async function runAsyncGame(
         try {
           await beginAsyncSubmission({ gameId: game.id, sessionId, lease, value });
           game.status = "finalizing";
-          send("state", { status: "finalizing", sessionId });
           abort();
           return { content: [{ type: "text" as const, text: "Submitted." }], details: {} };
         } catch (error) {
@@ -499,7 +484,7 @@ export async function runAsyncGame(
       (error) => {
         if (game.status === "active") failure ??= error;
       },
-      (stage) => send("stage", stage),
+      (stage) => live.stage(stage),
       (delta) => {
         if (timing.firstToken === undefined) {
           mark("firstToken");
@@ -518,8 +503,8 @@ export async function runAsyncGame(
           : delta.text
             ? "Agent responding"
             : "Agent thinking";
-        if (next !== phase) send("stage", (phase = next));
-        send("delta", delta);
+        if (next !== phase) live.stage((phase = next));
+        live.delta(delta);
       },
       { role: "agent", sessionId, onDispatch: () => mark("dispatched") },
       () => persistence,
@@ -552,7 +537,7 @@ export async function runAsyncGame(
           // A stop that arrived before the prompt began still records the instruction, then ends the
           // response before any inference.
           if (event.type === "agent_start" && stop.signal.aborted) session!.agent.abort();
-          if (event.type === "turn_start") send("stage", (phase = "Agent thinking"));
+          if (event.type === "turn_start") live.stage((phase = "Agent thinking"));
           if (event.type !== "message_end") return;
           const message = event.message as Message;
           if (
@@ -585,7 +570,6 @@ export async function runAsyncGame(
                 });
                 activeCommands.delete(message.toolCallId);
                 send("event", completed.event);
-                await emitBilling();
                 if (http) {
                   const receipt = (
                     await db.query<{ promoted_at: Date | null }>(
@@ -593,10 +577,7 @@ export async function runAsyncGame(
                       [game.id],
                     )
                   ).rows[0];
-                  if (receipt?.promoted_at) {
-                    game.status = "finalizing";
-                    send("state", { status: "finalizing", sessionId });
-                  }
+                  if (receipt?.promoted_at) game.status = "finalizing";
                   if (receipt) {
                     receiptReceived = true;
                     abort();
@@ -640,6 +621,8 @@ export async function runAsyncGame(
                 turn: game.turns,
                 model: message.model,
               });
+              // The saved message replaces its live text.
+              await live.clear();
             }
             if (message.role === "toolResult")
               await emit({ kind: "tool", text: textOf(message), turn: game.turns });
@@ -762,14 +745,10 @@ export async function runAsyncGame(
       } catch (error) {
         errors.push(error);
       }
+    // Before the release, which lets the next response of this session write its own rows.
+    await live.clear();
     try {
       await releaseSessionLease(game.id, sessionId, lease);
-    } catch (error) {
-      errors.push(error);
-    }
-    try {
-      const { rows } = await db.query<GameRow>("SELECT * FROM ctf.games WHERE id=$1", [game.id]);
-      if (rows[0]) send("done", await publicGame(rows[0], 0, sessionId));
     } catch (error) {
       errors.push(error);
     }

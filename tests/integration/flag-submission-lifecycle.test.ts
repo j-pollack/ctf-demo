@@ -339,6 +339,9 @@ await test(
       assert.ok(secret);
       return { id: game.id, secret };
     };
+    const leaseOf = async (sessionId: string) =>
+      (await pool.query("SELECT lease FROM ctf.agent_sessions WHERE id=$1", [sessionId])).rows[0]
+        .lease as string | null;
     const respond = async (gameId: string, sessionId: string, owner: string, prompt: string) => {
       const leased = await claimGameSession(gameId, sessionId, owner);
       const sent: { type: string; data: unknown }[] = [];
@@ -516,10 +519,10 @@ await test(
           return untilAborted(signal);
         });
         const response = await respond(id, id, owner, "Upload the flag");
-        const sent = await response.done;
+        await response.done;
         assert.equal(accepted, "accepted");
         assert.equal(stopApplied, true);
-        assert.ok(sent.some(({ type }) => type === "done"));
+        assert.equal(await leaseOf(id), null, "the response released its lease");
         assert.equal(agentRequests, 1);
         await assertInterruptedUpload({ gameId: id, owner, lease: response.lease, command });
       },
@@ -544,9 +547,9 @@ await test(
           return untilAborted(signal);
         });
         const response = await respond(id, id, owner, "Upload the flag");
-        const sent = await response.done;
+        await response.done;
         assert.equal(accepted, "accepted");
-        assert.ok(sent.some(({ type }) => type === "done"));
+        assert.equal(await leaseOf(id), null, "the response released its lease");
         assert.equal(agentRequests, 1);
         await assertInterruptedUpload({ gameId: id, owner, lease: response.lease, command });
       },

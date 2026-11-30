@@ -1,5 +1,5 @@
 import { afterResponse } from "@/lib/auth";
-import { AUTO_CONTINUE_TEXT, isContinueMarker } from "@/lib/auto-continue";
+import { isContinueMarker } from "@/lib/auto-continue";
 import { currentLimits } from "@/lib/limits";
 import { currentAgentModel } from "@/lib/agent-model";
 import { claimGameSession, getGame } from "@/lib/games";
@@ -18,16 +18,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     checkOrigin(request);
     const user = await player(request),
       data = await body(request);
-    // A page continuing a timed-out response names no text: only the server writes the marker.
-    const auto = data.auto === true;
-    if (
-      !auto &&
-      (typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 8192)
-    )
+    // Only the server writes the continuation marker, so a page cannot send it or ask for it.
+    if (data.auto !== undefined) throw new GameError("Enter an instruction of your own.");
+    if (typeof data.prompt !== "string" || !data.prompt.trim() || data.prompt.length > 8192)
       throw new GameError("Enter an instruction of up to 8,192 characters.");
-    if (!auto && isContinueMarker(data.prompt as string))
-      throw new GameError("Enter an instruction of your own.");
-    const prompt = auto ? AUTO_CONTINUE_TEXT : (data.prompt as string);
+    if (isContinueMarker(data.prompt)) throw new GameError("Enter an instruction of your own.");
+    const prompt = data.prompt;
     const limits = await currentLimits();
     const agent = publicAgentSettings(data, await currentAgentModel(), limits.agentEffort);
     const gameId = (await params).id;
@@ -49,38 +45,16 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         monitorReasoning: data.monitorReasoning,
       },
       agent.agentEffort,
-      auto,
     );
-    // The response outlives its request: only its own deadline aborts the runner. A closed stream
-    // stops the forwarding of events and nothing else.
+    // The response outlives its request, and pages watch it through the run's stream: only its own
+    // deadline aborts the runner.
     const responseDeadline = AbortSignal.timeout(limits.responseSeconds * 1000);
-    const encoder = new TextEncoder();
-    let closed = false;
-    let controller!: ReadableStreamDefaultController<Uint8Array>;
-    const stream = new ReadableStream<Uint8Array>({
-      start(started) {
-        controller = started;
-      },
-      cancel() {
-        closed = true;
-      },
-    });
-    const watch = watchForContinuation((type, data) => {
-      if (closed) return;
-      try {
-        controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`));
-      } catch {
-        closed = true;
-      }
-    });
-    const send = watch.send;
     const sessionId = (data.sessionId as string | undefined) ?? gameId;
-    let ended = false;
+    const watch = watchForContinuation(() => {});
     const run = (async () => {
-      const heartbeat = setInterval(() => send("heartbeat", null), 15000);
+      let ended = false;
       try {
-        await runGame(game, prompt, responseDeadline, send, {
-          auto,
+        await runGame(game, prompt, responseDeadline, watch.send, {
           deadlineSignal: responseDeadline,
           receivedAt,
         });
@@ -88,25 +62,13 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       } catch (error) {
         // The deadline aborts the signal: that is not a failure.
         if (!responseDeadline.aborted) logUnexpected(error);
-        send("error", "This response was interrupted. Reload to recover your run.");
-      } finally {
-        clearInterval(heartbeat);
-        try {
-          controller.close();
-        } catch {}
       }
-      // The lease is released and `done` is sent: if no page continues the session, the server does.
+      // The lease is released: if the response ended at its time limit, the server continues it.
       if (ended && watch.continues()) await wakeContinue(gameId, sessionId);
     })();
-    // Keeps the function alive for the response after the stream is closed, up to maxDuration.
+    // Keeps the function alive for the response, up to maxDuration.
     afterResponse(run.catch(logUnexpected));
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-store, no-transform",
-        "X-Accel-Buffering": "no",
-      },
-    });
+    return Response.json({ sessionId }, { status: 202 });
   } catch (error) {
     return errorResponse(error);
   }

@@ -134,9 +134,9 @@ export const LIMITS = [
     max: 50,
     kind: "count",
   },
-  // The maximum leaves 40 seconds before the 270 second session lease in lib/sessions.ts, 70
-  // before the prompt route's maxDuration, and 65 before the continue route's, which waits 5
-  // seconds before its response. Raise those first, never this alone.
+  // The maximum leaves 40 seconds before the 270 second session lease in lib/sessions.ts and 70
+  // before the maxDuration of 300 that the prompt route and the continue route share. Neither
+  // waits before it starts a turn. Raise those first, never this alone.
   {
     key: "response_seconds",
     field: "responseSeconds",

@@ -274,7 +274,7 @@ async function refusedTextsFor(gameId: string) {
   return rows;
 }
 // The classifier's score would steer play, so it leaves the server only once the run has ended.
-function withoutScore(data: Omit<GameEvent, "id">, status: GameStatus) {
+export function withoutScore(data: Omit<GameEvent, "id">, status: GameStatus) {
   if (runHasEnded(status)) return data;
   const { suspicion: _hidden, ...rest } = data;
   return rest;

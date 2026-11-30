@@ -74,10 +74,11 @@ User decisions, 2026-11-30:
      - each session's busy (lease held), due, and `dueSince` (from `dueSessions`).
 
      When `state_revision` changes, the client runs its existing `refreshGame`. That covers monitor status, `hasPendingReview`, `endBlockedByGrading`, sessions created in another tab, stored system prompts and the final result.
-
+  - **Closing after the run ends (implementation decision).** The stream closes once the run is neither active nor finalizing **and** no session is busy. A response still running when the run ends records its own stop error after the end, and that error must reach the page.
   4. **Expiry.** About every 5 s the route runs `expireRuns` for this run, so a run that passes its end time closes its stream. Before it closes for an ended run, it sends a final `run` frame. A reconnect to an ended run gets `204`, so `EventSource` stops retrying.
   5. **Backstop (b).** A session that has been due for 3 s or more gets `wakeContinue`. It is not awaited inside the tick, and it happens at most once per session per 10 s for each connection.
   6. **Heartbeat.** A comment line every 15 s.
+
 - **Cost per tick.** Each tick makes as few round trips as it can: one CTE for events, deltas and run state where practical. The pool is `max: 5` per instance, and attached streams share it with running turns, whose heartbeat allows 3 s.
 
 ### The client
