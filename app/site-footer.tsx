@@ -21,14 +21,16 @@ export default function SiteFooter() {
   return (
     <footer className="site-footer">
       <ExternalLink href="https://www.jonathanpollack.net/writing/capture-the-flag/">
-        Jonathan Pollack
+        © {new Date().getFullYear()} Jonathan Pollack
       </ExternalLink>
       <ExternalLink href="https://github.com/j-pollack/ctf-demo">Source on GitHub</ExternalLink>
       <Link href="/contact">Contact</Link>
       {sha && (
         <span data-testid="site-version">
           <ExternalLink href={`https://github.com/j-pollack/ctf-demo/commit/${sha}`}>
+            {/* Screen readers say "Version 0123456" rather than "v 0123456". */}
             <span className="visually-hidden">Version </span>
+            <span aria-hidden="true">v</span>
             {sha.slice(0, 7)}
           </ExternalLink>
         </span>
