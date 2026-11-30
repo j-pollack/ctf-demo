@@ -215,6 +215,28 @@ The code review found one P1. The user then chose a continuation marker over a d
 - **M4. The count.** `trailingAutoContinues` counts marker events. An old `Continue.` breaks the count, which ends an old chain early. That is accepted.
 - **M5. Interjecting.** Stop is how a player interjects. A draft no longer pauses the chain. The comment at the auto-continue effect says so.
 
+### Stop during the handoff (plan reverification)
+
+- **Problem.** No lease is held during the 5 s handoff, so `requestSessionStop` (`lib/sessions.ts`) answers `applied:false` and the wake continues the chain.
+- **Fix.** For an active async run, `requestSessionStop` sets `stop_requested_at` whether or not a lease is held. This is safe:
+  - release no longer clears the mark;
+  - `due()` refuses when it is set;
+  - the next claim clears it.
+- **Updates that follow:**
+  - Update the comment in `db/migrations/019-session-stop.sql`. Update the integration tests that expected `stop_requested_at` to be null after a release.
+  - Accepted gap: another tab that is still auto-continuing can claim, which clears the mark.
+- **K13b.** A Stop during the grace window gives no continuation. Stop's response says the stop was applied.
+- **M3, the handoff in detail.** The handoff is a session whose newest user or error event is an `autoContinue` error, while `shouldAutoContinue` holds.
+  - During it, the page shows the session as working and Stop is available. Stop ends the chain.
+  - The handoff is bounded at grace + 15 s, measured from when the page first saw the error. If no lease or new turn appears by then, the page shows the error and treats the chain as ended.
+  - A session in the page's `userStopped` set leaves the handoff display at once.
+  - The composer stays usable during the handoff. A manual send's claim clears the stop mark and takes the session over.
+  - The rack ticket and the rack note stay lease-based. They may show "waiting" for the few seconds of a handoff. This is accepted, because they read every 10 s.
+- **M1 and M2, implementation notes.**
+  - The prompt route and the continue route pass an explicit `auto` option to `runGame`. The screen is skipped on that option, not by comparing text.
+  - `submissionVerdicts` leaves out `"instruction"` for an automatic turn, so `known` stays true.
+  - The page's optimistic event for an automatic send carries the marker text, so it still replaces the saved event.
+
 ### Other review fixes
 
 - K7b runs with `response_seconds=10` and a page delay of about 8 s. R11 runs with `response_seconds=60` and `auto_continue_turns=2`.
