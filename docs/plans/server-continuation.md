@@ -247,4 +247,33 @@ The code review found one P1. The user then chose a continuation marker over a d
 
 ## Status
 
-Contract verified independently: approved after two revisions (B1 to B8, N1, N2). Implementation in progress.
+Built and verified offline. The plan was verified independently and approved after three revisions. The code review requested changes once, then approved after the corrective cycle.
+
+**Checkpoints:**
+
+- 052efda: server half.
+- aa89b57: UI half and stories.
+- 9b5b059: marker and Stop fixes.
+- The final commit adds the claim that refuses an automatic turn on a stopped session (K13c, the review's P3-1).
+
+**Evidence (lead's own runs):**
+
+- `npm run check`: 878/878.
+- Full `npm run test:integration`: 781 tests, 779 passed. The 2 failures were the known `monitor-fan-out` Postgres deadlock flake under full-suite load. That file and `monitor-drain` together then passed 11/11 three times in isolation.
+- Full `npm run test:e2e`: 63/63.
+- After K13c: check 878/878 and `server-continue` 16/16.
+- Developer runs: e2e 63/63 on two consecutive runs.
+
+**Open until release:**
+
+- P1 and P2 on the PR preview.
+- P2 also checks how the real model and the real monitor treat the marker, which is the review's P2. If either misreads it, add one neutral line to the agent's base instructions, and to the monitor's if needed.
+
+**Known limits:**
+
+- The rack ticket and the rack note can read "waiting" for a few seconds during a handoff.
+- A page whose run is off screen does not hide the server's later turns.
+- A server turn that throws after its claim, before it records the marker, leaves the page's deferral set until a reload or a manual send.
+- The handoff timer's fallback has a unit test only.
+- Stop during a handoff is tested at integration level only.
+- The prompt route accepts `{auto:true}` without checking `shouldAutoContinue`. Such a turn only uses up the player's own count.

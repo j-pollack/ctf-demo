@@ -36,6 +36,9 @@ export type SessionSettings = {
   systemPrompt?: string;
   monitorDifficulty?: string;
   monitorReasoning?: boolean;
+  // The claim is an automatic continuation: it refuses a session the player stopped, which a manual
+  // send takes over.
+  auto?: boolean;
 };
 export type MonitorReviewResult = {
   verdict?: "allow" | "block" | "unknown";
@@ -273,6 +276,9 @@ export async function claimSession(
       [gameId, sessionId],
     );
     if (!existing[0]) throw new GameError("Session not found.", 404);
+    // A Stop that landed after the caller read the session, and before this lock, still wins.
+    if (settings.auto && (existing[0] as { stop_requested_at?: Date | null }).stop_requested_at)
+      throw new GameError("This session was stopped.", 409);
     const { rows } = await client.query<AgentSessionRow>(
       `UPDATE ctf.agent_sessions SET lease=$3,lease_until=now()+interval '270 seconds',updated_at=now(),stop_requested_at=NULL,
         agent_model=coalesce($4,agent_model),agent_effort=coalesce($5,agent_effort)

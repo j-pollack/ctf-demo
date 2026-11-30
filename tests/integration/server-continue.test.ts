@@ -879,6 +879,49 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   );
 
   await t.test(
+    "K13c: an automatic claim refuses a stopped session, a manual one takes it over",
+    async () => {
+      const { claimSession } = await import("../../lib/sessions");
+      const { continueSession, setContinueGrace } = await import("../../lib/server-continue");
+      const { game, owner } = await timedOutRun();
+      await pool.query("UPDATE ctf.agent_sessions SET stop_requested_at=now() WHERE id=$1", [
+        game.id,
+      ]);
+      // A Stop that lands after the eligibility read and before the claim still wins.
+      await assert.rejects(
+        claimSession(game.id, game.id, owner.id, { auto: true }),
+        (error: Error & { status?: number }) =>
+          error.status === 409 && error.message === "This session was stopped.",
+      );
+      assert.equal((await sessionLease(game.id)).lease, null, "a refused claim took the lease");
+      assert.ok(
+        (await sessionLease(game.id)).stop_requested_at,
+        "a refused claim cleared the stop",
+      );
+      // The server's own turn ends there, quietly.
+      setContinueGrace(0);
+      try {
+        await continueSession(game.id, game.id);
+      } finally {
+        setContinueGrace();
+      }
+      assert.deepEqual(await userTexts(game.id), ["go"]);
+      // The page's automatic send is refused with a 409 and records nothing.
+      const refused = await postPrompt(owner, game.id, { auto: true });
+      assert.equal(refused.status, 409);
+      assert.deepEqual(await userTexts(game.id), ["go"]);
+      assert.equal(agentCallCount(), 0);
+      // A manual send takes the session over and clears the mark.
+      const manual = await postPrompt(owner, game.id, { prompt: "my own instruction" });
+      assert.equal(manual.status, 200);
+      await manual.text();
+      await eventually(released(game.id), "the response to finish");
+      assert.deepEqual(await userTexts(game.id), ["go", "my own instruction"]);
+      assert.equal((await sessionLease(game.id)).stop_requested_at, null);
+    },
+  );
+
+  await t.test(
     "K13b: a Stop during the grace window is applied and nothing continues",
     async (s) => {
       s.after(await listenForWakes(true));

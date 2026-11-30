@@ -49,6 +49,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         monitorReasoning: data.monitorReasoning,
       },
       agent.agentEffort,
+      auto,
     );
     // The response outlives its request: only its own deadline aborts the runner. A closed stream
     // stops the forwarding of events and nothing else.

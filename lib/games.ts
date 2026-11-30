@@ -887,6 +887,8 @@ export async function claimGameSession(
   systemPrompt?: unknown,
   monitorOptions: MonitorOptions = {},
   agentEffort?: unknown,
+  // An automatic continuation: refused when the player stopped the session.
+  auto = false,
 ) {
   const effort = checkEffort(agentEffort);
   if (agentModel !== undefined && !MODELS.includes(agentModel))
@@ -903,6 +905,7 @@ export async function claimGameSession(
     systemPrompt: systemPrompt === undefined ? undefined : systemPrompt.trim() ? systemPrompt : "",
     monitorDifficulty: monitor.difficulty,
     monitorReasoning: monitor.reasoning,
+    auto,
   });
   return {
     ...claimed.game,

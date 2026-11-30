@@ -87,6 +87,7 @@ export async function continueSession(gameId: string, sessionId: string) {
       undefined,
       {},
       undefined,
+      true,
     );
   } catch (error) {
     if (error instanceof GameError && (error.status === 404 || error.status === 409)) return;
