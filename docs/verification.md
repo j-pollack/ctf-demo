@@ -1,6 +1,13 @@
 # Verification
 
-Use Node 24 and install the locked dependencies with `npm ci`. Pull requests and pushes to `main` run offline checks, deterministic integration tests, browser tests, and a production build. The build step supplies synthetic environment values. See the [CI workflow](../.github/workflows/ci.yml) for the complete environment.
+Use Node 24 and install the locked dependencies with `npm ci`. Pull requests and pushes to `main` run offline checks, deterministic integration tests, browser tests, and a production build. The build step supplies synthetic environment values. The work runs as parallel parts:
+
+- `ci (check)` runs the offline checks and the build.
+- `ci (sprites)` runs `tests/integration/sprites.test.ts`, which alone takes about as long as every other integration file together.
+- `ci (integration)` runs every other integration file.
+- The browser stories run as three `e2e (…)` shards. Each builds its own stack, because the stories share admin rules and limits. The `rest` shard runs every story file the other shards don't name, so a new story always runs.
+
+The required checks `ci` and `e2e` pass only when every part passes. See the [CI workflow](../.github/workflows/ci.yml) for the complete environment.
 
 ## Local checks
 
