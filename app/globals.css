@@ -2467,6 +2467,19 @@ dialog::backdrop {
   text-decoration: underline;
   text-underline-offset: 4px;
 }
+/* On a phone the links stack, one full-height tap target per row. */
+@media (max-width: 720px) {
+  .site-footer {
+    flex-direction: column;
+    gap: 0;
+    padding-block: 8px;
+  }
+  .site-footer a {
+    display: block;
+    align-content: center;
+    min-height: 44px;
+  }
+}
 /* A short page still ends with the footer at the bottom of the screen. */
 .landing {
   display: flex;

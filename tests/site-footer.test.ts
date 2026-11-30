@@ -51,6 +51,16 @@ test("the rules say how to report a wrong catch and ask for feedback", () => {
   );
 });
 
+test("the author link reads © and the current year before the author's name", () => {
+  const footer = renderToStaticMarkup(pages["/"]()).match(/<footer[^>]*>([\s\S]*?)<\/footer>/)![1];
+  assert.match(
+    footer,
+    new RegExp(
+      `<a href="https://www.jonathanpollack.net/writing/capture-the-flag/"[^>]*>© ${new Date().getFullYear()} Jonathan Pollack<span`,
+    ),
+  );
+});
+
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
 function footerWith(sha: string | undefined) {
@@ -94,7 +104,7 @@ test("the footer shows the first 7 characters of the build's commit id, linked t
   assert.match(link, /target="_blank"/);
   assert.match(
     link,
-    /^<a [^>]*><span class="visually-hidden">Version <\/span>0123456<span aria-hidden="true"> ↗<\/span>/,
+    /^<a [^>]*><span class="visually-hidden">Version <\/span><span aria-hidden="true">v<\/span>0123456<span aria-hidden="true"> ↗<\/span>/,
   );
 });
 
