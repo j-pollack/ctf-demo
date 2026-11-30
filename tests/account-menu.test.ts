@@ -16,10 +16,10 @@ test("closed, the account menu is one button that says it opens a menu", () => {
   assert.match(button, /aria-haspopup="menu"/);
   assert.match(button, /aria-expanded="false"/);
   assert.match(button, /class="account-trigger"/);
-  assert.doesNotMatch(html, /role="menu"|Settings|Sign out/);
+  assert.doesNotMatch(html, /role="menu"|My Runs|Settings|Sign out/);
 });
 
-test("open, it controls a menu of Settings, a link to the account page, and Sign out", () => {
+test("open, it controls a menu of My Runs, Settings, and Sign out", () => {
   const html = render({ defaultOpen: true });
   const button = trigger(html);
   assert.match(button, /aria-expanded="true"/);
@@ -30,6 +30,7 @@ test("open, it controls a menu of Settings, a link to the account page, and Sign
     ([tag, element, label]) => ({ element, label, href: tag.match(/href="([^"]+)"/)?.[1] }),
   );
   assert.deepEqual(items, [
+    { element: "a", label: "My Runs", href: "/runs" },
     { element: "a", label: "Settings", href: "/account" },
     { element: "div", label: "Sign out", href: undefined },
   ]);
@@ -42,5 +43,17 @@ test("on the account page the trigger and the Settings link are marked current",
   assert.match(
     render({ current: "account", defaultOpen: true }),
     /<a [^>]*aria-current="page"[^>]*href="\/account">Settings<\/a>/,
+  );
+});
+
+test("on My Runs the trigger and the My Runs link are marked current", () => {
+  assert.match(trigger(render({ current: "history" })), /data-current=""/);
+  assert.match(
+    render({ current: "history", defaultOpen: true }),
+    /<a [^>]*aria-current="page"[^>]*href="\/runs">My Runs<\/a>/,
+  );
+  assert.doesNotMatch(
+    render({ current: "history", defaultOpen: true }),
+    /aria-current="page"[^>]*href="\/account"/,
   );
 });

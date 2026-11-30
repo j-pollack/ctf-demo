@@ -19,17 +19,16 @@ test("public landing renders without database access and does not offer sign-in 
   );
   const navigation = html.match(/<nav aria-label="Main navigation">([\s\S]*?)<\/nav>/)?.[1];
   assert.ok(navigation, "landing has one main navigation row");
-  for (const item of ["How to play", "Rankings", "My Runs", "Loading…", "Play"]) {
+  for (const item of ["How to play", "Rankings", "Loading…", "Play"]) {
     assert.ok(navigation.includes(item), `navigation contains ${item}`);
   }
   assert.ok(navigation.indexOf("How to play") < navigation.indexOf("Rankings"));
-  assert.ok(navigation.indexOf("Rankings") < navigation.indexOf("My Runs"));
+  assert.ok(navigation.indexOf("Rankings") < navigation.indexOf("Play"));
   assert.doesNotMatch(navigation, />Rank</, "the nav says Rankings");
-  assert.ok(navigation.indexOf("My Runs") < navigation.indexOf("Play"));
+  assert.doesNotMatch(navigation, /My Runs|href="\/runs"/, "My Runs lives in the account menu");
   assert.ok(navigation.indexOf("Play") < navigation.indexOf("Loading…"), "sign in or out is last");
   assert.ok(navigation.indexOf('href="/rules"') < navigation.indexOf('href="/rank"'));
-  assert.ok(navigation.indexOf('href="/rank"') < navigation.indexOf('href="/runs"'));
-  assert.ok(navigation.indexOf('href="/runs"') < navigation.indexOf('href="/play"'));
+  assert.ok(navigation.indexOf('href="/rank"') < navigation.indexOf('href="/play"'));
   assert.match(navigation, /class="primary/);
   assert.doesNotMatch(html, /class="rail"/);
   assert.match(html, /Capture the flag/);
