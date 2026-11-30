@@ -8,14 +8,26 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. Pushes to main always finish: they gate releases.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  ci:
-    name: ci
+  # `ci` and `e2e` are the required checks. Each waits for its parts and fails unless every part
+  # passed: a skipped required check would count as passing.
+  ci-part:
+    name: ci (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [check, sprites, integration]
     env:
       HUSKY: 0
       NEXT_TELEMETRY_DISABLED: 1
+      PART: ${{ matrix.part }}
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,17 +37,29 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
+          cache: npm
       - name: Install locked dependencies
         run: npm ci
       - name: Prepare disposable Postgres image
+        if: matrix.part != 'check'
         run: docker pull postgres:18-alpine
       - name: Build corpus test image
+        if: matrix.part != 'sprites'
         run: docker build -t ctf-flag-read-sprite:2 evals/flag-read
       - name: Check lint, formatting, types, and offline tests
+        if: matrix.part == 'check'
         run: npm run check
+      # sprites.test.ts alone takes as long as every other integration file together.
       - name: Run Postgres integration tests
-        run: npm run test:integration
+        if: matrix.part != 'check'
+        run: |
+          if [ "$PART" = sprites ]; then
+            npm run test:integration -- tests/integration/sprites.test.ts
+          else
+            npm run test:integration -- $(ls tests/integration/*.test.ts | grep -vxF tests/integration/sprites.test.ts)
+          fi
       - name: Build production bundle
+        if: matrix.part == 'check'
         run: npm run build
         env:
           DATABASE_URL_UNPOOLED: postgresql://unavailable:unavailable@127.0.0.1:1/ctf
@@ -45,13 +69,38 @@ jobs:
           OPENROUTER_API_KEY: ci-dummy-provider-key
           RESEND_API_KEY: ci-dummy-resend-key
           RESEND_FROM: ci@example.invalid
-  e2e:
-    name: e2e
+  ci:
+    name: ci
+    needs: ci-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every ci part to pass
+        run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.ci-part.result }}
+  # Each shard builds and runs its own stack. The stories share admin rules and limits, so they
+  # never run side by side on one stack. The last shard runs every story not named above it.
+  e2e-shard:
+    name: e2e (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: leave-switch
+            files: tests/e2e/run-leave.test.ts tests/e2e/run-switch.test.ts
+          - shard: parallel
+            files: tests/e2e/run-parallel.test.ts tests/e2e/run-open-together.test.ts
+          - shard: rest
+            files: ""
     env:
       HUSKY: 0
       NEXT_TELEMETRY_DISABLED: 1
+      FILES: ${{ matrix.files }}
+      NAMED: tests/e2e/run-leave.test.ts tests/e2e/run-switch.test.ts tests/e2e/run-parallel.test.ts tests/e2e/run-open-together.test.ts
     steps:
       - name: Checkout source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,18 +110,35 @@ jobs:
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
+          cache: npm
       - name: Install locked dependencies
         run: npm ci
+      # The stories launch headless, which uses the headless shell only.
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Prepare disposable Postgres image
         run: docker pull postgres:18-alpine
       - name: Run browser tests
-        run: npm run test:e2e
+        run: |
+          if [ -z "$FILES" ]; then
+            FILES=$(ls tests/e2e/*.test.ts | grep -vxF -f <(printf '%s\n' $NAMED))
+          fi
+          npm run test:e2e -- $FILES
       - name: Upload browser test artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-artifacts
+          name: e2e-artifacts-${{ matrix.shard }}
           path: .artifacts/e2e/
           if-no-files-found: ignore
+  e2e:
+    name: e2e
+    needs: e2e-shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every e2e shard to pass
+        run: test "$RESULT" = success
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
