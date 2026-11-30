@@ -3,6 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import type { GameEvent, GameRules, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIState } from "@/app/session-ui-state";
+import { rememberScroll, scrollMemory } from "@/app/scroll-memory";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
 import {
@@ -111,12 +112,36 @@ export type SessionPaneProps = {
 };
 
 // Follows new output while the reader is at the end; sending always jumps there.
-function useScrollFollow(view: SessionUIState | undefined) {
+// A pane that comes back, after another run was shown, returns a reader who had scrolled up to
+// where they were.
+function useScrollFollow(view: SessionUIState | undefined, sessionId: string) {
   const [controller] = useState(createScrollAreaController);
+  const viewport = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (view?.unconfirmed) controller.scrollToEnd({ behavior: "instant" });
   }, [view?.unconfirmed]);
-  return controller;
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const saved = scrollMemory.get(sessionId);
+    let frame = 0;
+    if (saved !== undefined) {
+      element.scrollTop = saved;
+      // The scroll area follows the end when it first measures its content, so the reader is put
+      // back once more after that.
+      frame = requestAnimationFrame(() => {
+        element.scrollTop = saved;
+      });
+    }
+    return () => {
+      cancelAnimationFrame(frame);
+      rememberScroll(scrollMemory, sessionId, {
+        top: element.scrollTop,
+        max: element.scrollHeight - element.clientHeight,
+      });
+    };
+  }, [sessionId]);
+  return { controller, viewport };
 }
 
 function LiveEntry({ live }: { live: NonNullable<SessionUIState["live"]> }) {
@@ -229,7 +254,7 @@ function ThreadBody({
   if (!view || !fetched)
     return (
       error ?? (
-        <p role="status" className="stage">
+        <p role="status" className="stage" data-testid="session-loading">
           <i aria-hidden="true" />
           Loading session {session.ordinal}…
         </p>
@@ -387,7 +412,7 @@ export function PendingPane({
 
 export function SessionPane(props: SessionPaneProps) {
   const { session, view, runStatus, editable, focused, onFocus } = props;
-  const controller = useScrollFollow(view);
+  const { controller, viewport } = useScrollFollow(view, session.id);
   const turns = sessionTurns(session.turns, view?.events ?? []);
   const running = sessionIsRunning(runStatus, view, session);
   const title = `pane-title-${session.id}`;
@@ -437,6 +462,7 @@ export function SessionPane(props: SessionPaneProps) {
           role="region"
           tabIndex={0}
           aria-label={`Session ${session.ordinal} transcript`}
+          ref={viewport}
           aria-busy={!view?.fetched || !!view?.busy}
           data-testid="session-transcript"
         >

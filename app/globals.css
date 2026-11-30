@@ -1735,6 +1735,19 @@ dialog::backdrop {
   border-bottom-color: transparent;
   box-shadow: 0 1px 0 var(--panel);
 }
+/* A click takes the selected look at once, and the run still on screen gives it up until the new
+   one arrives. */
+.ticket[data-pending="true"],
+.run-rack[data-switching] .ticket[aria-current="true"]:not([data-pending]) {
+  background: var(--rack-card);
+  border-color: var(--line);
+  border-bottom-color: var(--line);
+  box-shadow: none;
+}
+.ticket[data-pending="true"] {
+  background: var(--panel);
+  border-color: var(--ink);
+}
 .ticket-title {
   grid-area: title;
   font-weight: 700;

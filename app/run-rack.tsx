@@ -56,6 +56,8 @@ export type RunRackProps = {
   newRunBlock?: NewRunBlock | null;
   // A run whose End run waits for its upload to be graded.
   endBlockedId?: string | null;
+  // The ticket just clicked, whose run is on its way to the screen.
+  pendingId?: string | null;
   onSelect: (id: string) => void;
   onStart: () => void;
   // Asks to end an open run. The page confirms first.
@@ -105,6 +107,7 @@ function Ticket({
   current,
   now,
   endBlocked,
+  pending,
   onSelect,
   onClose,
 }: {
@@ -114,6 +117,7 @@ function Ticket({
   current: boolean;
   now: number;
   endBlocked: boolean;
+  pending: boolean;
   onSelect: () => void;
   onClose: () => void;
 }) {
@@ -128,6 +132,8 @@ function Ticket({
         type="button"
         className="ticket"
         aria-current={current ? "true" : undefined}
+        aria-busy={pending ? "true" : undefined}
+        data-pending={pending ? "true" : undefined}
         data-testid="run-ticket"
         data-run-id={id}
         data-state={state}
@@ -231,7 +237,13 @@ export function RunRackView(
     </button>
   );
   return (
-    <nav className="run-rack" aria-label="Your runs" data-testid="run-rack" ref={nav}>
+    <nav
+      className="run-rack"
+      aria-label="Your runs"
+      data-testid="run-rack"
+      data-switching={props.pendingId && props.pendingId !== props.currentId ? "true" : undefined}
+      ref={nav}
+    >
       <div className="rack-head">
         <span className="rack-title">Your runs</span>
         <span
@@ -260,6 +272,7 @@ export function RunRackView(
               current={id === props.currentId}
               now={now}
               endBlocked={!!run && props.endBlockedId === id}
+              pending={props.pendingId === id && id !== props.currentId}
               onSelect={() => props.onSelect(id)}
               onClose={() => (run ? props.onEnd(id) : closeEnded(id))}
             />

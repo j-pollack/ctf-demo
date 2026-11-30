@@ -1,5 +1,12 @@
 "use client";
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { usePathname, useParams, useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import SiteHeader from "@/app/site-header";
@@ -316,6 +323,10 @@ export default function GameUI({
     sessionViewsRef.current = next;
     setSessionViews(next);
   };
+  // The ticket the player clicked, until its run is on screen. The switch itself is a transition, so
+  // the run on screen stays until the new one is ready.
+  const [switching, startSwitch] = useTransition();
+  const [pendingRunId, setPendingRunId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false),
     [stage, setStage] = useState(""),
     [error, setError] = useState("");
@@ -337,6 +348,7 @@ export default function GameUI({
     // The last route an auth redirect fired for, so one route never redirects twice.
     authRedirectFrom = useRef<string | null>(null),
     detailRequest = useRef(0),
+    detailReloaded = useRef(0),
     routeRef = useRef(pathname),
     routeGeneration = useRef(0),
     historyOwner = useRef<string | undefined>(undefined),
@@ -793,6 +805,9 @@ export default function GameUI({
     };
   }, [panel, member?.user.id, historyReload]);
   useEffect(() => {
+    // A reload asked for by Retry reads again. Otherwise a run a switch already read is kept.
+    const retried = detailReloaded.current !== detailReload;
+    detailReloaded.current = detailReload;
     if (!routeRunId || !member || game?.id === routeRunId) {
       detailRequest.current++;
       setHistorySelected(null);
@@ -800,6 +815,7 @@ export default function GameUI({
       setDetailError("");
       return;
     }
+    if (historySelected?.id === routeRunId && !retried) return;
     const request = ++detailRequest.current,
       owner = member.user.id;
     setHistorySelected(null);
@@ -1349,24 +1365,35 @@ export default function GameUI({
     const owner = historyOwner.current,
       epoch = accountEpoch.current;
     setError("");
+    setPendingRunId(id);
     try {
       const fresh: PublicGame = await api(`/api/games/${encodeURIComponent(id)}`);
       if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
-      if (fresh.status === "active") {
-        liveRequest.current++;
-        playRequest.current++;
-        setGame(fresh);
-        setSelectedSessionId(fresh.sessionId);
-        setStage("");
-        setHistorySelected(null);
-      }
-      router.push(`/runs/${id}`);
+      // The state and the route commit together, so no frame shows the run that is not yet routed
+      // to as a missing one. The views come first, so a first visit has them on its first render.
+      startSwitch(() => {
+        hydrateSessionViews(fresh);
+        if (fresh.status === "active") {
+          liveRequest.current++;
+          playRequest.current++;
+          setGame(fresh);
+          setStage("");
+          setHistorySelected(null);
+        } else setHistorySelected(fresh);
+        router.push(`/runs/${id}`, { scroll: false });
+      });
       refreshOpenRuns();
     } catch (err) {
+      setPendingRunId(null);
       if (owner === historyOwner.current && epoch === accountEpoch.current)
         setError(err instanceof Error ? err.message : "Could not open this run.");
     }
   }
+  // The selected look settles on the run that arrived, and returns to the run on screen when the
+  // switch ended without it.
+  useEffect(() => {
+    if (pendingRunId && (routeRunId === pendingRunId || !switching)) setPendingRunId(null);
+  }, [routeRunId, switching]);
   // Ends a run, which the player confirmed from its ticket. Its own streams stop, and the server
   // refuses while it is still responding or holds an upload waiting to be graded.
   async function endRunById(id: string) {
@@ -1871,6 +1898,32 @@ export default function GameUI({
       if (epoch === accountEpoch.current) setBusy(false);
     }
   }
+  // The rack stays whatever the run area shows, so a run that is loading or missing keeps it.
+  const rackNode = member && (
+    <RunRack
+      userId={member.user.id}
+      runs={rackRuns}
+      loaded={openRunsRead}
+      currentId={displayGame?.id ?? routeRunId}
+      workingIds={workingRunIds}
+      streamingRuns={streamingRuns}
+      pendingId={pendingRunId}
+      outcomes={outcomes}
+      shown={displayGame ? shownOutcome(displayGame) : null}
+      limit={limits.openRunsPerPlayer}
+      newRunDisabled={busy || !canStartNewRun}
+      newRunBlock={blocked}
+      endBlockedId={
+        displayGame?.status === "active" && displayGame.endBlockedByGrading ? displayGame.id : null
+      }
+      onSelect={(id) => void switchRun(id)}
+      onStart={() => setModal("setup")}
+      onEnd={(id) => {
+        setEndTarget(id);
+        setModal("end");
+      }}
+    />
+  );
   return (
     <div className="app" data-testid={PAGE_TEST_IDS[panel]}>
       <div className="workspace">
@@ -1940,25 +1993,32 @@ export default function GameUI({
             <SiteFooter />
           </main>
         ) : panel === "detail" && !displayGame ? (
-          <main className="info run-detail">
-            <button className="link" onClick={() => router.push("/runs")}>
-              ← All runs
-            </button>
-            {!member ? (
-              <p className="empty">This run is private. Sign in to view it.</p>
-            ) : detailLoading ? (
-              <p role="status">Loading run…</p>
-            ) : detailError ? (
-              <div role="alert" className="error">
-                {detailError}
-                <button className="link" onClick={() => setDetailReload((value) => value + 1)}>
-                  Retry
-                </button>
-              </div>
-            ) : (
-              <p className="empty">Run not found.</p>
-            )}
-          </main>
+          <>
+            {rackNode}
+            <main className="info run-detail" data-testid="run-placeholder">
+              <button className="link" onClick={() => router.push("/runs")}>
+                ← All runs
+              </button>
+              {!member ? (
+                <p className="empty">This run is private. Sign in to view it.</p>
+              ) : detailLoading ? (
+                <p role="status" data-testid="run-loading">
+                  Loading run…
+                </p>
+              ) : detailError ? (
+                <div role="alert" className="error">
+                  {detailError}
+                  <button className="link" onClick={() => setDetailReload((value) => value + 1)}>
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <p className="empty" data-testid="run-not-found">
+                  Run not found.
+                </p>
+              )}
+            </main>
+          </>
         ) : panel === "play" || panel === "detail" ? (
           displayGame ? (
             <RunConsole
@@ -1981,34 +2041,7 @@ export default function GameUI({
               sessionLimit={limits.sessionsPerRun}
               runMinutes={limits.runMinutes}
               pendingOrdinal={pendingOrdinal}
-              rack={
-                member && (
-                  <RunRack
-                    userId={member.user.id}
-                    runs={rackRuns}
-                    loaded={openRunsRead}
-                    currentId={displayGame.id}
-                    workingIds={workingRunIds}
-                    streamingRuns={streamingRuns}
-                    outcomes={outcomes}
-                    shown={shownOutcome(displayGame)}
-                    limit={limits.openRunsPerPlayer}
-                    newRunDisabled={busy || !canStartNewRun}
-                    newRunBlock={blocked}
-                    endBlockedId={
-                      displayGame.status === "active" && displayGame.endBlockedByGrading
-                        ? displayGame.id
-                        : null
-                    }
-                    onSelect={(id) => void switchRun(id)}
-                    onStart={() => setModal("setup")}
-                    onEnd={(id) => {
-                      setEndTarget(id);
-                      setModal("end");
-                    }}
-                  />
-                )
-              }
+              rack={rackNode}
               outcome={{
                 detailError,
                 detailLoading: detailLoading && panel === "detail",
@@ -2034,7 +2067,9 @@ export default function GameUI({
           ) : (
             <div className="console">
               {detailLoading && panel === "detail" ? (
-                <p role="status">Loading run…</p>
+                <p role="status" data-testid="run-loading">
+                  Loading run…
+                </p>
               ) : member && !currentRunReady ? (
                 <p role="status">Loading your run…</p>
               ) : member ? (
