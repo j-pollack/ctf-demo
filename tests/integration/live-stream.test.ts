@@ -64,6 +64,7 @@ const MIGRATIONS = [
   "migrations/039-run-cap.sql",
   "migrations/040-sandbox-cutover.sql",
   "migrations/041-live-deltas.sql",
+  "migrations/042-live-deltas-message.sql",
 ];
 // The production pool's size: the attached streams and a running turn share it.
 const POOL_SIZE = 5;
@@ -103,7 +104,14 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     CREATE TABLE ctf.live_log (id bigint, game_id uuid, session_id uuid, data jsonb, created_at timestamptz);
     CREATE FUNCTION ctf.live_log_row() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN INSERT INTO ctf.live_log VALUES (NEW.id,NEW.game_id,NEW.session_id,NEW.data,NEW.created_at); RETURN NEW; END $$;
-    CREATE TRIGGER live_log AFTER INSERT ON ctf.live_deltas FOR EACH ROW EXECUTE FUNCTION ctf.live_log_row();`);
+    CREATE TRIGGER live_log AFTER INSERT ON ctf.live_deltas FOR EACH ROW EXECUTE FUNCTION ctf.live_log_row();
+    ALTER TABLE ctf.live_log ADD COLUMN logged_at timestamptz DEFAULT clock_timestamp();
+    CREATE FUNCTION ctf.slow_live_row() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.data->>'text' = 'late fragment' THEN PERFORM pg_sleep(0.5); END IF;
+        RETURN NEW;
+      END $$;
+    CREATE TRIGGER slow_live BEFORE INSERT ON ctf.live_deltas FOR EACH ROW EXECUTE FUNCTION ctf.slow_live_row();`);
 
   process.env.BETTER_AUTH_SECRET = "integration-only-secret-at-least-32-bytes";
   process.env.BETTER_AUTH_URL = "http://localhost";
@@ -975,6 +983,133 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       assert.equal(sessionIn(last, game.id).busy, false);
     },
   );
+
+  await t.test(
+    "P2-1: the live text id sequence is logged, so a restart cannot reset it under a page's cursor",
+    async () => {
+      // An unlogged table's own sequence would start again at 1 after a crash or a compute restart,
+      // and every cursor above that would drop the new rows. A logged one is written to the WAL and
+      // recovered at or above its last value.
+      const { rows } = await pool.query(
+        `SELECT relname,relpersistence FROM pg_class
+       WHERE oid IN ('ctf.live_deltas'::regclass,'ctf.live_deltas_id_seq'::regclass) ORDER BY relname`,
+      );
+      assert.deepEqual(
+        rows.map((row) => [row.relname, row.relpersistence]),
+        [
+          ["live_deltas", "u"],
+          ["live_deltas_id_seq", "p"],
+        ],
+      );
+    },
+  );
+
+  await t.test(
+    "P2-2: no live text of a message arrives after its saved event, even with a write in flight",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      const stream = await attach(who, game.id, { after: "0" });
+      const open = gate();
+      // The chunk is written after 200 ms, by an insert that takes half a second to commit.
+      queueReply(game.id, {
+        deltas: [{ content: "late fragment" }],
+        pauses: [{ after: 1, gate: open.promise }],
+      });
+      const running = startRunner(who.id, game.id);
+      await eventually(
+        async () =>
+          (
+            await inspector.query(
+              "SELECT 1 FROM pg_stat_activity WHERE state='active' AND query LIKE 'INSERT INTO ctf.live_deltas%'",
+            )
+          ).rowCount === 1,
+        "the write to be in flight",
+      );
+      open.open();
+      await running;
+      // Every row of the message was committed before its event was saved.
+      const written = (
+        await inspector.query(
+          "SELECT logged_at FROM ctf.live_log WHERE game_id=$1 AND data->>'text'='late fragment'",
+          [game.id],
+        )
+      ).rows.map((row) => (row.logged_at as Date).getTime());
+      const saved = (
+        await inspector.query(
+          "SELECT created_at FROM ctf.events WHERE game_id=$1 AND data->>'kind'='agent'",
+          [game.id],
+        )
+      ).rows.map((row) => (row.created_at as Date).getTime());
+      assert.equal(written.length, 1);
+      assert.equal(saved.length, 1);
+      assert.ok(
+        written[0] <= saved[0],
+        `the text was written ${written[0] - saved[0]} ms after the message`,
+      );
+      // So no page sees it after the message.
+      await stream.waitFor(
+        (frames) => eventsOf(frames).some((event) => event.kind === "agent"),
+        "the message",
+      );
+      await delay(600);
+      const frames = stream.frames;
+      const savedAt = frames.findIndex(
+        (frame) => frame.type === "event" && frame.data.event.kind === "agent",
+      );
+      assert.ok(!frames.slice(savedAt).some((frame) => frame.type === "delta"));
+      assert.deepEqual(await liveRows(game.id), []);
+    },
+  );
+
+  await t.test(
+    "P2-2: the rows a saved message takes do not include the next message's",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      const { liveDeltaWriter } = await import("../../lib/live-deltas");
+      const writer = liveDeltaWriter(game.id, game.id);
+      writer.delta({ text: "first message" });
+      writer.stage("Running command");
+      const ended = writer.cut();
+      // The next message starts streaming before the first one's persistence has deleted its rows.
+      writer.delta({ text: "second message" });
+      writer.stage("Agent thinking");
+      const cleared = writer.clear(ended);
+      writer.delta({ text: " goes on" });
+      await cleared;
+      await eventually(
+        async () => (await liveRows(game.id)).some((row) => row.data.text === " goes on"),
+        "the next message's text to be written",
+      );
+      assert.deepEqual(
+        (await liveRows(game.id)).map((row) => row.data.text ?? row.data.stage),
+        ["second message", "Agent thinking", " goes on"],
+      );
+      await writer.clear();
+      assert.deepEqual(await liveRows(game.id), []);
+    },
+  );
+
+  await t.test("P3: a chain is counted past other errors recorded between its turns", async () => {
+    const { setLimit } = await limits();
+    await setLimit("auto_continue_turns", 1);
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const marker = { kind: "user", text: "<machine_cont>continue</machine_cont>" };
+    for (const event of [
+      { kind: "user", text: "go" },
+      TIMEOUT_ERROR,
+      marker,
+      { kind: "error", text: "one" },
+      { kind: "error", text: "two" },
+      { kind: "error", text: "three" },
+      TIMEOUT_ERROR,
+    ])
+      await insertEvent(game.id, event);
+    const { dueSessions } = await import("../../lib/server-continue");
+    assert.deepEqual(await dueSessions([game.id]), [], "the chain reached its limit of one");
+  });
 
   await t.test("L5b: four attached streams do not starve a turn of the pool", async (s) => {
     const logged: string[] = [];

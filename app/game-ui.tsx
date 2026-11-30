@@ -1399,22 +1399,24 @@ export default function GameUI({
       return fetched.length ? Math.min(...fetched.map((view) => view.cursor)) : 0;
     },
     onFrame: (runId, type, data) => receiveFrame(runId, type, data),
-    // The stream ended for good. The run is read again: an ended run stays closed, a live one is
-    // opened again.
-    onClosed: async (runId) => {
+    // The stream is down. The run is read, so the page stays current and a send still confirms: an
+    // ended run stays closed, a live one is opened again after a delay.
+    onDown: async (runId) => {
       const epoch = accountEpoch.current,
         owner = historyOwner.current;
       try {
-        const run: PublicGame = await api(`/api/games/${encodeURIComponent(runId)}`);
-        if (epoch !== accountEpoch.current || owner !== historyOwner.current) return false;
-        if (latestGame.current?.id === runId)
-          void refreshGame(
-            runId,
-            undefined,
-            () => epoch === accountEpoch.current && owner === historyOwner.current,
-            latestGame.current,
-            selectedSessionRef.current ?? undefined,
-          ).catch(() => {});
+        const isCurrent = () => epoch === accountEpoch.current && owner === historyOwner.current;
+        const run: PublicGame =
+          latestGame.current?.id === runId
+            ? await refreshGame(
+                runId,
+                undefined,
+                isCurrent,
+                latestGame.current,
+                selectedSessionRef.current ?? undefined,
+              )
+            : await api(`/api/games/${encodeURIComponent(runId)}`);
+        if (!isCurrent()) return false;
         refreshOpenRuns();
         return isLiveStatus(run.status);
       } catch {

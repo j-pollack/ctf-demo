@@ -38,7 +38,7 @@ User decisions, 2026-11-30:
   - its newest user or error event is an `autoContinue` timeout;
   - its trailing marker count is below `autoContinueTurns`.
 
-  For each session it reads only the newest `2 × autoContinueTurns + 2` user or error events, and applies `shouldAutoContinue` and `trailingAutoContinues`. It returns `dueSince`, the timeout's `created_at`. No column is stored, so there is nothing to keep in step with a Stop, End run, expiry, finalizing, a catch or the end of a chain. A session stops being due the moment any of those happens.
+  For each session it reads only the newest `2 × autoContinueTurns + 4` user or error events (a chain itself is `2N + 2`, and two more cover other errors recorded between its turns), and applies `shouldAutoContinue` and `trailingAutoContinues`. It returns `dueSince`, the timeout's `created_at`. No column is stored, so there is nothing to keep in step with a Stop, End run, expiry, finalizing, a catch or the end of a chain. A session stops being due the moment any of those happens.
 
 ### The live feed
 
@@ -130,9 +130,10 @@ User decisions, 2026-11-30:
 - **An open tab during the deploy.** A page loaded before the deploy expects an SSE body from `/prompt`. Until it reloads, it shows a stuck send.
   - Mitigation: the old page's `finally` refreshes the run, so the turn appears after it ends.
   - The release note tells players to reload. This is accepted.
-- **Load.** Each watching tab makes about 3 small reads every 250 ms. An active turn writes about 5 rows a second. Both are fine at our scale. The pool's `max: 5` per instance is shared, and each read holds a connection only briefly.
+  - An old tab's page-driven continuation posts `{auto:true}` and now gets a 400. Its chain stops until it reloads, and the server's own chain is not affected.
+- **Load.** Each watching tab makes, every second, about 4 `readTick` reads (one per 250 ms tick), 1 `dueSessions` read and 1 billing read, plus `expireRuns` every 5 s. An active turn writes about 5 rows a second. Both are fine at our scale. The pool's `max: 5` per instance is shared, and each read holds a connection only briefly.
 - **The 250 ms poll** adds at most 250 ms of latency to the text.
-- **Migration.** One new unlogged table. It is compatible with the previous release. On Neon an unlogged table empties on a restart or suspend, which only loses partial text.
+- **Migration.** One new unlogged table (041), and a second migration (042) that makes its id sequence logged, numbers its rows by message and indexes a session's events. Both are compatible with the previous release. On Neon an unlogged table empties on a restart or suspend, which only loses partial text. The sequence is logged so that a restart cannot reset it under a page's cursor: a logged sequence is recovered at or above its last value.
 - **Release skew.** A new page that talks to an old server gets a 200 SSE body from `/prompt`, and a 404 from `/stream`. The client treats any 2xx from `/prompt` as accepted.
 - **Cost.** Each attached tab is a function that stays open, reconnecting every 280 s. A polling tab keeps the Neon compute awake while a run is open.
 
@@ -198,7 +199,7 @@ Release:
   The limits are restored afterwards.
 
 - **P2.** On the preview, the cron path:
-  - make a session due with the wake broken, for example by setting `continue_due_at` by hand on an idle timed-out session;
+  - make a session due with the wake broken;
   - check that the sweep continues it within about 70 s.
 
   The real gate runs on the preview.

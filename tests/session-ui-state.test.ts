@@ -531,3 +531,17 @@ test("a session view always names its run", () => {
   // @ts-expect-error a session view without its run cannot be sent from
   createSessionUIState({ id: "alpha" });
 });
+
+test("a session that is idle has no live text, whichever read made it idle", () => {
+  const streaming = applyStreamDelta(alphaBusy(), "alpha", 1, { text: "late fragment" });
+  // A snapshot says idle first: its text goes with it.
+  const read = setSessionBusy(streaming, "alpha", false, "");
+  assert.equal(read.alpha.live, undefined);
+  // The run's state arrives for a session that already reads idle with text left: it goes too.
+  const stale = { ...streaming, alpha: { ...streaming.alpha, busy: false } };
+  const settled = applyRunSessions(stale, [{ id: "alpha", busy: false, due: false }]);
+  assert.equal(settled.alpha.live, undefined);
+  // And a working session keeps its text through a state that says it is still working.
+  const working = applyRunSessions(streaming, [{ id: "alpha", busy: true, due: false }]);
+  assert.equal(working.alpha.live?.text, "late fragment");
+});

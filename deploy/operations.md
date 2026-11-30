@@ -55,6 +55,7 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 | `039-run-cap.sql`                  | Adds the time a run ends and whether it ran out of time. Additive: the release still serving keeps working. Admission, the run page and the heartbeat need it.                   |
 | `040-sandbox-cutover.sql`          | Ends every run still creating or active, because each holds a Sprite the new code cannot reach. Leaves finalizing runs alone. Runs once: `ctf.schema_migrations` records it.     |
 | `041-live-deltas.sql`              | Adds the unlogged table of live response text that the run stream reads. Additive: the release still serving keeps working. A restart empties it, which only drops partial text. |
+| `042-live-deltas-message.sql`      | Makes the live text id sequence logged, so a restart cannot reset it under a page's cursor. Numbers each live text row by message and indexes a session's events. Additive.      |
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 

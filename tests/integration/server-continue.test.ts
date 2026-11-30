@@ -69,6 +69,7 @@ const MIGRATIONS = [
   "migrations/039-run-cap.sql",
   "migrations/040-sandbox-cutover.sql",
   "migrations/041-live-deltas.sql",
+  "migrations/042-live-deltas-message.sql",
 ];
 // The run's own spend, so a test can set a budget the next call cannot pay.
 const PLAYER_SPENT = `(SELECT coalesce(sum(cost),0) FROM ctf.inference

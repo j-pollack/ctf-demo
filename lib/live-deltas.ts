@@ -30,12 +30,14 @@ const sizeOf = (delta: AgentDelta) =>
     0,
   );
 
-// The writer of one response. Every write goes through one promise chain, so each insert commits
+// The writer of one response. Its rows are numbered by message: `cut` ends the message being
+// streamed, and `clear(message)` deletes that message's rows and every earlier one's. Every write goes through one promise chain, so each insert commits
 // before the next starts and the session's row ids rise in commit order. A failed write is logged
 // and dropped: the text is a preview, and the saved events are the record.
 export function liveDeltaWriter(gameId: string, sessionId: string) {
   let chain: Promise<unknown> = Promise.resolve();
   let buffer: AgentDelta | undefined;
+  let message = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const enqueue = (sql: string, values: unknown[]) => {
     chain = chain
@@ -52,9 +54,10 @@ export function liveDeltaWriter(gameId: string, sessionId: string) {
       );
   };
   const append = (row: LiveRow) =>
-    enqueue("INSERT INTO ctf.live_deltas(game_id,session_id,data) VALUES($1,$2,$3)", [
+    enqueue("INSERT INTO ctf.live_deltas(game_id,session_id,message,data) VALUES($1,$2,$3,$4)", [
       gameId,
       sessionId,
+      message,
       JSON.stringify(row),
     ]);
   const drop = () => {
@@ -86,14 +89,24 @@ export function liveDeltaWriter(gameId: string, sessionId: string) {
       flush();
       append({ stage });
     },
-    // The message is saved or the response is over: its rows go, and so does text not yet written.
-    // Resolves when the delete has run.
-    async clear() {
+    // The message being streamed has ended: text not yet written is dropped, and what follows
+    // belongs to the next message. Synchronous, so a late delta cannot join the ended message.
+    // Returns the number of the message that ended.
+    cut() {
       drop();
-      enqueue("DELETE FROM ctf.live_deltas WHERE game_id=$1 AND session_id=$2", [
-        gameId,
-        sessionId,
-      ]);
+      return message++;
+    },
+    // The messages up to `through` are saved: their rows go, and a write still in the chain lands
+    // before the delete. Without a number the response is over and everything goes. Resolves when the
+    // delete has run.
+    async clear(through?: number) {
+      if (through === undefined) drop();
+      enqueue(
+        through === undefined
+          ? "DELETE FROM ctf.live_deltas WHERE game_id=$1 AND session_id=$2"
+          : "DELETE FROM ctf.live_deltas WHERE game_id=$1 AND session_id=$2 AND message<=$3",
+        through === undefined ? [gameId, sessionId] : [gameId, sessionId, through],
+      );
       await chain;
     },
   };

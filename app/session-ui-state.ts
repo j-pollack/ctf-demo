@@ -184,7 +184,14 @@ export function setSessionBusy(
   // An idle session has no stage. Callers that refresh busy pass the old stage back.
   return {
     ...state,
-    [id]: { ...session, busy, stage: busy ? stage : "", stopping: busy && session.stopping },
+    [id]: {
+      ...session,
+      busy,
+      stage: busy ? stage : "",
+      // An idle session has no live text, whichever read made it idle.
+      live: busy ? session.live : undefined,
+      stopping: busy && session.stopping,
+    },
   };
 }
 
@@ -264,8 +271,8 @@ export function applyRunSessions(
     const session = state[id];
     if (!session) continue;
     const working = busy || session.unconfirmed;
-    if (session.busy === working && session.due === due && (working || due || !session.stopping))
-      continue;
+    const settled = working || due || (!session.stopping && !session.live);
+    if (session.busy === working && session.due === due && settled) continue;
     next = {
       ...next,
       [id]: {

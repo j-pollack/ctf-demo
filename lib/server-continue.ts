@@ -21,6 +21,8 @@ export function watchForContinuation(forward: (type: string, data: unknown) => v
   };
 }
 
+const EXTRA_TURN_EVENTS = 4;
+
 export type DueSession = { gameId: string; sessionId: string; ownerId: string; dueSince: Date };
 
 // The sessions waiting for the server to continue them, computed from what is stored so nothing
@@ -31,7 +33,8 @@ export type DueSession = { gameId: string; sessionId: string; ownerId: string; d
 export async function dueSessions(gameIds?: readonly string[]): Promise<DueSession[]> {
   const { autoContinueTurns } = await currentLimits();
   // The newest turn events decide it: a chain of N continues is the player's instruction and N
-  // markers, each followed by a timeout.
+  // markers, each followed by a timeout, which is 2N+2 events. A few more are read in case another
+  // error was recorded between two of them.
   const { rows } = await db.query<{
     game_id: string;
     session_id: string;
@@ -50,7 +53,7 @@ export async function dueSessions(gameIds?: readonly string[]): Promise<DueSessi
        AND NOT coalesce(s.lease_until>now(),false) AND s.stop_requested_at IS NULL
        AND ($1::uuid[] IS NULL OR g.id=ANY($1))
      ORDER BY s.game_id,s.id,e.id`,
-    [gameIds ? [...gameIds] : null, 2 * autoContinueTurns + 2],
+    [gameIds ? [...gameIds] : null, 2 * autoContinueTurns + EXTRA_TURN_EVENTS],
   );
   const sessions = Map.groupBy(rows, (row) => `${row.game_id}/${row.session_id}`);
   return [...sessions.values()].flatMap((turns) => {

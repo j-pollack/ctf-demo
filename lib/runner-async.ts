@@ -532,6 +532,9 @@ export async function runAsyncGame(
       }
     };
     session.agent.subscribe((event) => {
+      // The message's live text ends here, before anything is saved: what is streamed later is the
+      // next message's.
+      const ended = event.type === "message_end" ? live.cut() : undefined;
       persistence = persistence
         .then(async () => {
           // A stop that arrived before the prompt began still records the instruction, then ends the
@@ -612,6 +615,9 @@ export async function runAsyncGame(
                   ? [String(part.arguments.command ?? "")]
                   : [],
               );
+              // The message's live text goes before the message is saved, so a page never sees that
+              // text after the message. A write still in flight lands first and is deleted with it.
+              await live.clear(ended);
               await emit({
                 kind: "agent",
                 text: textOf(message),
@@ -621,8 +627,6 @@ export async function runAsyncGame(
                 turn: game.turns,
                 model: message.model,
               });
-              // The saved message replaces its live text.
-              await live.clear();
             }
             if (message.role === "toolResult")
               await emit({ kind: "tool", text: textOf(message), turn: game.turns });
