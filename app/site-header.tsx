@@ -36,16 +36,9 @@ export default function SiteHeader({
             How to
           </span>
         </Link>
-        {(
-          [
-            ["/rank", "Rankings", "rank"],
-            ["/runs", "My Runs", "history"],
-          ] as const
-        ).map(([href, label, key]) => (
-          <Link key={href} href={href} aria-current={current === key ? "page" : undefined}>
-            {label}
-          </Link>
-        ))}
+        <Link href="/rank" aria-current={current === "rank" ? "page" : undefined}>
+          Rankings
+        </Link>
         {onPlay ? (
           <button
             className={current === "play" ? undefined : "primary"}
