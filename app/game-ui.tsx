@@ -10,7 +10,14 @@ import { RunConsole, type PaneHandlers } from "@/app/run-console";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock, runStatusFor } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
-import { rackState } from "@/app/run-tickets";
+import {
+  loadTickets,
+  mergeOutcomes,
+  rackState,
+  shownOutcome,
+  streamingRunCount,
+  ticketsUrl,
+} from "@/app/run-tickets";
 import {
   DialogTitle,
   ReviewNotice,
@@ -51,6 +58,7 @@ import {
   type GameStatus,
   type GameSummary,
   type OpenRun,
+  type TicketOutcome,
   type PlayerLimits,
   sessionCount,
   sessionLimitRefusal,
@@ -80,6 +88,8 @@ import {
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
+// A Stop request that gets no answer in this time gives up, so the stream still closes.
+const STOP_REQUEST_MS = 5000;
 // The browser stories wait for the page they opened by this id on the outer element.
 const PAGE_TEST_IDS = {
   history: "page-history",
@@ -349,6 +359,8 @@ export default function GameUI({
   const [openRuns, setOpenRuns] = useState<OpenRun[]>([]),
     // A read of them has succeeded, so a run they leave out has ended and is not just unread.
     [openRunsRead, setOpenRunsRead] = useState(false),
+    // What the server last said of each kept ticket that no open run lists.
+    [outcomes, setOutcomes] = useState<ReadonlyMap<string, TicketOutcome>>(new Map()),
     openRunsRequest = useRef(0),
     openRunsReadAt = useRef(0),
     openRunsCount = useRef(0);
@@ -397,11 +409,18 @@ export default function GameUI({
   const activeRunIdRef = useRef<string | null>(game?.id ?? null);
   activeRunIdRef.current = game?.id ?? null;
   // A read that is already in flight must not overwrite a newer one, so each applies in turn.
-  function applyOpenRuns(data: { openRuns?: OpenRun[] }) {
+  function applyOpenRuns(
+    data: { openRuns?: OpenRun[]; tickets?: { id: string; state: TicketOutcome }[] },
+    asked: readonly string[],
+  ) {
     openRunsRequest.current++;
     setOpenRuns(data.openRuns ?? []);
+    setOutcomes((current) => mergeOutcomes(current, asked, data.tickets));
     setOpenRunsRead(true);
   }
+  // Every read of the open runs also asks for the outcome of each kept ticket, so the rack needs
+  // no read of its own. The server leaves out the ids that are open.
+  const keptTickets = () => (member ? loadTickets(window.localStorage, member.user.id) : []);
   // Re-reads the open runs when a run starts, ends or is switched to, when a response ends, and
   // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
   // newest open run, so it follows what the read finds.
@@ -410,7 +429,8 @@ export default function GameUI({
       epoch = accountEpoch.current,
       owner = historyOwner.current;
     openRunsReadAt.current = Date.now();
-    api("/api/games")
+    const asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (
           request === openRunsRequest.current &&
@@ -418,6 +438,7 @@ export default function GameUI({
           owner === historyOwner.current
         ) {
           setOpenRuns(data.openRuns ?? []);
+          setOutcomes((current) => mergeOutcomes(current, asked, data.tickets));
           setOpenRunsRead(true);
           if (data.openRuns?.[0]) setRememberedPlayId(data.openRuns[0].id);
         }
@@ -639,11 +660,12 @@ export default function GameUI({
     const epoch = accountEpoch.current,
       owner = historyOwner.current;
     let active = true;
-    api("/api/games")
+    const asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (active && epoch === accountEpoch.current && owner === historyOwner.current) {
           setRunsLeft(data.runsLeft);
-          applyOpenRuns(data);
+          applyOpenRuns(data, asked);
         }
       })
       .catch(() => {});
@@ -711,6 +733,7 @@ export default function GameUI({
       setRunsLeft(undefined);
       openRunsRequest.current++;
       setOpenRuns([]);
+      setOutcomes(new Map());
       setOpenRunsRead(false);
       setHistoryError("");
       setHistoryLoading(false);
@@ -930,8 +953,9 @@ export default function GameUI({
     const owner = member.user.id,
       request = ++liveRequest.current,
       latest = ++latestRequest.current,
-      epoch = accountEpoch.current;
-    api("/api/games")
+      epoch = accountEpoch.current,
+      asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (
           epoch !== accountEpoch.current ||
@@ -943,7 +967,7 @@ export default function GameUI({
         const open: OpenRun | undefined = data.openRuns?.[0];
         setRememberedPlayId(open?.id ?? data.game?.id ?? null);
         setRunsLeft(data.runsLeft);
-        applyOpenRuns(data);
+        applyOpenRuns(data, asked);
         const settle = (run: PublicGame | null) => {
           setCurrentRunReady(true);
           if (run && request === liveRequest.current) setGame(run);
@@ -1042,6 +1066,21 @@ export default function GameUI({
       Object.values(sessionViews).flatMap((view) => (view.busy && view.runId ? [view.runId] : [])),
     );
   const canStartNewRun = (currentRunReady || !member) && !blocked;
+  // Responses this page streams stop when it closes or the player signs out. A response another
+  // page streams is not counted: closing this page would not stop it.
+  const streams = [...sessionControllers.current.values()],
+    streamCount = streams.length,
+    streamingRuns = streamingRunCount(streams);
+  useEffect(() => {
+    if (!streamCount) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Older browsers ask only when this is set.
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [streamCount > 0]);
   const isExecutionView = !!displayGame && displayGame.id === game?.id;
   // A submitted run on screen is covered by a notice until its result arrives or it is dismissed.
   const reviewOpen =
@@ -1155,6 +1194,18 @@ export default function GameUI({
     }, OPEN_RUNS_READ_MS);
     return () => clearInterval(timer);
   }, [member?.user.id, severalOpen]);
+  // A run under review that is not on screen is read again until it has its result. The run on
+  // screen has its own copy.
+  const reviewing = [...outcomes].some(
+    ([id, state]) => state === "review" && id !== displayGame?.id,
+  );
+  useEffect(() => {
+    if (!member || !reviewing) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshOpenRuns();
+    }, OPEN_RUNS_READ_MS);
+    return () => clearInterval(timer);
+  }, [member?.user.id, reviewing]);
   // Shown sessions without a local stream poll; hidden sessions rely on the run's summaries.
   const shownKey = shownIds.join(","),
     shownBusy = shownIds.map((id) => (sessionViews[id]?.busy ? 1 : 0)).join(""),
@@ -1369,10 +1420,11 @@ export default function GameUI({
     setStage("Setting up your environment");
     try {
       startEpoch = accountEpoch.current;
-      const latest = await api("/api/games");
+      const asked = keptTickets();
+      const latest = await api(ticketsUrl(asked));
       if (startEpoch !== accountEpoch.current || startId !== startRequest.current) return;
       setRunsLeft(latest.runsLeft);
-      applyOpenRuns(latest);
+      applyOpenRuns(latest, asked);
       setCurrentRunReady(true);
       const live = latestGame.current;
       const refusal = newRunBlock(
@@ -1743,7 +1795,9 @@ export default function GameUI({
     }
   }
   // Aborting a local stream stops the response only if the server sees the disconnect, and a
-  // reloaded page has no stream, so Stop also asks the server to stop the session.
+  // reloaded page has no stream, so Stop also asks the server to stop the session. The page closes
+  // its stream only after the server has the request, so the server reads the close as a stop and
+  // not as a lost connection.
   async function stop(sessionId: string) {
     if (!game) return;
     const runId = game.id,
@@ -1751,13 +1805,15 @@ export default function GameUI({
       epoch = accountEpoch.current;
     userStopped.current.add(sessionId);
     const local = sessionControllers.current.get(sessionId);
-    local?.abort();
-    if (local && game.monitorMode !== "async") return;
+    if (local && game.monitorMode !== "async") {
+      local.abort();
+      return;
+    }
     updateSession(sessionId, (current) => ({ ...current, stopping: true, error: "" }));
     try {
       await api(
         `/api/games/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/stop`,
-        { method: "POST" },
+        { method: "POST", signal: AbortSignal.timeout(STOP_REQUEST_MS) },
       );
     } catch (err) {
       if (
@@ -1770,6 +1826,8 @@ export default function GameUI({
           stopping: false,
           error: err instanceof Error ? err.message : "Could not stop this response.",
         }));
+    } finally {
+      local?.abort();
     }
   }
   async function copyEvent(event: GameEvent) {
@@ -1818,6 +1876,15 @@ export default function GameUI({
       <div className="workspace">
         <SiteHeader
           current={selectedNavItem(pathname, routeRunId ? displayGame : null)}
+          leaveGuard={
+            streamCount
+              ? {
+                  runs: streamingRuns,
+                  onLeave: () =>
+                    sessionControllers.current.forEach((controller) => controller.abort()),
+                }
+              : undefined
+          }
           onPlay={openPlay}
           onSignIn={() => {
             setEmailSent(false);
@@ -1922,6 +1989,9 @@ export default function GameUI({
                     loaded={openRunsRead}
                     currentId={displayGame.id}
                     workingIds={workingRunIds}
+                    streamingRuns={streamingRuns}
+                    outcomes={outcomes}
+                    shown={shownOutcome(displayGame)}
                     limit={limits.openRunsPerPlayer}
                     newRunDisabled={busy || !canStartNewRun}
                     newRunBlock={blocked}

@@ -13,14 +13,18 @@ export function AccountMenu({ current, onSignOut, defaultOpen }: AccountMenuProp
   const here = current === "account";
   return (
     <Menu defaultOpen={defaultOpen} pendingAnnouncement="Signing out">
-      <MenuTrigger className="account-trigger" data-current={here ? "" : undefined}>
+      <MenuTrigger
+        className="account-trigger"
+        data-testid="account-trigger"
+        data-current={here ? "" : undefined}
+      >
         Account
       </MenuTrigger>
       <MenuContent className="account-menu" align="end" sideOffset={0} collisionPadding={8}>
         <MenuItem render={<Link href="/account" aria-current={here ? "page" : undefined} />}>
           Settings
         </MenuItem>
-        <MenuItem value="sign-out" onSelect={() => onSignOut()}>
+        <MenuItem value="sign-out" data-testid="account-sign-out" onSelect={() => onSignOut()}>
           Sign out
         </MenuItem>
       </MenuContent>

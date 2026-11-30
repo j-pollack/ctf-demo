@@ -21,6 +21,9 @@ import {
   UNVERIFIED_SUBMISSION_STATUS,
   endReasonOf,
   runHasEnded,
+  RUN_ID,
+  TICKET_LIMIT,
+  ticketOutcome,
   type AgentEffort,
   type GameEvent,
   type GameStatus,
@@ -28,6 +31,7 @@ import {
   type MonitorDifficulty,
   type OpenRun,
   type PublicGame,
+  type TicketOutcome,
 } from "./types";
 import { createEnvironment, FINALIZATION_HORIZON_MS } from "./sandbox";
 import { configuredFlagEndpoint, flagEndpointUrl } from "./flag-submission-protocol";
@@ -183,6 +187,10 @@ const ORPHAN_COMMAND = `EXISTS(SELECT 1 FROM ctf.sprite_operations o
   LEFT JOIN ctf.agent_sessions s ON s.game_id=o.game_id AND s.id=o.session_id
   WHERE o.game_id=g.id AND o.kind='command' AND o.status='running'
     AND (s.lease_until IS NULL OR s.lease_until<=now()))`;
+// An active run whose upload waits for its commands to finish before grading begins. Written for
+// a games row aliased `g`.
+const GRADING_PENDING = `(g.status='active' AND EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id)
+  AND NOT ${ORPHAN_COMMAND})`;
 // Nothing settles such a command. A player can end an active run to free its place, but not one under review.
 const ORPHAN_COMMAND_TEXT = {
   active:
@@ -308,8 +316,7 @@ export async function publicGame(
       EXISTS(SELECT 1 FROM ctf.sprite_operations o
         WHERE o.game_id=g.id AND o.kind='command' AND o.status='unknown') AS settling_command,
       ${ORPHAN_COMMAND} AS orphan_command,
-      (g.status='active' AND EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id)
-        AND NOT ${ORPHAN_COMMAND}) AS end_blocked_by_grading,
+      ${GRADING_PENDING} AS end_blocked_by_grading,
       count(DISTINCT j.session_id) FILTER (WHERE j.covered_version<j.requested_version
         OR (g.status='finalizing' AND j.final_version<j.requested_version AND ${NEWEST_EPOCH}))::text AS pending_sessions,
       coalesce(sum(CASE WHEN j.reviewed_version>=j.start_version
@@ -605,7 +612,11 @@ const UNUSED_RUN = `(g.status='creating' OR (g.turns=0
   AND NOT EXISTS(SELECT 1 FROM ctf.events e WHERE e.game_id=g.id AND e.data->>'kind'='user')
   AND NOT EXISTS(SELECT 1 FROM ctf.agent_sessions s
     WHERE s.game_id=g.id AND (s.turns>0 OR s.lease_until>now()))))`;
-// The owner's runs a start would count: creating and active, newest first.
+// A session of the run holds a live response. Written for a games row aliased `g`.
+const RESPONDING = `EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND s.lease_until>now())`;
+// The owner's runs a start would count: creating and active, newest first. A run is disconnected
+// when a session's newest instruction or error, which later tool and monitor events do not
+// replace, is a response cut off by a closed connection and nothing is responding.
 export async function openRuns(ownerId: string): Promise<OpenRun[]> {
   const { rows } = await db.query<{
     id: string;
@@ -614,9 +625,15 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     ends_at: Date | null;
     used: boolean;
     responding: boolean;
+    grading_soon: boolean;
+    disconnected: boolean;
   }>(
     `SELECT g.id,g.status,g.created_at,g.ends_at,NOT ${UNUSED_RUN} AS used,
-      EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND s.lease_until>now()) AS responding
+      ${RESPONDING} AS responding,${GRADING_PENDING} AS grading_soon,
+      (NOT ${RESPONDING} AND EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND (
+        SELECT e.data->>'reason' FROM ctf.events e
+        WHERE e.game_id=g.id AND e.session_id=s.id AND e.data->>'kind' IN ('user','error')
+        ORDER BY e.id DESC LIMIT 1)='disconnected')) AS disconnected
      FROM ctf.games g WHERE g.owner_id=$1 AND g.status IN ('creating','active')
      ORDER BY g.created_at DESC,g.id DESC`,
     [ownerId],
@@ -628,6 +645,34 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     endsAt: run.ends_at?.toISOString() ?? null,
     used: run.used,
     responding: run.responding,
+    gradingSoon: run.grading_soon,
+    disconnected: run.disconnected,
+  }));
+}
+// The ids of `?tickets=<uuid,...>`, or null when the parameter is absent. A repeated parameter,
+// an empty or invalid item and more than the limit are refused.
+export function parseTicketIds(params: URLSearchParams): string[] | null {
+  const given = params.getAll("tickets");
+  if (!given.length) return null;
+  const ids = given.length === 1 ? given[0].split(",") : [];
+  if (!ids.length || ids.length > TICKET_LIMIT || !ids.every((id) => RUN_ID.test(id)))
+    throw new GameError("The tickets are not valid.", 400);
+  return ids;
+}
+// How the owner's runs among `ids` that are no longer open show as tickets. Other players' runs
+// and unknown ids are left out.
+export async function ticketOutcomes(
+  ownerId: string,
+  ids: readonly string[],
+): Promise<{ id: string; state: TicketOutcome }[]> {
+  const { rows } = await db.query<{ id: string; status: GameStatus; timed_out: boolean }>(
+    `SELECT id,status,timed_out FROM ctf.games
+     WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND status NOT IN ('creating','active')`,
+    [ownerId, ids],
+  );
+  return rows.map((run) => ({
+    id: run.id,
+    state: ticketOutcome(run.status, run.timed_out),
   }));
 }
 const STARTING_TEXT = "Wait for your current run to finish starting.";

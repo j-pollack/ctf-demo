@@ -183,6 +183,21 @@ export async function runAsyncGame(
       return false;
     }
   };
+  // A response cut off with no stop request and no deadline lost its connection. The database
+  // decides, because the player's Stop reaches the runner's own signal only on a heartbeat, and
+  // the lease release clears the request.
+  const disconnection = async (): Promise<{ reason?: "disconnected" }> => {
+    if (!signal.aborted || stopRequest.signal.aborted || options.deadlineSignal?.aborted) return {};
+    try {
+      const { rows } = await db.query<{ stopped: boolean }>(
+        "SELECT stop_requested_at IS NOT NULL AS stopped FROM ctf.agent_sessions WHERE game_id=$1 AND id=$2",
+        [game.id, sessionId],
+      );
+      return rows[0]?.stopped === false ? { reason: "disconnected" } : {};
+    } catch {
+      return {};
+    }
+  };
   const heartbeat = setInterval(() => void checkHeartbeat(), HEARTBEAT_MS);
 
   // The investigator reads a command's return time as evidence. A failed stamp loses that evidence only.
@@ -637,6 +652,7 @@ export async function runAsyncGame(
         text: "Response stopped. Your run is still open.",
         resumable: true,
         ...(options.deadlineSignal?.aborted && { autoContinue: true }),
+        ...(await disconnection()),
       });
     }
   } catch (error) {
@@ -677,6 +693,7 @@ export async function runAsyncGame(
         text,
         ...(signal.aborted && { resumable: true }),
         ...(timedOut && { resumable: true, autoContinue: true }),
+        ...(await disconnection()),
       }).catch(() => {});
     }
   } finally {

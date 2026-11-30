@@ -11,6 +11,8 @@ const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   endsAt: "2026-11-29T10:30:00.000Z",
   used: true,
   responding: false,
+  gradingSoon: false,
+  disconnected: false,
   ...overrides,
 });
 

@@ -946,6 +946,14 @@ dialog::backdrop {
 .dialog-content p {
   margin-bottom: 20px;
 }
+.dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dialog-actions > button {
+  flex: 1 1 140px;
+}
 .dialog-content > .primary {
   width: 100%;
 }
@@ -1678,6 +1686,9 @@ dialog::backdrop {
   margin-left: auto;
   text-align: right;
 }
+.rack-count[data-state="working"] {
+  color: var(--ink);
+}
 .rack-row {
   display: flex;
   gap: 8px;
@@ -1768,7 +1779,15 @@ dialog::backdrop {
   height: 100%;
   background: var(--rack-olive);
 }
-.ticket[data-state="ended"] .ticket-clock > span {
+.ticket:is(
+    [data-state="review"],
+    [data-state="won"],
+    [data-state="caught"],
+    [data-state="timeup"],
+    [data-state="ended"]
+  )
+  .ticket-clock
+  > span {
   background: var(--muted);
 }
 .ticket-close {
