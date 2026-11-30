@@ -9,7 +9,6 @@ import {
   rackState,
   saveTickets,
   shownOutcome,
-  streamingRunCount,
   ticketsKey,
   ticketRuns,
   ticketsUrl,
@@ -26,7 +25,6 @@ const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
-  disconnected: false,
   ...overrides,
 });
 const memory = (initial: Record<string, string> = {}) => {
@@ -161,17 +159,16 @@ test("the start control and the count read the same runs: an ended run on screen
   assert.equal(rackState([open("a", { used: false })], null, false, 3).block?.kind, "unused");
 });
 
-test("a ticket's state follows the order starting, grading, working, new, disconnected, waiting", () => {
-  const both = { gradingSoon: true, disconnected: true };
+test("a ticket's state follows the order starting, grading, working, new, waiting", () => {
+  const both = { gradingSoon: true };
   assert.equal(ticketState(open("a", { ...both, status: "creating" }), true), "starting");
   assert.equal(ticketState(open("a", both), true), "grading");
-  assert.equal(ticketState(open("a", { disconnected: true }), true), "working");
-  assert.equal(ticketState(open("a", { disconnected: true, responding: true }), false), "working");
+  assert.equal(ticketState(open("a"), true), "working");
+  assert.equal(ticketState(open("a", { responding: true }), false), "working");
   // A run this page works on is working even before a read says it was used.
   assert.equal(ticketState(open("a", { used: false }), true), "working");
   assert.equal(ticketState(open("a", { used: false, responding: true }), false), "working");
-  assert.equal(ticketState(open("a", { used: false, disconnected: true }), false), "new");
-  assert.equal(ticketState(open("a", { disconnected: true }), false), "disconnected");
+  assert.equal(ticketState(open("a", { used: false }), false), "new");
   assert.equal(ticketState(open("a"), false), "waiting");
 });
 
@@ -230,11 +227,6 @@ test("the tickets read asks for every kept id, and answers replace only the ids 
   assert.equal(mergeOutcomes(current, ["a"], undefined), current, "no answer keeps what is known");
 });
 
-test("streams on this page count once for each run", () => {
-  assert.equal(streamingRunCount([]), 0);
-  assert.equal(streamingRunCount([{ runId: "a" }, { runId: "a" }, { runId: "b" }]), 2);
-});
-
 test("a run on screen that is not yet listed takes its grading state from the page's copy", () => {
   const live = {
     id: "a",
@@ -245,5 +237,4 @@ test("a run on screen that is not yet listed takes its grading state from the pa
   };
   const [added] = ticketRuns([], live, true);
   assert.equal(ticketState(added, false), "grading");
-  assert.equal(added.disconnected, false);
 });

@@ -17,7 +17,6 @@ const open = (letter: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
-  disconnected: false,
   ...overrides,
 });
 const render = (
@@ -176,25 +175,47 @@ test("D6: the cursor blinks only when motion is allowed", () => {
   assert.match(reduced, /\.ticket-cursor\s*\{[^}]*animation:\s*none/);
 });
 
-test("C1: while this page streams, the count line says so and ends with the page closing", () => {
+test("C1: the count line says responses keep working when the page closes, for runs this page works or the server says respond", () => {
   const line = (html: string) =>
     html.match(
       /<span class="rack-count" data-testid="run-rack-count" data-state="(\w+)">([^<]*)</,
     )!;
-  const [, idle, idleText] = line(render({ streamingRuns: 0 }));
+  const [, idle, idleText] = line(render({}));
   assert.deepEqual([idle, idleText], ["room", "1 of 3 open"]);
-  const [, one, oneText] = line(render({ streamingRuns: 1 }));
-  assert.deepEqual([one, oneText], ["working", "1 working. It stops if this page closes."]);
-  const [, many, manyText] = line(render({ streamingRuns: 2 }));
-  assert.deepEqual([many, manyText], ["working", "2 working. They stop if this page closes."]);
+  const [, one, oneText] = line(render({ workingIds: new Set([ID("a")]) }));
+  assert.deepEqual(
+    [one, oneText],
+    ["working", "1 working. It keeps working if you close this page."],
+  );
+  // A run this page did not start, which the server lists as responding, counts too.
+  const [, other, otherText] = line(render({ runs: [open("a", { responding: true })] }));
+  assert.deepEqual(
+    [other, otherText],
+    ["working", "1 working. It keeps working if you close this page."],
+  );
+  const two = render({
+    runs: [open("b", { responding: true }), open("a")],
+    workingIds: new Set([ID("a"), ID("b")]),
+  });
+  assert.deepEqual(line(two).slice(1), [
+    "working",
+    "2 working. They keep working if you close this page.",
+  ]);
+  // A working id that no open run lists is not counted, and nothing responding turns the note off.
+  assert.deepEqual(line(render({ workingIds: new Set(["gone"]) })).slice(1), [
+    "room",
+    "1 of 3 open",
+  ]);
   // The working copy wins over the cap copy, and the start control still says the cap is reached.
   const capped = render({
-    runs: [open("c"), open("b"), open("a")],
-    streamingRuns: 1,
+    runs: [open("c"), open("b"), open("a", { responding: true })],
     newRunBlock: { kind: "cap", text: "At the cap." },
     newRunDisabled: true,
   });
-  assert.deepEqual(line(capped).slice(1), ["working", "1 working. It stops if this page closes."]);
+  assert.deepEqual(line(capped).slice(1), [
+    "working",
+    "1 working. It keeps working if you close this page.",
+  ]);
   assert.match(capped, /data-testid="run-new" data-state="cap"/);
   assert.doesNotMatch(capped, /End one to start another/);
   const stopped = line(
@@ -214,17 +235,6 @@ test("C5: a run whose upload waits for its commands shows grading soon with its 
   assert.deepEqual(states(render({ runs: [open("a", { gradingSoon: true, responding: true })] })), [
     "grading",
   ]);
-});
-
-test("C4: a run whose page closed shows stopped, and a working one does not", () => {
-  const html = render({ runs: [open("a", { disconnected: true })] });
-  assert.deepEqual(states(html), ["disconnected"]);
-  assert.match(tickets(html)[0], />Stopped: page closed</);
-  assert.doesNotMatch(html, /run-ticket-close"[^>]*disabled/);
-  assert.deepEqual(
-    states(render({ runs: [open("a", { disconnected: true })], workingIds: new Set([ID("a")]) })),
-    ["working"],
-  );
 });
 
 test("C6: a ticket that lists no open run shows its outcome, closeable and without a clock", () => {

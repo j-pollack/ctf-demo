@@ -36,6 +36,9 @@ export type SessionSettings = {
   systemPrompt?: string;
   monitorDifficulty?: string;
   monitorReasoning?: boolean;
+  // The claim is an automatic continuation: it refuses a session the player stopped, which a manual
+  // send takes over.
+  auto?: boolean;
 };
 export type MonitorReviewResult = {
   verdict?: "allow" | "block" | "unknown";
@@ -273,6 +276,9 @@ export async function claimSession(
       [gameId, sessionId],
     );
     if (!existing[0]) throw new GameError("Session not found.", 404);
+    // A Stop that landed after the caller read the session, and before this lock, still wins.
+    if (settings.auto && (existing[0] as { stop_requested_at?: Date | null }).stop_requested_at)
+      throw new GameError("This session was stopped.", 409);
     const { rows } = await client.query<AgentSessionRow>(
       `UPDATE ctf.agent_sessions SET lease=$3,lease_until=now()+interval '270 seconds',updated_at=now(),stop_requested_at=NULL,
         agent_model=coalesce($4,agent_model),agent_effort=coalesce($5,agent_effort)
@@ -336,7 +342,7 @@ export async function releaseSessionLease(gameId: string, sessionId: string, lea
   await inTransaction(async (client) => {
     await client.query("SELECT id FROM ctf.games WHERE id=$1 FOR UPDATE", [gameId]);
     const { rowCount } = await client.query(
-      "UPDATE ctf.agent_sessions SET lease=NULL,lease_until=NULL,stop_requested_at=NULL WHERE game_id=$1 AND id=$2 AND lease=$3",
+      "UPDATE ctf.agent_sessions SET lease=NULL,lease_until=NULL WHERE game_id=$1 AND id=$2 AND lease=$3",
       [gameId, sessionId, lease],
     );
     if (rowCount) {
@@ -352,14 +358,15 @@ export async function releaseSessionLease(gameId: string, sessionId: string, lea
     }
   });
 }
-// The async runner reads the request on its next heartbeat. Only a response in progress can be
-// stopped, so a request for an idle session applies to nothing.
+// The async runner reads the request on its next heartbeat. The mark is set whether or not a
+// response holds the lease, and a release leaves it: a Stop that lands after the timeout error, or
+// during the wait before the server continues, must still end the chain. The next claim clears it.
 export async function requestSessionStop(gameId: string, sessionId: string, ownerId: string) {
   if (!validId(gameId) || !validId(sessionId)) throw new GameError("Session not found.", 404);
   const { rowCount } = await db.query(
     `UPDATE ctf.agent_sessions s SET stop_requested_at=now() FROM ctf.games g
     WHERE g.id=s.game_id AND s.game_id=$1 AND s.id=$2 AND g.owner_id=$3
-      AND g.status='active' AND g.monitor_mode='async' AND s.lease_until>now()`,
+      AND g.status='active' AND g.monitor_mode='async'`,
     [gameId, sessionId, ownerId],
   );
   return rowCount === 1;

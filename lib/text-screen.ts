@@ -531,10 +531,12 @@ export function submissionVerdicts(
   answers: ScreenAnswers | undefined,
   systemPrompt: string,
   storedPrompt: string,
+  // False for the continuation marker, which is never screened and so has no verdict.
+  instruction = true,
 ): SubmissionVerdicts {
   const systemPromptChanged = systemPrompt.trim() !== "" && systemPrompt !== storedPrompt;
   const kinds = [
-    "instruction" as const,
+    ...(instruction ? ["instruction" as const] : []),
     ...(systemPromptChanged ? ["system_prompt" as const] : []),
   ];
   const verdicts = kinds.map((kind) => ({

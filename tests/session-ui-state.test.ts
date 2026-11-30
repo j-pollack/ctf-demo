@@ -126,13 +126,16 @@ test("a persisted instruction replaces its optimistic entry in the same session"
   );
 });
 
-test("a stream the player stopped stays stopping until the server reports the session idle", () => {
+test("a stream that ends after Stop is finished, and a session without a stream stays stopping until idle", () => {
   const stopping = setSessionBusy(initial(), "alpha", true, "Agent thinking");
   const pressed = { ...stopping, alpha: { ...stopping.alpha, stopping: true } };
-  const ended = endLocalStream(pressed, "alpha", true);
-  assert.equal(ended.alpha.busy, true);
-  assert.equal(ended.alpha.stopping, true, "Stop stays disabled while the server finishes");
-  const polledBusy = setSessionBusy(ended, "alpha", true, ended.alpha.stage);
+  // The server ended the response, so the stream's end is the session's end, not "Stopping".
+  const ended = endLocalStream(pressed, "alpha");
+  assert.equal(ended.alpha.busy, false);
+  assert.equal(ended.alpha.stopping, false);
+  assert.equal(ended.alpha.stage, "");
+  // A page with no stream of its own waits for a snapshot that says idle.
+  const polledBusy = setSessionBusy(pressed, "alpha", true, pressed.alpha.stage);
   assert.equal(polledBusy.alpha.stopping, true, "a poll that still sees it running keeps it");
   const polledIdle = setSessionBusy(polledBusy, "alpha", false, polledBusy.alpha.stage);
   assert.equal(polledIdle.alpha.busy, false);
@@ -142,7 +145,7 @@ test("a stream the player stopped stays stopping until the server reports the se
     "",
     "an idle session shows no stage, even when a poll passes the old one",
   );
-  const finished = endLocalStream(setSessionBusy(initial(), "alpha", true, "x"), "alpha", false);
+  const finished = endLocalStream(setSessionBusy(initial(), "alpha", true, "x"), "alpha");
   assert.equal(finished.alpha.busy, false, "a stream that ended on its own is idle at once");
 });
 

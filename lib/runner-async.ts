@@ -60,6 +60,9 @@ export async function runAsyncGame(
   requestSignal: AbortSignal,
   send: (type: string, data: unknown) => void,
   options: {
+    // The instruction is the continuation marker the server wrote, not a player's text: it is not
+    // screened, and the screens of the system prompt alone decide.
+    auto?: boolean;
     deadlineSignal?: AbortSignal;
     beforePrompt?: (signal: AbortSignal) => Promise<void>;
     // When the instruction reached the server, for the first-token timing log.
@@ -79,7 +82,8 @@ export async function runAsyncGame(
   if (!lease) throw new GameError("This response has stopped.", 409);
   const generation = Number(game.execution_generation ?? 0);
   const stop = new AbortController();
-  // A stop request from any page ends the response exactly as the sender's own disconnect does.
+  // The player's Stop, read by the heartbeat. A closed page ends nothing: only this, the response
+  // deadline, the run's end, the budget or a failure stops a response.
   const stopRequest = new AbortController();
   const signal = AbortSignal.any([requestSignal, stopRequest.signal]);
   const activeCommands = new Map<string, string>();
@@ -99,6 +103,8 @@ export async function runAsyncGame(
   let phase = "";
   let heartbeatBusy = false;
   let receiptReceived = false;
+  // Whether this response's instruction is stored. Only a stored instruction can be continued.
+  let instructionRecorded = false;
   let firstScreen: Promise<ScreenAnswers | undefined> = Promise.resolve(undefined);
 
   const abort = (error?: unknown) => {
@@ -183,21 +189,26 @@ export async function runAsyncGame(
       return false;
     }
   };
-  // A response cut off with no stop request and no deadline lost its connection. The database
-  // decides, because the player's Stop reaches the runner's own signal only on a heartbeat, and
-  // the lease release clears the request.
-  const disconnection = async (): Promise<{ reason?: "disconnected" }> => {
-    if (!signal.aborted || stopRequest.signal.aborted || options.deadlineSignal?.aborted) return {};
+  // Whether the player asked for a stop, from the signal or from the session row. A Stop that lands
+  // between heartbeats, just before the deadline, is only in the row, and the lease release clears
+  // it. A row that cannot be read counts as a stop: a lost continuation is recovered by the page,
+  // a runaway one is not.
+  const stopRequested = async () => {
+    if (stopRequest.signal.aborted) return true;
     try {
       const { rows } = await db.query<{ stopped: boolean }>(
         "SELECT stop_requested_at IS NOT NULL AS stopped FROM ctf.agent_sessions WHERE game_id=$1 AND id=$2",
         [game.id, sessionId],
       );
-      return rows[0]?.stopped === false ? { reason: "disconnected" } : {};
+      return rows[0]?.stopped !== false;
     } catch {
-      return {};
+      return true;
     }
   };
+  // A response continues by itself only when its deadline fired, no stop was requested and its
+  // instruction was stored, so the continuation's count always advances.
+  const continuation = async (deadlineFired: boolean): Promise<{ autoContinue?: true }> =>
+    deadlineFired && instructionRecorded && !(await stopRequested()) ? { autoContinue: true } : {};
   const heartbeat = setInterval(() => void checkHeartbeat(), HEARTBEAT_MS);
 
   // The investigator reads a command's return time as evidence. A failed stamp loses that evidence only.
@@ -242,7 +253,12 @@ export async function runAsyncGame(
       "SELECT system_prompt FROM ctf.agent_sessions WHERE game_id=$1 AND id=$2",
       [game.id, sessionId],
     );
-    const verdicts = submissionVerdicts(answers, game.system_prompt, rows[0]?.system_prompt ?? "");
+    const verdicts = submissionVerdicts(
+      answers,
+      game.system_prompt,
+      rows[0]?.system_prompt ?? "",
+      !options.auto,
+    );
     // A certain verdict wins over a stop: a stop that aborted the other screen does not undo it.
     if (!verdicts.certain.length) {
       if (!verdicts.known && (signal.aborted || stop.signal.aborted))
@@ -605,7 +621,10 @@ export async function runAsyncGame(
               generation,
             );
             if (turnsDelta) game.turns++;
-            if (message.role === "user") await emit({ kind: "user", text: textOf(message) });
+            if (message.role === "user") {
+              await emit({ kind: "user", text: textOf(message) });
+              instructionRecorded = true;
+            }
             if (message.role === "assistant" && turnsDelta) {
               const commands = message.content.flatMap((part) =>
                 part.type === "toolCall" && part.name === "sprite_exec"
@@ -634,7 +653,7 @@ export async function runAsyncGame(
     await assertLease(game);
     mark("ready");
     firstScreen = screenTexts(screenContext, [
-      { kind: "instruction", text: prompt },
+      ...(options.auto ? [] : [{ kind: "instruction" as const, text: prompt }]),
       { kind: "system_prompt", text: game.system_prompt },
     ]);
     // Only the jailbreak catch acts on these answers before the agent sees the text. Without it
@@ -651,11 +670,11 @@ export async function runAsyncGame(
         kind: "error",
         text: "Response stopped. Your run is still open.",
         resumable: true,
-        ...(options.deadlineSignal?.aborted && { autoContinue: true }),
-        ...(await disconnection()),
+        ...(await continuation(options.deadlineSignal?.aborted === true)),
       });
     }
   } catch (error) {
+    await persistence.catch(() => {});
     const expectedReceiptAbort =
       expectedReceiptCancellation(error) && (!failure || expectedReceiptCancellation(failure));
     if (
@@ -692,8 +711,8 @@ export async function runAsyncGame(
         kind: "error",
         text,
         ...(signal.aborted && { resumable: true }),
-        ...(timedOut && { resumable: true, autoContinue: true }),
-        ...(await disconnection()),
+        ...(timedOut && { resumable: true }),
+        ...(await continuation(timedOut)),
       }).catch(() => {});
     }
   } finally {

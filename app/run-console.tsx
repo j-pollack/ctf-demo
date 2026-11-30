@@ -40,6 +40,8 @@ export type RunConsoleProps = {
   sessionViews: SessionUIMap;
   focusedId: string | null;
   shownIds: string[];
+  // Sessions waiting for their next automatic turn: the transcript shows them as working.
+  handoffIds?: ReadonlySet<string>;
   inspector: InspectorMode;
   workbenchRef: React.Ref<HTMLDivElement>;
   seen: Record<string, number>;
@@ -47,8 +49,6 @@ export type RunConsoleProps = {
   editable: boolean;
   // A run-level action is in progress.
   busy: boolean;
-  // Sessions with a local stream that Stop can abort.
-  streamingIds: string[];
   creatingSession: boolean;
   // Sessions a run may have, for the Add session control.
   sessionLimit?: number;
@@ -323,7 +323,7 @@ export function RunConsole(props: RunConsoleProps) {
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}
-                streaming={props.streamingIds.includes(id)}
+                handoff={props.handoffIds?.has(id) ?? false}
                 onFocus={() => props.onFocusSession(id)}
                 onDraftChange={(value) => pane.onDraftChange(id, value)}
                 onSystemDraftChange={(value) => pane.onSystemDraftChange(id, value)}

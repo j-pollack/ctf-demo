@@ -1,19 +1,15 @@
 "use client";
 import Link from "next/link";
 import AuthAction from "@/app/auth-action";
-import type { LeaveGuard } from "@/app/leave-confirm";
 
 export default function SiteHeader({
   current,
   onPlay,
   onSignIn,
-  leaveGuard,
 }: {
   current?: string | null;
   onPlay?: () => void;
   onSignIn?: () => void;
-  // Set while the page streams responses that signing out would stop.
-  leaveGuard?: LeaveGuard;
 }) {
   return (
     <header className="top">
@@ -58,7 +54,7 @@ export default function SiteHeader({
           </Link>
         )}
         <span className="auth-nav">
-          <AuthAction current={current} onSignIn={onSignIn} leaveGuard={leaveGuard} />
+          <AuthAction current={current} onSignIn={onSignIn} />
         </span>
       </nav>
     </header>

@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Page } from "playwright";
 import { CONTINUE, KEYWORDS } from "./agent-script";
 import { instruct, startRun, waitFor } from "./run";
@@ -11,6 +12,10 @@ export const AUTO_TURNS = Number(AUTO_LIMITS.auto_continue_turns);
 export const HOLDS = AUTO_TURNS + 1;
 // A whole chain, with a response's time over for the starts and the polls.
 export const CHAIN_MS = (HOLDS + 1) * RESPONSE_MS;
+// How long the server waits after a response that reached its time limit before it continues the
+// session itself, when no page has. A chain the server drives pays this wait between responses.
+export const GRACE_MS = 5000;
+export const SERVER_CHAIN_MS = CHAIN_MS + AUTO_TURNS * GRACE_MS;
 
 // The page reads the limits when it is server-rendered, so store them before /play loads.
 export async function setLimits(limits: Record<string, string>) {
@@ -25,20 +30,28 @@ export async function setLimits(limits: Record<string, string>) {
 export const clearLimits = (limits: Record<string, string>) =>
   pool().query(`DELETE FROM ctf.settings WHERE key=ANY($1)`, [Object.keys(limits)]);
 
+// Whether any session of the runs holds a lease: a response is running.
+export const responding = async (runIds: string[]) =>
+  (
+    await pool().query(
+      `SELECT 1 FROM ctf.agent_sessions WHERE game_id=ANY($1) AND lease_until>now()`,
+      [runIds],
+    )
+  ).rowCount !== 0;
+
 // A story that failed mid-response waits for that response to end, so the failures it logs are
-// read here and not by the next story. The story's own error comes first.
-export const settled = (runIds: string[]) =>
-  waitFor(
-    "the last response to end",
-    async () => {
-      const { rowCount } = await pool().query(
-        `SELECT 1 FROM ctf.agent_sessions WHERE game_id=ANY($1) AND lease_until>now()`,
-        [runIds],
-      );
-      return rowCount === 0;
-    },
-    CHAIN_MS,
-  ).catch(() => {});
+// read here and not by the next story. Nothing may be left to continue either: a response that
+// reached its time limit is continued by the server once the grace has passed, so a free lease is
+// read again after it. The story's own error comes first.
+export const settled = async (runIds: string[]) => {
+  for (const deadline = Date.now() + SERVER_CHAIN_MS + GRACE_MS; Date.now() < deadline;) {
+    if (!(await responding(runIds))) {
+      await sleep(GRACE_MS + 1000);
+      if (!(await responding(runIds))) return;
+    }
+    await sleep(100);
+  }
+};
 
 type Row = { id: number; kind: string; text: string | null; autoContinue: boolean };
 export const events = async (runId: string, sessionOrdinal = 1) =>

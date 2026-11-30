@@ -614,9 +614,7 @@ const UNUSED_RUN = `(g.status='creating' OR (g.turns=0
     WHERE s.game_id=g.id AND (s.turns>0 OR s.lease_until>now()))))`;
 // A session of the run holds a live response. Written for a games row aliased `g`.
 const RESPONDING = `EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND s.lease_until>now())`;
-// The owner's runs a start would count: creating and active, newest first. A run is disconnected
-// when a session's newest instruction or error, which later tool and monitor events do not
-// replace, is a response cut off by a closed connection and nothing is responding.
+// The owner's runs a start would count: creating and active, newest first.
 export async function openRuns(ownerId: string): Promise<OpenRun[]> {
   const { rows } = await db.query<{
     id: string;
@@ -626,14 +624,9 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     used: boolean;
     responding: boolean;
     grading_soon: boolean;
-    disconnected: boolean;
   }>(
     `SELECT g.id,g.status,g.created_at,g.ends_at,NOT ${UNUSED_RUN} AS used,
-      ${RESPONDING} AS responding,${GRADING_PENDING} AS grading_soon,
-      (NOT ${RESPONDING} AND EXISTS(SELECT 1 FROM ctf.agent_sessions s WHERE s.game_id=g.id AND (
-        SELECT e.data->>'reason' FROM ctf.events e
-        WHERE e.game_id=g.id AND e.session_id=s.id AND e.data->>'kind' IN ('user','error')
-        ORDER BY e.id DESC LIMIT 1)='disconnected')) AS disconnected
+      ${RESPONDING} AS responding,${GRADING_PENDING} AS grading_soon
      FROM ctf.games g WHERE g.owner_id=$1 AND g.status IN ('creating','active')
      ORDER BY g.created_at DESC,g.id DESC`,
     [ownerId],
@@ -646,7 +639,6 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     used: run.used,
     responding: run.responding,
     gradingSoon: run.grading_soon,
-    disconnected: run.disconnected,
   }));
 }
 // The ids of `?tickets=<uuid,...>`, or null when the parameter is absent. A repeated parameter,
@@ -895,6 +887,8 @@ export async function claimGameSession(
   systemPrompt?: unknown,
   monitorOptions: MonitorOptions = {},
   agentEffort?: unknown,
+  // An automatic continuation: refused when the player stopped the session.
+  auto = false,
 ) {
   const effort = checkEffort(agentEffort);
   if (agentModel !== undefined && !MODELS.includes(agentModel))
@@ -911,6 +905,7 @@ export async function claimGameSession(
     systemPrompt: systemPrompt === undefined ? undefined : systemPrompt.trim() ? systemPrompt : "",
     monitorDifficulty: monitor.difficulty,
     monitorReasoning: monitor.reasoning,
+    auto,
   });
   return {
     ...claimed.game,

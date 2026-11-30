@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { wakeWorker } from "../../lib/worker-wake";
+import { wakeContinue, wakeWorker } from "../../lib/worker-wake";
 
 // W8 (docs/plans/off-fly.md): the wake request, against a real loopback server. It needs no database.
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -10,6 +10,7 @@ const SECRET = "synthetic-cron-secret-that-must-not-leak";
 const ENV_KEYS = [
   "CRON_SECRET",
   "MONITOR_WORK_URL",
+  "WAKE_ORIGIN",
   "SITE_URL",
   "VERCEL_ENV",
   "VERCEL_URL",
@@ -79,6 +80,71 @@ await test("the worker wake", { timeout: 60_000 }, async (t) => {
     assert.equal(target.received[0].url, "/api/monitor/work");
     assert.equal(target.received[0].authorization, `Bearer ${SECRET}`);
   });
+
+  await t.test(
+    "W8: WAKE_ORIGIN is the origin of every wake, MONITOR_WORK_URL still wins for the monitor",
+    async () => {
+      const target = await listen(accepted);
+      const other = await listen(accepted);
+      process.env.WAKE_ORIGIN = `${target.origin}/`;
+      process.env.SITE_URL = "https://flags.integration.test";
+      await wakeWorker();
+      await wakeContinue("game-id", "session-id");
+      assert.deepEqual(
+        target.received.map(({ url, authorization }) => [url, authorization]),
+        [
+          ["/api/monitor/work", `Bearer ${SECRET}`],
+          ["/api/games/game-id/sessions/session-id/continue", `Bearer ${SECRET}`],
+        ],
+      );
+      process.env.MONITOR_WORK_URL = `${other.origin}/api/monitor/work`;
+      await wakeWorker();
+      await wakeContinue("game-id", "session-id");
+      assert.equal(other.received.length, 1, "the monitor's override is used for the monitor only");
+      assert.equal(target.received.length, 3);
+      assert.deepEqual(failures(), []);
+    },
+  );
+
+  await t.test(
+    "W8: WAKE_ORIGIN is ignored on Vercel, where the public origin is the target",
+    async () => {
+      const decoy = await listen(accepted);
+      const real = await listen(accepted);
+      process.env.WAKE_ORIGIN = decoy.origin;
+      process.env.SITE_URL = real.origin;
+      process.env.VERCEL_ENV = "preview";
+      await wakeContinue("game-id", "session-id");
+      await wakeWorker();
+      assert.deepEqual(decoy.received, [], "a wake went to WAKE_ORIGIN on Vercel");
+      assert.deepEqual(
+        real.received.map(({ url }) => url),
+        ["/api/games/game-id/sessions/session-id/continue", "/api/monitor/work"],
+      );
+    },
+  );
+
+  await t.test(
+    "W8: a failed continue wake logs continue.wake.failed and never rejects",
+    async () => {
+      const target = await listen((response) => void response.writeHead(500).end());
+      process.env.WAKE_ORIGIN = target.origin;
+      assert.equal(await wakeContinue("game-id", "session-id"), undefined);
+      assert.deepEqual(
+        logged.map((line) => JSON.parse(line)),
+        [{ event: "continue.wake.failed", reason: "status 500" }],
+      );
+      logged.length = 0;
+      delete process.env.WAKE_ORIGIN;
+      delete process.env.SITE_URL;
+      assert.equal(await wakeContinue("game-id", "session-id"), undefined);
+      assert.deepEqual(
+        logged.map((line) => JSON.parse(line)),
+        [{ event: "continue.wake.failed", reason: "unconfigured" }],
+      );
+      assertNoSecretLogged();
+    },
+  );
 
   await t.test("W8: a self-wake carries its progress time", async () => {
     const target = await listen(accepted);

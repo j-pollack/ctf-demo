@@ -13,14 +13,7 @@ import { newRunBlock, type NewRunBlock } from "@/app/open-runs";
 // The rack keeps the ids of the runs it has shown, so an ended run stays as a ticket until the
 // player closes it. The list lives in the browser's storage, one list for each account.
 
-export type TicketState =
-  | "starting"
-  | "new"
-  | "grading"
-  | "working"
-  | "disconnected"
-  | "waiting"
-  | TicketOutcome;
+export type TicketState = "starting" | "new" | "grading" | "working" | "waiting" | TicketOutcome;
 
 export const ticketsKey = (userId: string) => `tripwire.run-tickets.${userId}`;
 
@@ -83,7 +76,7 @@ export function ticketState(
   if (run.gradingSoon) return "grading";
   if (working || run.responding) return "working";
   if (!run.used) return "new";
-  return run.disconnected ? "disconnected" : "waiting";
+  return "waiting";
 }
 
 // The ticket outcome of the run on screen, from the page's own copy, so a run that just left the
@@ -114,10 +107,6 @@ export function mergeOutcomes(
   for (const { id, state } of tickets) next.set(id, state);
   return next;
 }
-
-// How many runs have a response streaming to this page. Closing the page stops them.
-export const streamingRunCount = (streams: Iterable<{ runId: string }>) =>
-  new Set([...streams].map((stream) => stream.runId)).size;
 
 type LiveRun = {
   id: string;
@@ -153,7 +142,6 @@ export function ticketRuns(
       used: started,
       responding: false,
       gradingSoon: live.endBlockedByGrading ?? false,
-      disconnected: false,
     },
     ...others,
   ];

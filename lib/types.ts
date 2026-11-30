@@ -48,11 +48,8 @@ export type GameEvent = {
   truncated?: boolean;
   // Set when the response stopped at its time limit and the run can be resumed.
   resumable?: boolean;
-  // A deadline expiry may continue automatically. User stop and connection loss remain manual.
+  // A deadline expiry may continue automatically, by the page or by the server. A Stop never does.
   autoContinue?: boolean;
-  // Set on a stop whose connection closed: the page that owned the stream went away. A player's
-  // Stop, End run and the deadline leave it unset.
-  reason?: "disconnected";
   turn?: number;
   model?: string;
   // A user event standing in for a submission the jailbreak screen refused, and the rows holding it.
@@ -321,9 +318,6 @@ export type OpenRun = {
   responding: boolean;
   // An upload is waiting for its commands to finish before grading begins.
   gradingSoon: boolean;
-  // The newest instruction or error of a session was a response cut off by a closed connection,
-  // and no session is responding.
-  disconnected: boolean;
 };
 // A run's id, and how many ticket ids a page keeps and asks the server about.
 export const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

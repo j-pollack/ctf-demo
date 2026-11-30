@@ -3,7 +3,6 @@ import { mkdirSync } from "node:fs";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
-import { withoutAllowed } from "./failures";
 import {
   baseUrl,
   LIMITS,
@@ -25,10 +24,6 @@ export type Session = {
   expectFailure: (status: number, path: string) => void;
   // A failure event the journey makes the server log on purpose: left out of the log check.
   expectServerFailure: (event: string) => void;
-  // A journey that cuts a response off by closing a page may or may not log the abort of its model
-  // call, by a race in the server. Only an `inference.failed` entry whose error is an AbortError is
-  // left out of the log check, whether or not it appears.
-  allowAbortedInference: () => void;
 };
 
 type Tracked = { context: BrowserContext; page: Page; problems: string[] };
@@ -75,7 +70,6 @@ export function journey(name: string, body: (session: Session) => Promise<void>)
     const browser = await chromium.launch();
     const expected: { status: number; path: string }[] = [];
     const expectedEvents: string[] = [];
-    let abortedInference = false;
     const tracked: Tracked[] = [await track(browser, expected)];
     const session: Session = {
       page: tracked[0].page,
@@ -85,7 +79,6 @@ export function journey(name: string, body: (session: Session) => Promise<void>)
       },
       expectFailure: (status, path) => expected.push({ status, path }),
       expectServerFailure: (event) => expectedEvents.push(event),
-      allowAbortedInference: () => (abortedInference = true),
     };
     try {
       await body(session);
@@ -95,7 +88,7 @@ export function journey(name: string, body: (session: Session) => Promise<void>)
         "the browser reported problems",
       );
       assert.deepEqual(takeViolations(), [], "the server recorded violations");
-      const failures = withoutAllowed(takeServerFailures(), abortedInference);
+      const failures = takeServerFailures();
       assert.deepEqual(
         failures.map((entry) => entry.event),
         expectedEvents,

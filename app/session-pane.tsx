@@ -4,6 +4,7 @@ import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import type { GameEvent, GameRules, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIState } from "@/app/session-ui-state";
 import { rememberScroll, scrollMemory } from "@/app/scroll-memory";
+import { visibleEvents } from "@/lib/auto-continue";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
 import {
@@ -99,8 +100,8 @@ export type SessionPaneProps = {
   showTurnModels?: boolean;
   // A run-level action (starting or continuing a run) is in progress.
   disabled: boolean;
-  // This session has a local stream that Stop can abort.
-  streaming: boolean;
+  // The session waits for its next automatic turn: it reads as one response still working.
+  handoff?: boolean;
   onFocus: () => void;
   onDraftChange: (value: string) => void;
   onSystemDraftChange: (value: string) => void;
@@ -216,6 +217,7 @@ function ThreadBody({
   refusedTexts,
   showTurnModels,
   disabled,
+  handoff,
   onRetry,
   onDismissError,
   onCopy,
@@ -232,16 +234,23 @@ function ThreadBody({
   | "refusedTexts"
   | "showTurnModels"
   | "disabled"
+  | "handoff"
   | "onRetry"
   | "onDismissError"
   | "onCopy"
 >) {
   const fetched = !!view?.fetched;
   const error = view?.error ? (
-    <div role="alert" className="error">
+    <div role="alert" className="error" data-testid="session-error">
       {view.error}
       {fetched ? (
-        <button type="button" className="link" aria-label="Dismiss error" onClick={onDismissError}>
+        <button
+          type="button"
+          className="link"
+          aria-label="Dismiss error"
+          data-testid="session-error-dismiss"
+          onClick={onDismissError}
+        >
           ×
         </button>
       ) : (
@@ -261,7 +270,8 @@ function ThreadBody({
       )
     );
   // A reloaded page cannot stream a response already in progress, so it has no stage of its own.
-  const stage = view.stage || (view.busy && runStatus === "active" ? "Agent working" : "");
+  const stage =
+    view.stage || ((view.busy || handoff) && runStatus === "active" ? "Agent working" : "");
   return (
     <>
       {view.events.length === 0 && (
@@ -273,7 +283,7 @@ function ThreadBody({
           runMinutes={runMinutes}
         />
       )}
-      {groupTurns(view.events.filter((event) => !isEndReview(event))).map(
+      {groupTurns(visibleEvents(view.events, !!handoff).filter((event) => !isEndReview(event))).map(
         ({ event, calls, pending }, index, groups) => (
           <Entry
             key={event.id}
@@ -310,21 +320,21 @@ function Composer({
   session,
   view,
   disabled,
-  streaming,
+  handoff,
   onDraftChange,
   onSend,
   onStop,
 }: Pick<
   SessionPaneProps,
-  "session" | "view" | "disabled" | "streaming" | "onDraftChange" | "onSend" | "onStop"
+  "session" | "view" | "disabled" | "handoff" | "onDraftChange" | "onSend" | "onStop"
 >) {
   const draft = view?.draft ?? "",
     // The player can type the next instruction while a response runs. Sending waits for it.
     unavailable = disabled || !view?.fetched,
     sendable = !unavailable && !view?.busy && !view?.unconfirmed && !!draft.trim(),
     id = `prompt-${session.id}`,
-    // With a local stream, Stop aborts it at once; without one the server stops it shortly.
-    stopping = !streaming && !!view?.stopping,
+    // Stop leaves the stream open: the server ends the response and the stream with it.
+    stopping = !!view?.stopping,
     field = useRef<HTMLTextAreaElement>(null);
   // Fit the box to the instruction. The stylesheet sets the smallest and largest height.
   useLayoutEffect(() => {
@@ -342,7 +352,7 @@ function Composer({
         onSend();
       }}
       data-testid="session-composer"
-      data-state={view?.busy ? "busy" : "idle"}
+      data-state={view?.busy || handoff ? "busy" : "idle"}
     >
       <label htmlFor={id} className="visually-hidden">
         Instruction for session {session.ordinal}
@@ -364,11 +374,12 @@ function Composer({
         }}
         data-testid="session-instruction"
       />
-      {view?.busy ? (
+      {(view?.busy || handoff) && (
         <button type="button" onClick={onStop} disabled={stopping} data-testid="session-stop">
           {stopping ? "Stopping…" : "Stop"}
         </button>
-      ) : (
+      )}
+      {!view?.busy && (
         <button className="primary" disabled={!sendable} data-testid="session-send">
           Send
         </button>

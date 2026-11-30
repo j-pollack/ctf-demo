@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { CONTINUE } from "./e2e/agent-script";
 import { turnEnd } from "./e2e/turn-end";
 
 const open = { status: "active", leased: false };
@@ -34,7 +35,7 @@ test("an error marked for automatic continue is not an end, nor is the continue'
   const stopped = { kind: "error", text: "Response stopped.", resumable: true, autoContinue: true };
   assert.equal(turnEnd({ ...open, events: [stopped] }), undefined);
   assert.equal(
-    turnEnd({ ...open, events: [stopped, { kind: "user", text: "Continue." }] }),
+    turnEnd({ ...open, events: [stopped, { kind: "user", text: CONTINUE }] }),
     undefined,
   );
   assert.equal(

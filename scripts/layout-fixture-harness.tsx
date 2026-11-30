@@ -15,7 +15,6 @@ type Fixture = {
   game: PublicGame;
   views: SessionUIMap;
   focusedId: string;
-  streamingIds: string[];
   seen: Record<string, number>;
 };
 
@@ -32,7 +31,6 @@ function fixture(name: FixtureName): Fixture {
         "session-2": fetched("session-2", []),
       },
       focusedId: "session-2",
-      streamingIds: [],
       seen: {},
     };
   }
@@ -42,7 +40,6 @@ function fixture(name: FixtureName): Fixture {
       game,
       views: { "session-1": fetched("session-1", []) },
       focusedId: "session-1",
-      streamingIds: [],
       seen: {},
     };
   }
@@ -72,7 +69,6 @@ function fixture(name: FixtureName): Fixture {
         },
       },
       focusedId: "session-1",
-      streamingIds: ["session-2"],
       seen: {},
     };
   }
@@ -99,7 +95,7 @@ function fixture(name: FixtureName): Fixture {
         text: CAUGHT_REASON,
       },
     ]);
-    return { game, views, focusedId: "session-1", streamingIds: [], seen: {} };
+    return { game, views, focusedId: "session-1", seen: {} };
   }
   const sessions = Array.from({ length: 10 }, (_, index) =>
     session(index + 1, {
@@ -116,7 +112,6 @@ function fixture(name: FixtureName): Fixture {
       ]),
     ),
     focusedId: "session-9",
-    streamingIds: [],
     seen: { "session-7": 5 },
   };
 }
@@ -196,7 +191,6 @@ export function Harness({ name, width, choice, dialog, review }: HarnessProps) {
         seen={initial.seen}
         editable={game.status === "active"}
         busy={false}
-        streamingIds={initial.streamingIds}
         creatingSession={creating}
         runMinutes={30}
         pendingOrdinal={pendingOrdinal}
