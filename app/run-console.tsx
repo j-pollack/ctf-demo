@@ -241,7 +241,7 @@ export function RunConsole(props: RunConsoleProps) {
       });
   const modelsVary = runModelsVary(sessions, sessionViews);
   return (
-    <div className="console">
+    <div className="console" data-testid="run-console">
       {props.rack}
       <RunBar
         game={game}

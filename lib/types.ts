@@ -50,6 +50,9 @@ export type GameEvent = {
   resumable?: boolean;
   // A deadline expiry may continue automatically. User stop and connection loss remain manual.
   autoContinue?: boolean;
+  // Set on a stop whose connection closed: the page that owned the stream went away. A player's
+  // Stop, End run and the deadline leave it unset.
+  reason?: "disconnected";
   turn?: number;
   model?: string;
   // A user event standing in for a submission the jailbreak screen refused, and the rows holding it.
@@ -316,7 +319,23 @@ export type OpenRun = {
   used: boolean;
   // A session of the run is responding.
   responding: boolean;
+  // An upload is waiting for its commands to finish before grading begins.
+  gradingSoon: boolean;
+  // The newest instruction or error of a session was a response cut off by a closed connection,
+  // and no session is responding.
+  disconnected: boolean;
 };
+// A run's id, and how many ticket ids a page keeps and asks the server about.
+export const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const TICKET_LIMIT = 20;
+// How a run that is no longer open shows as a ticket.
+export type TicketOutcome = "review" | "won" | "caught" | "timeup" | "ended";
+export function ticketOutcome(status: GameStatus, timedOut: boolean): TicketOutcome {
+  if (status === "finalizing") return "review";
+  if (status === "captured") return "won";
+  if (status === "caught") return "caught";
+  return status === "ended" && timedOut ? "timeup" : "ended";
+}
 // Budgets and limits an admin can change. The defaults are the constants they replace.
 export type Limits = {
   dailyCapMicrodollars: number;

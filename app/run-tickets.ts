@@ -1,12 +1,26 @@
-import type { OpenRun } from "@/lib/types";
+import {
+  RUN_ID,
+  TICKET_LIMIT,
+  ticketOutcome,
+  type OpenRun,
+  type PublicGame,
+  type TicketOutcome,
+} from "@/lib/types";
+
+export { TICKET_LIMIT };
 import { newRunBlock, type NewRunBlock } from "@/app/open-runs";
 
 // The rack keeps the ids of the runs it has shown, so an ended run stays as a ticket until the
 // player closes it. The list lives in the browser's storage, one list for each account.
-export const TICKET_LIMIT = 20;
-const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type TicketState = "starting" | "new" | "working" | "waiting" | "ended";
+export type TicketState =
+  | "starting"
+  | "new"
+  | "grading"
+  | "working"
+  | "disconnected"
+  | "waiting"
+  | TicketOutcome;
 
 export const ticketsKey = (userId: string) => `tripwire.run-tickets.${userId}`;
 
@@ -57,15 +71,61 @@ export function mergeTickets(kept: readonly string[], openRuns: readonly OpenRun
 export const closeTicket = (ids: readonly string[], id: string) =>
   ids.filter((item) => item !== id);
 
-// The run's own state decides its ticket. A run no open run lists has ended.
-export function ticketState(run: OpenRun | undefined, working: boolean): TicketState {
-  if (!run) return "ended";
+// The run's own state decides its ticket, in this order. A run no open run lists is over: it
+// shows the outcome the server gave it, and an ended run when the server has not.
+export function ticketState(
+  run: OpenRun | undefined,
+  working: boolean,
+  outcome?: TicketOutcome,
+): TicketState {
+  if (!run) return outcome ?? "ended";
   if (run.status === "creating") return "starting";
+  if (run.gradingSoon) return "grading";
+  if (working || run.responding) return "working";
   if (!run.used) return "new";
-  return working || run.responding ? "working" : "waiting";
+  return run.disconnected ? "disconnected" : "waiting";
 }
 
-type LiveRun = { id: string; status: string; endsAt: string | null; runMinutes: number | null };
+// The ticket outcome of the run on screen, from the page's own copy, so a run that just left the
+// open runs never shows as ended on its way to review or a result.
+export function shownOutcome(
+  shown: Pick<PublicGame, "id" | "status" | "timedOut"> | null,
+): { id: string; state: TicketOutcome } | null {
+  if (!shown || shown.status === "active" || shown.status === "creating") return null;
+  return { id: shown.id, state: ticketOutcome(shown.status, shown.timedOut) };
+}
+
+// The read of the open runs that also asks for the outcome of every kept ticket. The server leaves
+// out the ids that are open, so no page need know which they are.
+export const ticketsUrl = (ids: readonly string[]) =>
+  ids.length ? `/api/games?tickets=${ids.join(",")}` : "/api/games";
+
+// The outcomes after an answer to a read that asked about `asked`: each asked id takes the answer,
+// or none when the server left it out, which is an ended run. Without `tickets` nothing is known to
+// have changed.
+export function mergeOutcomes(
+  current: ReadonlyMap<string, TicketOutcome>,
+  asked: readonly string[],
+  tickets: readonly { id: string; state: TicketOutcome }[] | undefined,
+): ReadonlyMap<string, TicketOutcome> {
+  if (!tickets) return current;
+  const next = new Map(current);
+  for (const id of asked) next.delete(id);
+  for (const { id, state } of tickets) next.set(id, state);
+  return next;
+}
+
+// How many runs have a response streaming to this page. Closing the page stops them.
+export const streamingRunCount = (streams: Iterable<{ runId: string }>) =>
+  new Set([...streams].map((stream) => stream.runId)).size;
+
+type LiveRun = {
+  id: string;
+  status: string;
+  endsAt: string | null;
+  runMinutes: number | null;
+  endBlockedByGrading?: boolean;
+};
 
 // The open runs as the rack sees them. The run on screen is the page's own answer: while it is
 // active and no read lists it yet, it is added, and once it is over, a read that still lists it is
@@ -92,6 +152,8 @@ export function ticketRuns(
       endsAt: live.endsAt,
       used: started,
       responding: false,
+      gradingSoon: live.endBlockedByGrading ?? false,
+      disconnected: false,
     },
     ...others,
   ];

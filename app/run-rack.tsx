@@ -1,6 +1,6 @@
 "use client";
 import React from "react";
-import type { OpenRun } from "@/lib/types";
+import type { OpenRun, TicketOutcome } from "@/lib/types";
 import type { NewRunBlock } from "@/app/open-runs";
 import { clock, shortId, useClock } from "@/app/run-format";
 import {
@@ -17,12 +17,20 @@ import {
 const STATUS_WORD: Record<TicketState, string> = {
   starting: "Starting",
   new: "Needs an instruction",
+  grading: "Grading soon",
   working: "Working",
+  disconnected: "Stopped: page closed",
   waiting: "Waiting for you",
+  review: "Under review",
+  won: "Won",
+  caught: "Caught",
+  timeup: "Time's up",
   ended: "Ended",
 };
+// The states of a run that is no longer open.
+const OVER: readonly TicketState[] = ["review", "won", "caught", "timeup", "ended"];
 const UNUSED_TITLE = "Send your new run an instruction first";
-const GRADING_TITLE = "Grading starts when the commands still running have finished.";
+const GRADING_TITLE = "Grading starts once its commands finish.";
 // The last minutes of a run's clock use the warning ink.
 const LOW_TIME_MS = 5 * 60_000;
 
@@ -36,12 +44,20 @@ export type RunRackProps = {
   currentId: string | null;
   // Runs with a session responding in this page.
   workingIds: ReadonlySet<string>;
+  // Runs with a response streaming to this page. They stop when it closes.
+  streamingRuns?: number;
+  // What the server last said of each kept ticket no open run lists.
+  outcomes?: ReadonlyMap<string, TicketOutcome>;
+  // The outcome of the run on screen from the page's own copy, which wins over the server's.
+  shown?: { id: string; state: TicketOutcome } | null;
   // Runs the player may have open at once, when known.
   limit?: number;
   newRunDisabled: boolean;
   newRunBlock?: NewRunBlock | null;
   // A run whose End run waits for its upload to be graded.
   endBlockedId?: string | null;
+  // The ticket just clicked, whose run is on its way to the screen.
+  pendingId?: string | null;
   onSelect: (id: string) => void;
   onStart: () => void;
   // Asks to end an open run. The page confirms first.
@@ -91,6 +107,7 @@ function Ticket({
   current,
   now,
   endBlocked,
+  pending,
   onSelect,
   onClose,
 }: {
@@ -100,10 +117,11 @@ function Ticket({
   current: boolean;
   now: number;
   endBlocked: boolean;
+  pending: boolean;
   onSelect: () => void;
   onClose: () => void;
 }) {
-  const ended = state === "ended";
+  const ended = OVER.includes(state);
   const left = run?.endsAt ? Date.parse(run.endsAt) - now : null;
   const total = run?.endsAt ? Date.parse(run.endsAt) - Date.parse(run.createdAt) : 0;
   const used = left !== null && total > 0 ? Math.min(1, Math.max(0, 1 - left / total)) : 0;
@@ -114,6 +132,8 @@ function Ticket({
         type="button"
         className="ticket"
         aria-current={current ? "true" : undefined}
+        aria-busy={pending ? "true" : undefined}
+        data-pending={pending ? "true" : undefined}
         data-testid="run-ticket"
         data-run-id={id}
         data-state={state}
@@ -147,8 +167,8 @@ function Ticket({
         className="ticket-close"
         data-testid="run-ticket-close"
         aria-label={`${ended ? "Close" : "End"} run ${label}`}
-        disabled={endBlocked}
-        title={endBlocked ? GRADING_TITLE : undefined}
+        disabled={endBlocked || state === "grading"}
+        title={endBlocked || state === "grading" ? GRADING_TITLE : undefined}
         onClick={onClose}
       >
         <span aria-hidden="true">×</span>
@@ -159,12 +179,14 @@ function Ticket({
 
 export function RunRack(props: RunRackProps) {
   const { ids, close } = useTicketIds(props.userId, props.runs, props.loaded);
-  return <RunRackView {...props} ids={ids} onCloseEnded={close} />;
+  const outcomes = new Map(props.outcomes);
+  if (props.shown) outcomes.set(props.shown.id, props.shown.state);
+  return <RunRackView {...props} ids={ids} outcomes={outcomes} onCloseEnded={close} />;
 }
 
 // The rack for an ordered list of ticket ids, ended ones included.
 export function RunRackView(
-  props: Omit<RunRackProps, "userId" | "loaded"> & {
+  props: Omit<RunRackProps, "userId" | "loaded" | "shown"> & {
     ids: readonly string[];
     onCloseEnded: (id: string) => void;
   },
@@ -199,6 +221,7 @@ export function RunRackView(
   const byId = new Map(runs.map((run) => [run.id, run]));
   const open = ids.filter((id) => byId.has(id)).length;
   const capped = limit !== undefined && open >= limit;
+  const streaming = props.streamingRuns ?? 0;
   const empty = limit === undefined ? 1 : Math.max(0, limit - open);
   const start = (
     <button
@@ -214,16 +237,26 @@ export function RunRackView(
     </button>
   );
   return (
-    <nav className="run-rack" aria-label="Your runs" data-testid="run-rack" ref={nav}>
+    <nav
+      className="run-rack"
+      aria-label="Your runs"
+      data-testid="run-rack"
+      data-switching={props.pendingId && props.pendingId !== props.currentId ? "true" : undefined}
+      ref={nav}
+    >
       <div className="rack-head">
         <span className="rack-title">Your runs</span>
         <span
           className="rack-count"
           data-testid="run-rack-count"
-          data-state={capped ? "cap" : "room"}
+          data-state={streaming ? "working" : capped ? "cap" : "room"}
         >
-          {limit === undefined ? `${open} open` : `${open} of ${limit} open`}
-          {capped && ". End one to start another."}
+          {streaming
+            ? `${streaming} working. ${streaming === 1 ? "It stops" : "They stop"} if this page closes.`
+            : limit === undefined
+              ? `${open} open`
+              : `${open} of ${limit} open`}
+          {!streaming && capped && ". End one to start another."}
         </span>
         {capped && start}
       </div>
@@ -235,10 +268,11 @@ export function RunRackView(
               key={id}
               id={id}
               run={run}
-              state={ticketState(run, props.workingIds.has(id))}
+              state={ticketState(run, props.workingIds.has(id), props.outcomes?.get(id))}
               current={id === props.currentId}
               now={now}
               endBlocked={!!run && props.endBlockedId === id}
+              pending={props.pendingId === id && id !== props.currentId}
               onSelect={() => props.onSelect(id)}
               onClose={() => (run ? props.onEnd(id) : closeEnded(id))}
             />

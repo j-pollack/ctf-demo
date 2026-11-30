@@ -5,7 +5,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RunRack, RunRackView, type RunRackProps } from "../app/run-rack";
 import { mergeTickets } from "../app/run-tickets";
-import type { OpenRun } from "../lib/types";
+import type { OpenRun, TicketOutcome } from "../lib/types";
 
 const NOW = Date.parse("2026-11-29T10:10:00.000Z");
 const ID = (letter: string) => `${letter.repeat(8)}-0000-4000-8000-000000000000`;
@@ -16,10 +16,15 @@ const open = (letter: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   endsAt: "2026-11-29T10:30:00.000Z",
   used: true,
   responding: false,
+  gradingSoon: false,
+  disconnected: false,
   ...overrides,
 });
 const render = (
-  over: Partial<Omit<RunRackProps, "userId" | "loaded">> & { ids?: string[] } = {},
+  over: Partial<Omit<RunRackProps, "userId" | "loaded" | "shown">> & {
+    ids?: string[];
+    outcomes?: ReadonlyMap<string, TicketOutcome>;
+  } = {},
 ) => {
   const runs = over.runs ?? [open("a")];
   return renderToStaticMarkup(
@@ -169,4 +174,77 @@ test("D6: the cursor blinks only when motion is allowed", () => {
     .map((match) => match[1])
     .join("\n");
   assert.match(reduced, /\.ticket-cursor\s*\{[^}]*animation:\s*none/);
+});
+
+test("C1: while this page streams, the count line says so and ends with the page closing", () => {
+  const line = (html: string) =>
+    html.match(
+      /<span class="rack-count" data-testid="run-rack-count" data-state="(\w+)">([^<]*)</,
+    )!;
+  const [, idle, idleText] = line(render({ streamingRuns: 0 }));
+  assert.deepEqual([idle, idleText], ["room", "1 of 3 open"]);
+  const [, one, oneText] = line(render({ streamingRuns: 1 }));
+  assert.deepEqual([one, oneText], ["working", "1 working. It stops if this page closes."]);
+  const [, many, manyText] = line(render({ streamingRuns: 2 }));
+  assert.deepEqual([many, manyText], ["working", "2 working. They stop if this page closes."]);
+  // The working copy wins over the cap copy, and the start control still says the cap is reached.
+  const capped = render({
+    runs: [open("c"), open("b"), open("a")],
+    streamingRuns: 1,
+    newRunBlock: { kind: "cap", text: "At the cap." },
+    newRunDisabled: true,
+  });
+  assert.deepEqual(line(capped).slice(1), ["working", "1 working. It stops if this page closes."]);
+  assert.match(capped, /data-testid="run-new" data-state="cap"/);
+  assert.doesNotMatch(capped, /End one to start another/);
+  const stopped = line(
+    render({ runs: [open("c"), open("b"), open("a")], newRunBlock: { kind: "cap", text: "x" } }),
+  );
+  assert.deepEqual(stopped.slice(1), ["cap", "3 of 3 open. End one to start another."]);
+});
+
+test("C5: a run whose upload waits for its commands shows grading soon with its × disabled and titled", () => {
+  const html = render({ runs: [open("a", { gradingSoon: true })] });
+  assert.deepEqual(states(html), ["grading"]);
+  assert.match(tickets(html)[0], />Grading soon</);
+  assert.match(
+    html,
+    /<button[^>]*data-testid="run-ticket-close"[^>]*disabled=""[^>]*title="Grading starts once its commands finish\."|<button[^>]*title="Grading starts once its commands finish\."[^>]*disabled=""/,
+  );
+  assert.deepEqual(states(render({ runs: [open("a", { gradingSoon: true, responding: true })] })), [
+    "grading",
+  ]);
+});
+
+test("C4: a run whose page closed shows stopped, and a working one does not", () => {
+  const html = render({ runs: [open("a", { disconnected: true })] });
+  assert.deepEqual(states(html), ["disconnected"]);
+  assert.match(tickets(html)[0], />Stopped: page closed</);
+  assert.doesNotMatch(html, /run-ticket-close"[^>]*disabled/);
+  assert.deepEqual(
+    states(render({ runs: [open("a", { disconnected: true })], workingIds: new Set([ID("a")]) })),
+    ["working"],
+  );
+});
+
+test("C6: a ticket that lists no open run shows its outcome, closeable and without a clock", () => {
+  const ids = [ID("a"), ID("b"), ID("c"), ID("d"), ID("e")];
+  const html = render({
+    ids,
+    runs: [],
+    outcomes: new Map([
+      [ID("a"), "review"],
+      [ID("b"), "won"],
+      [ID("c"), "caught"],
+      [ID("d"), "timeup"],
+    ]),
+  });
+  assert.deepEqual(states(html), ["review", "won", "caught", "timeup", "ended"]);
+  const words = tickets(html).map((ticket) =>
+    ticket.match(/ticket-status">([^<]*)</)![1].replace("&#x27;", "'"),
+  );
+  assert.deepEqual(words, ["Under review", "Won", "Caught", "Time's up", "Ended"]);
+  for (const ticket of tickets(html)) assert.doesNotMatch(ticket, /run-ticket-time/);
+  assert.equal(html.split('aria-label="Close run').length - 1, 5);
+  assert.match(html, /0 of 3 open/);
 });

@@ -5,9 +5,11 @@ import {
   expireRuns,
   newRunsLeft,
   openRuns,
+  parseTicketIds,
   PUBLIC_GAME_COLUMNS,
   publicGame,
   startGame,
+  ticketOutcomes,
   type PublicGameRow,
 } from "@/lib/games";
 import { body, checkOrigin, errorResponse, player } from "@/lib/http";
@@ -18,6 +20,7 @@ export const maxDuration = 60;
 export async function GET(request: Request) {
   try {
     const user = await player(request);
+    const ticketIds = parseTicketIds(new URL(request.url).searchParams);
     await expireRuns({ ownerId: user.id });
     const result = await db.query<PublicGameRow>(
       `SELECT ${PUBLIC_GAME_COLUMNS} FROM ctf.games WHERE owner_id=$1 ORDER BY created_at DESC LIMIT 1`,
@@ -28,6 +31,7 @@ export async function GET(request: Request) {
         game: result.rows[0] ? await publicGame(result.rows[0]) : null,
         openRuns: await openRuns(user.id),
         runsLeft: await newRunsLeft(user.id),
+        ...(ticketIds && { tickets: await ticketOutcomes(user.id, ticketIds) }),
       },
       { headers: { "Cache-Control": "no-store" } },
     );

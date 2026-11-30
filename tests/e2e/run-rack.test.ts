@@ -76,7 +76,7 @@ journey(
 
       // The first run's time runs out while the second is on screen.
       await timeOut(first);
-      await waitTickets(page, ["ended", "waiting"]);
+      await waitTickets(page, ["timeup", "waiting"]);
       await assertOrder(page, [first, second]);
       assert.equal(
         await page.getByTestId("run-ticket-time").count(),
@@ -88,19 +88,19 @@ journey(
       // D11: a start adds a ticket on the right, and a switch, a status change and an end keep the order.
       runs.push(await startRun(page, "run"));
       const third = runs[2];
-      await waitTickets(page, ["ended", "waiting", "new"]);
+      await waitTickets(page, ["timeup", "waiting", "new"]);
       await assertOrder(page, runs);
       await showRun(page, first);
-      await waitTickets(page, ["ended", "waiting", "new"]);
+      await waitTickets(page, ["timeup", "waiting", "new"]);
       await assertOrder(page, runs);
       await showRun(page, third);
       await instruct(pane, `${KEYWORDS.slow} please`);
-      await waitTickets(page, ["ended", "waiting", "working"]);
+      await waitTickets(page, ["timeup", "waiting", "working"]);
       await assertOrder(page, runs);
-      await waitTickets(page, ["ended", "waiting", "waiting"], SLOW_REPLY_MS);
+      await waitTickets(page, ["timeup", "waiting", "waiting"], SLOW_REPLY_MS);
       await waitIdle(pane);
       await endShownRun(page);
-      await waitTickets(page, ["ended", "waiting", "ended"]);
+      await waitTickets(page, ["timeup", "waiting", "ended"]);
       await assertOrder(page, runs);
       for (const run of runs) await waitForReviews(run);
     } finally {

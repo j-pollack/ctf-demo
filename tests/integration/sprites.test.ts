@@ -5396,13 +5396,19 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         data: JSON.parse(frame.match(/^data: (.*)$/m)![1]),
       }));
   // The real prompt route, read to its end in the background like a page that keeps its stream.
-  const respond = async (who: { cookie: string }, gameId: string, sessionId?: string) => {
+  const respond = async (
+    who: { cookie: string },
+    gameId: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ) => {
     const { POST } = await import("../../app/api/games/[id]/prompt/route");
     const response = await POST(
       new Request(`${origin}/api/games/${gameId}/prompt`, {
         method: "POST",
         headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: "Controlled integration fixture", sessionId }),
+        signal,
       }),
       { params: Promise.resolve({ id: gameId }) },
     );
@@ -5636,6 +5642,51 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     },
   );
 
+  const errorEvents = (sent: { type: string; data: unknown }[]) =>
+    sent
+      .filter(({ type }) => type === "event")
+      .map(({ data }) => data as GameEvent)
+      .filter((event) => event.kind === "error");
+  await t.test(
+    "R1: a response whose request is aborted is marked disconnected, and a stop is not",
+    async () => {
+      for (const how of ["disconnect", "stop then abort", "stop"] as const) {
+        const who = await member();
+        const game = await productionStartGame(who.id);
+        const { waitFor } = holdCommands();
+        const page = new AbortController();
+        const body = respond(who, game.id, undefined, page.signal);
+        await withinSeconds(waitFor(1));
+        // The page's Stop awaits the route's answer, then closes its stream.
+        if (how !== "disconnect")
+          assert.deepEqual(await (await stopRoute(who, game.id, game.id)).json(), {
+            applied: true,
+          });
+        if (how !== "stop") page.abort();
+        const sent = await withinSeconds(body, 8);
+        const [error, ...others] = errorEvents(sent);
+        assert.equal(others.length, 0, how);
+        assert.equal(error.text, stoppedText, how);
+        assert.equal(error.resumable, true, how);
+        assert.equal(error.autoContinue, undefined, how);
+        assert.equal(error.reason, how === "disconnect" ? "disconnected" : undefined, how);
+        const stored = (
+          await pool.query(
+            "SELECT data FROM ctf.events WHERE game_id=$1 AND data->>'kind'='error' ORDER BY id",
+            [game.id],
+          )
+        ).rows.map((entry) => entry.data as GameEvent);
+        assert.equal(stored.at(-1)?.reason, error.reason, how);
+        assert.deepEqual(await sessionLease(game.id), {
+          lease: null,
+          lease_until: null,
+          stop_requested_at: null,
+        });
+        commandGate = undefined;
+        agentCalls = 0;
+      }
+    },
+  );
   await t.test(
     "a first instruction stopped before inference is recorded and frees the run",
     async () => {
@@ -6933,8 +6984,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         endsAt: string | null;
         used: boolean;
         responding: boolean;
+        gradingSoon: boolean;
+        disconnected: boolean;
       }[];
     };
+  };
+  const ticketsRoute = async (who: { cookie: string }, query: string) => {
+    const { GET } = await import("../../app/api/games/route");
+    return GET(new Request(`${origin}/api/games${query}`, { headers: { cookie: who.cookie } }));
   };
   const endRoute = async (
     who: { cookie: string },
@@ -7403,6 +7460,143 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal((await row(first.id)).status, "ended");
     assert.equal((await row(first.id)).timed_out, true);
   });
+
+  const openRunOf = async (who: { cookie: string }, gameId: string) =>
+    (await getGamesRoute(who)).openRuns.find(({ id }) => id === gameId);
+
+  await concurrentTest(
+    "R2: the games list marks a run whose upload waits to be graded and a response that was cut off",
+    async () => {
+      const who = await member();
+      const plain = await productionStartGame(who.id);
+      await useRun(who, plain.id);
+      assert.equal((await openRunOf(who, plain.id))?.gradingSoon, false);
+      assert.equal((await openRunOf(who, plain.id))?.disconnected, false);
+      await setLimit("open_runs_per_player", 5);
+      const waiting = await productionStartGame(who.id);
+      await uploadInstruction(who, waiting.id, "stop");
+      assert.equal((await openRunOf(who, waiting.id))?.gradingSoon, true);
+      assert.equal((await openRunOf(who, plain.id))?.gradingSoon, false);
+      // A command left running with no live lease keeps the grade back for good: not "soon".
+      await pool.query(
+        `INSERT INTO ctf.sprite_operations(id,sprite_name,game_id,session_id,tool_call_id,kind,
+           command,status,execution_generation)
+         VALUES($1,$2,$3,$3,'dead-runner','command','sleep 60','running',0)`,
+        [randomUUID(), (await row(waiting.id)).sprite_name, waiting.id],
+      );
+      assert.equal((await openRunOf(who, waiting.id))?.gradingSoon, false);
+
+      // A response cut off during a command, then later tool and monitor events.
+      const cut = await productionStartGame(who.id);
+      const { waitFor } = holdCommands();
+      agentCalls = 0;
+      const page = new AbortController();
+      const body = respond(who, cut.id, undefined, page.signal);
+      await withinSeconds(waitFor(1));
+      assert.equal((await openRunOf(who, cut.id))?.disconnected, false, "still responding");
+      page.abort();
+      await withinSeconds(body, 8);
+      commandGate = undefined;
+      assert.equal((await openRunOf(who, cut.id))?.disconnected, true);
+      assert.equal((await openRunOf(who, cut.id))?.status, "active");
+      for (const kind of ["tool", "monitor"])
+        await pool.query("INSERT INTO ctf.events(game_id,session_id,data) VALUES($1,$1,$2)", [
+          cut.id,
+          JSON.stringify({ kind, text: "later" }),
+        ]);
+      assert.equal(
+        (await openRunOf(who, cut.id))?.disconnected,
+        true,
+        "later events do not clear it",
+      );
+      assert.equal((await openRunOf(who, plain.id))?.disconnected, false);
+      // A stop is not a disconnect, and an instruction clears one.
+      agentCalls = 0;
+      await withinSeconds(respond(who, cut.id), 10);
+      assert.equal((await openRunOf(who, cut.id))?.disconnected, false);
+      const stopped = await productionStartGame(who.id);
+      const held = holdCommands();
+      agentCalls = 0;
+      const second = new AbortController();
+      const running = respond(who, stopped.id, undefined, second.signal);
+      await withinSeconds(held.waitFor(1));
+      await stopRoute(who, stopped.id, stopped.id);
+      second.abort();
+      await withinSeconds(running, 8);
+      commandGate = undefined;
+      assert.equal((await openRunOf(who, stopped.id))?.disconnected, false);
+      agentCalls = 0;
+    },
+  );
+
+  await concurrentTest(
+    "R3: the games list answers ?tickets= with the player's own closed runs only",
+    async () => {
+      const who = await member();
+      const other = await member();
+      await setLimit("open_runs_per_player", 10);
+      const statuses = [
+        ["captured", "won", false],
+        ["caught", "caught", false],
+        ["ended", "timeup", true],
+        ["ended", "ended", false],
+        ["exhausted", "ended", false],
+        ["blocked", "ended", false],
+      ] as const;
+      const expected: Record<string, string> = {};
+      for (const [status, state, timedOut] of statuses) {
+        const game = await productionStartGame(who.id);
+        await pool.query("UPDATE ctf.games SET status=$2,timed_out=$3 WHERE id=$1", [
+          game.id,
+          status,
+          timedOut,
+        ]);
+        expected[game.id] = state;
+      }
+      const reviewed = await productionStartGame(who.id);
+      await uploadInstruction(who, reviewed.id, "finish");
+      assert.equal((await row(reviewed.id)).status, "finalizing");
+      expected[reviewed.id] = "review";
+      const open = await productionStartGame(who.id);
+      const theirs = await productionStartGame(other.id);
+      await pool.query("UPDATE ctf.games SET status='captured' WHERE id=$1", [theirs.id]);
+      const ids = [...Object.keys(expected), open.id, theirs.id, randomUUID()];
+      const response = await ticketsRoute(who, `?tickets=${ids.join(",")}`);
+      assert.equal(response.status, 200);
+      const data = (await response.json()) as {
+        tickets: { id: string; state: string }[];
+        openRuns: { id: string }[];
+      };
+      assert.deepEqual(
+        Object.fromEntries(data.tickets.map(({ id, state }) => [id, state])),
+        expected,
+        "another player's run, an open run and an unknown id are left out",
+      );
+      assert.equal(data.tickets.length, Object.keys(expected).length);
+      assert.deepEqual(
+        data.openRuns.map(({ id }) => id),
+        [open.id],
+      );
+      assert.ok(!("tickets" in (await (await ticketsRoute(who, "")).json())));
+      const valid = Array.from({ length: 20 }, () => randomUUID());
+      assert.equal((await ticketsRoute(who, `?tickets=${valid.join(",")}`)).status, 200);
+      const refusals = [
+        "?tickets=not-a-uuid",
+        `?tickets=${valid[0]},`,
+        `?tickets=${valid[0]},,${valid[1]}`,
+        "?tickets=",
+        `?tickets=${[...valid, randomUUID()].join(",")}`,
+        `?tickets=${valid[0]}&tickets=${valid[1]}`,
+        `?tickets=${valid[0]};DROP`,
+      ];
+      for (const query of refusals) {
+        const refused = await ticketsRoute(who, query);
+        assert.equal(refused.status, 400, query);
+        assert.deepEqual(await refused.json(), { error: "The tickets are not valid." }, query);
+      }
+      assert.equal((await ticketsRoute({ cookie: "" }, `?tickets=${valid[0]}`)).status, 401);
+    },
+  );
 
   await t.test("M6: a run cannot add a session at the stored count", async () => {
     const who = await member();
@@ -8064,6 +8258,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(errors.length, 1);
       assert.equal(errors[0].resumable, true);
       assert.equal(errors[0].autoContinue, true);
+      assert.equal(errors[0].reason, undefined, "a deadline is not a disconnect");
       const run = await readRun(who, game.id);
       assert.equal(run.status, "active");
       assert.equal(run.busy, false);

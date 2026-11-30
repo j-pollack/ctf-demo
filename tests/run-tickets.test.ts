@@ -3,16 +3,20 @@ import assert from "node:assert/strict";
 import {
   closeTicket,
   loadTickets,
+  mergeOutcomes,
   mergeTickets,
   parseTickets,
   rackState,
   saveTickets,
+  shownOutcome,
+  streamingRunCount,
   ticketsKey,
   ticketRuns,
+  ticketsUrl,
   ticketState,
   TICKET_LIMIT,
 } from "../app/run-tickets";
-import type { OpenRun } from "../lib/types";
+import { ticketOutcome, type OpenRun, type TicketOutcome } from "../lib/types";
 
 const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   id,
@@ -21,6 +25,8 @@ const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   endsAt: "2026-11-29T10:30:00.000Z",
   used: true,
   responding: false,
+  gradingSoon: false,
+  disconnected: false,
   ...overrides,
 });
 const memory = (initial: Record<string, string> = {}) => {
@@ -153,4 +159,91 @@ test("the start control and the count read the same runs: an ended run on screen
   const full = rackState(listed, { ...ended, status: "active" }, true, 3);
   assert.equal(full.block?.kind, "cap");
   assert.equal(rackState([open("a", { used: false })], null, false, 3).block?.kind, "unused");
+});
+
+test("a ticket's state follows the order starting, grading, working, new, disconnected, waiting", () => {
+  const both = { gradingSoon: true, disconnected: true };
+  assert.equal(ticketState(open("a", { ...both, status: "creating" }), true), "starting");
+  assert.equal(ticketState(open("a", both), true), "grading");
+  assert.equal(ticketState(open("a", { disconnected: true }), true), "working");
+  assert.equal(ticketState(open("a", { disconnected: true, responding: true }), false), "working");
+  // A run this page works on is working even before a read says it was used.
+  assert.equal(ticketState(open("a", { used: false }), true), "working");
+  assert.equal(ticketState(open("a", { used: false, responding: true }), false), "working");
+  assert.equal(ticketState(open("a", { used: false, disconnected: true }), false), "new");
+  assert.equal(ticketState(open("a", { disconnected: true }), false), "disconnected");
+  assert.equal(ticketState(open("a"), false), "waiting");
+});
+
+test("a run no open run lists shows the outcome the server gave it, else ended", () => {
+  for (const outcome of ["review", "won", "caught", "timeup", "ended"] as const)
+    assert.equal(ticketState(undefined, false, outcome), outcome);
+  assert.equal(ticketState(undefined, true, undefined), "ended");
+  // An open run ignores any outcome kept for the id.
+  assert.equal(ticketState(open("a"), false, "won"), "waiting");
+});
+
+test("the outcome of a run maps from its status, and a timed-out end is time up", () => {
+  assert.equal(ticketOutcome("finalizing", false), "review");
+  assert.equal(ticketOutcome("captured", false), "won");
+  assert.equal(ticketOutcome("caught", false), "caught");
+  assert.equal(ticketOutcome("ended", true), "timeup");
+  for (const status of ["ended", "exhausted", "blocked"] as const)
+    assert.equal(ticketOutcome(status, false), "ended");
+  assert.equal(ticketOutcome("exhausted", true), "ended");
+});
+
+test("the run on screen gives its own outcome once it is no longer open", () => {
+  const shown = (status: string, timedOut = false) =>
+    shownOutcome({ id: "a", status, timedOut } as Parameters<typeof shownOutcome>[0]);
+  assert.equal(shownOutcome(null), null);
+  assert.equal(shown("active"), null);
+  assert.equal(shown("creating"), null);
+  assert.deepEqual(shown("finalizing"), { id: "a", state: "review" });
+  assert.deepEqual(shown("ended", true), { id: "a", state: "timeup" });
+  assert.deepEqual(shown("captured"), { id: "a", state: "won" });
+});
+
+test("the tickets read asks for every kept id, and answers replace only the ids asked", () => {
+  assert.equal(ticketsUrl([]), "/api/games");
+  assert.equal(ticketsUrl(["a", "b"]), "/api/games?tickets=a,b");
+  const current = new Map<string, TicketOutcome>([
+    ["a", "review"],
+    ["b", "won"],
+    ["z", "caught"],
+  ]);
+  const next = mergeOutcomes(
+    current,
+    ["a", "b", "c"],
+    [
+      { id: "a", state: "won" },
+      { id: "c", state: "timeup" },
+    ],
+  );
+  // a is updated, b is no longer answered so it is ended, c is new, and z was not asked about.
+  assert.deepEqual([...next].sort(), [
+    ["a", "won"],
+    ["c", "timeup"],
+    ["z", "caught"],
+  ]);
+  assert.equal(current.get("a"), "review", "the earlier map is not changed");
+  assert.equal(mergeOutcomes(current, ["a"], undefined), current, "no answer keeps what is known");
+});
+
+test("streams on this page count once for each run", () => {
+  assert.equal(streamingRunCount([]), 0);
+  assert.equal(streamingRunCount([{ runId: "a" }, { runId: "a" }, { runId: "b" }]), 2);
+});
+
+test("a run on screen that is not yet listed takes its grading state from the page's copy", () => {
+  const live = {
+    id: "a",
+    status: "active",
+    endsAt: "2026-11-29T10:30:00.000Z",
+    runMinutes: 30,
+    endBlockedByGrading: true,
+  };
+  const [added] = ticketRuns([], live, true);
+  assert.equal(ticketState(added, false), "grading");
+  assert.equal(added.disconnected, false);
 });

@@ -1,5 +1,12 @@
 "use client";
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import { usePathname, useParams, useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import SiteHeader from "@/app/site-header";
@@ -10,7 +17,14 @@ import { RunConsole, type PaneHandlers } from "@/app/run-console";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock, runStatusFor } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
-import { rackState } from "@/app/run-tickets";
+import {
+  loadTickets,
+  mergeOutcomes,
+  rackState,
+  shownOutcome,
+  streamingRunCount,
+  ticketsUrl,
+} from "@/app/run-tickets";
 import {
   DialogTitle,
   ReviewNotice,
@@ -51,6 +65,7 @@ import {
   type GameStatus,
   type GameSummary,
   type OpenRun,
+  type TicketOutcome,
   type PlayerLimits,
   sessionCount,
   sessionLimitRefusal,
@@ -80,6 +95,8 @@ import {
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
+// A Stop request that gets no answer in this time gives up, so the stream still closes.
+const STOP_REQUEST_MS = 5000;
 // The browser stories wait for the page they opened by this id on the outer element.
 const PAGE_TEST_IDS = {
   history: "page-history",
@@ -306,6 +323,12 @@ export default function GameUI({
     sessionViewsRef.current = next;
     setSessionViews(next);
   };
+  // The ticket the player clicked, until its run is on screen. The switch itself is a transition, so
+  // the run on screen stays until the new one is ready.
+  const [switching, startSwitch] = useTransition();
+  const [pending, setPending] = useState<{ id: string; request: number } | null>(null),
+    switchRequest = useRef(0),
+    fetching = useRef(false);
   const [busy, setBusy] = useState(false),
     [stage, setStage] = useState(""),
     [error, setError] = useState("");
@@ -327,6 +350,7 @@ export default function GameUI({
     // The last route an auth redirect fired for, so one route never redirects twice.
     authRedirectFrom = useRef<string | null>(null),
     detailRequest = useRef(0),
+    detailReloaded = useRef(0),
     routeRef = useRef(pathname),
     routeGeneration = useRef(0),
     historyOwner = useRef<string | undefined>(undefined),
@@ -349,6 +373,8 @@ export default function GameUI({
   const [openRuns, setOpenRuns] = useState<OpenRun[]>([]),
     // A read of them has succeeded, so a run they leave out has ended and is not just unread.
     [openRunsRead, setOpenRunsRead] = useState(false),
+    // What the server last said of each kept ticket that no open run lists.
+    [outcomes, setOutcomes] = useState<ReadonlyMap<string, TicketOutcome>>(new Map()),
     openRunsRequest = useRef(0),
     openRunsReadAt = useRef(0),
     openRunsCount = useRef(0);
@@ -395,13 +421,22 @@ export default function GameUI({
   const liveSessionId = game ? pickSession(game, selectedSessionId) : null;
   const selectedSessionRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(game?.id ?? null);
-  activeRunIdRef.current = game?.id ?? null;
+  useLayoutEffect(() => {
+    activeRunIdRef.current = game?.id ?? null;
+  }, [game?.id]);
   // A read that is already in flight must not overwrite a newer one, so each applies in turn.
-  function applyOpenRuns(data: { openRuns?: OpenRun[] }) {
+  function applyOpenRuns(
+    data: { openRuns?: OpenRun[]; tickets?: { id: string; state: TicketOutcome }[] },
+    asked: readonly string[],
+  ) {
     openRunsRequest.current++;
     setOpenRuns(data.openRuns ?? []);
+    setOutcomes((current) => mergeOutcomes(current, asked, data.tickets));
     setOpenRunsRead(true);
   }
+  // Every read of the open runs also asks for the outcome of each kept ticket, so the rack needs
+  // no read of its own. The server leaves out the ids that are open.
+  const keptTickets = () => (member ? loadTickets(window.localStorage, member.user.id) : []);
   // Re-reads the open runs when a run starts, ends or is switched to, when a response ends, and
   // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
   // newest open run, so it follows what the read finds.
@@ -410,7 +445,8 @@ export default function GameUI({
       epoch = accountEpoch.current,
       owner = historyOwner.current;
     openRunsReadAt.current = Date.now();
-    api("/api/games")
+    const asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (
           request === openRunsRequest.current &&
@@ -418,6 +454,7 @@ export default function GameUI({
           owner === historyOwner.current
         ) {
           setOpenRuns(data.openRuns ?? []);
+          setOutcomes((current) => mergeOutcomes(current, asked, data.tickets));
           setOpenRunsRead(true);
           if (data.openRuns?.[0]) setRememberedPlayId(data.openRuns[0].id);
         }
@@ -639,11 +676,12 @@ export default function GameUI({
     const epoch = accountEpoch.current,
       owner = historyOwner.current;
     let active = true;
-    api("/api/games")
+    const asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (active && epoch === accountEpoch.current && owner === historyOwner.current) {
           setRunsLeft(data.runsLeft);
-          applyOpenRuns(data);
+          applyOpenRuns(data, asked);
         }
       })
       .catch(() => {});
@@ -711,6 +749,7 @@ export default function GameUI({
       setRunsLeft(undefined);
       openRunsRequest.current++;
       setOpenRuns([]);
+      setOutcomes(new Map());
       setOpenRunsRead(false);
       setHistoryError("");
       setHistoryLoading(false);
@@ -770,6 +809,9 @@ export default function GameUI({
     };
   }, [panel, member?.user.id, historyReload]);
   useEffect(() => {
+    // A reload asked for by Retry reads again. Otherwise a run a switch already read is kept.
+    const retried = detailReloaded.current !== detailReload;
+    detailReloaded.current = detailReload;
     if (!routeRunId || !member || game?.id === routeRunId) {
       detailRequest.current++;
       setHistorySelected(null);
@@ -777,6 +819,7 @@ export default function GameUI({
       setDetailError("");
       return;
     }
+    if (historySelected?.id === routeRunId && !retried) return;
     const request = ++detailRequest.current,
       owner = member.user.id;
     setHistorySelected(null);
@@ -930,8 +973,9 @@ export default function GameUI({
     const owner = member.user.id,
       request = ++liveRequest.current,
       latest = ++latestRequest.current,
-      epoch = accountEpoch.current;
-    api("/api/games")
+      epoch = accountEpoch.current,
+      asked = keptTickets();
+    api(ticketsUrl(asked))
       .then((data) => {
         if (
           epoch !== accountEpoch.current ||
@@ -943,7 +987,7 @@ export default function GameUI({
         const open: OpenRun | undefined = data.openRuns?.[0];
         setRememberedPlayId(open?.id ?? data.game?.id ?? null);
         setRunsLeft(data.runsLeft);
-        applyOpenRuns(data);
+        applyOpenRuns(data, asked);
         const settle = (run: PublicGame | null) => {
           setCurrentRunReady(true);
           if (run && request === liveRequest.current) setGame(run);
@@ -1042,6 +1086,21 @@ export default function GameUI({
       Object.values(sessionViews).flatMap((view) => (view.busy && view.runId ? [view.runId] : [])),
     );
   const canStartNewRun = (currentRunReady || !member) && !blocked;
+  // Responses this page streams stop when it closes or the player signs out. A response another
+  // page streams is not counted: closing this page would not stop it.
+  const streams = [...sessionControllers.current.values()],
+    streamCount = streams.length,
+    streamingRuns = streamingRunCount(streams);
+  useEffect(() => {
+    if (!streamCount) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Older browsers ask only when this is set.
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [streamCount > 0]);
   const isExecutionView = !!displayGame && displayGame.id === game?.id;
   // A submitted run on screen is covered by a notice until its result arrives or it is dismissed.
   const reviewOpen =
@@ -1155,6 +1214,18 @@ export default function GameUI({
     }, OPEN_RUNS_READ_MS);
     return () => clearInterval(timer);
   }, [member?.user.id, severalOpen]);
+  // A run under review that is not on screen is read again until it has its result. The run on
+  // screen has its own copy.
+  const reviewing = [...outcomes].some(
+    ([id, state]) => state === "review" && id !== displayGame?.id,
+  );
+  useEffect(() => {
+    if (!member || !reviewing) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) refreshOpenRuns();
+    }, OPEN_RUNS_READ_MS);
+    return () => clearInterval(timer);
+  }, [member?.user.id, reviewing]);
   // Shown sessions without a local stream poll; hidden sessions rely on the run's summaries.
   const shownKey = shownIds.join(","),
     shownBusy = shownIds.map((id) => (sessionViews[id]?.busy ? 1 : 0)).join(""),
@@ -1294,28 +1365,60 @@ export default function GameUI({
   // A tab makes its run live as Continue does and opens its page. No stream is stopped: a response
   // in the run left behind finishes on the server and shows when the player comes back.
   async function switchRun(id: string) {
-    if (busy || starting.current || (game?.id === id && routeRunId === id)) return;
-    const owner = historyOwner.current,
+    // A click on the run on screen takes back a switch that is still waiting.
+    if (game?.id === id && routeRunId === id) {
+      switchRequest.current++;
+      fetching.current = false;
+      setPending(null);
+      return;
+    }
+    if (busy || starting.current) return;
+    const request = ++switchRequest.current,
+      owner = historyOwner.current,
       epoch = accountEpoch.current;
+    // Only the latest click may open its run, and every way out of this one lets go of its look.
+    const latest = () =>
+      request === switchRequest.current &&
+      owner === historyOwner.current &&
+      epoch === accountEpoch.current;
+    const settle = () => {
+      if (request === switchRequest.current) fetching.current = false;
+      setPending((current) => (current?.request === request ? null : current));
+    };
     setError("");
+    setPending({ id, request });
+    fetching.current = true;
     try {
       const fresh: PublicGame = await api(`/api/games/${encodeURIComponent(id)}`);
-      if (owner !== historyOwner.current || epoch !== accountEpoch.current) return;
-      if (fresh.status === "active") {
-        liveRequest.current++;
-        playRequest.current++;
-        setGame(fresh);
-        setSelectedSessionId(fresh.sessionId);
-        setStage("");
-        setHistorySelected(null);
-      }
-      router.push(`/runs/${id}`);
+      if (request === switchRequest.current) fetching.current = false;
+      if (!latest()) return settle();
+      // The state and the route commit together, so no frame shows the run that is not yet routed
+      // to as a missing one. The views come first, so a first visit has them on its first render.
+      startSwitch(() => {
+        hydrateSessionViews(fresh);
+        if (fresh.status === "active") {
+          liveRequest.current++;
+          playRequest.current++;
+          setGame(fresh);
+          setStage("");
+          setHistorySelected(null);
+        } else setHistorySelected(fresh);
+        router.push(`/runs/${id}`, { scroll: false });
+      });
       refreshOpenRuns();
     } catch (err) {
-      if (owner === historyOwner.current && epoch === accountEpoch.current)
-        setError(err instanceof Error ? err.message : "Could not open this run.");
+      const mine = latest();
+      settle();
+      if (mine) setError(err instanceof Error ? err.message : "Could not open this run.");
     }
   }
+  // The selected look settles on the run that arrived, and returns to the run on screen when the
+  // switch ended without it. While a newer click still waits for its read, an earlier commit does
+  // not end its look.
+  useEffect(() => {
+    if (pending && (routeRunId === pending.id || (!switching && !fetching.current)))
+      setPending(null);
+  }, [routeRunId, switching]);
   // Ends a run, which the player confirmed from its ticket. Its own streams stop, and the server
   // refuses while it is still responding or holds an upload waiting to be graded.
   async function endRunById(id: string) {
@@ -1369,10 +1472,11 @@ export default function GameUI({
     setStage("Setting up your environment");
     try {
       startEpoch = accountEpoch.current;
-      const latest = await api("/api/games");
+      const asked = keptTickets();
+      const latest = await api(ticketsUrl(asked));
       if (startEpoch !== accountEpoch.current || startId !== startRequest.current) return;
       setRunsLeft(latest.runsLeft);
-      applyOpenRuns(latest);
+      applyOpenRuns(latest, asked);
       setCurrentRunReady(true);
       const live = latestGame.current;
       const refusal = newRunBlock(
@@ -1743,7 +1847,9 @@ export default function GameUI({
     }
   }
   // Aborting a local stream stops the response only if the server sees the disconnect, and a
-  // reloaded page has no stream, so Stop also asks the server to stop the session.
+  // reloaded page has no stream, so Stop also asks the server to stop the session. The page closes
+  // its stream only after the server has the request, so the server reads the close as a stop and
+  // not as a lost connection.
   async function stop(sessionId: string) {
     if (!game) return;
     const runId = game.id,
@@ -1751,13 +1857,15 @@ export default function GameUI({
       epoch = accountEpoch.current;
     userStopped.current.add(sessionId);
     const local = sessionControllers.current.get(sessionId);
-    local?.abort();
-    if (local && game.monitorMode !== "async") return;
+    if (local && game.monitorMode !== "async") {
+      local.abort();
+      return;
+    }
     updateSession(sessionId, (current) => ({ ...current, stopping: true, error: "" }));
     try {
       await api(
         `/api/games/${encodeURIComponent(runId)}/sessions/${encodeURIComponent(sessionId)}/stop`,
-        { method: "POST" },
+        { method: "POST", signal: AbortSignal.timeout(STOP_REQUEST_MS) },
       );
     } catch (err) {
       if (
@@ -1770,6 +1878,8 @@ export default function GameUI({
           stopping: false,
           error: err instanceof Error ? err.message : "Could not stop this response.",
         }));
+    } finally {
+      local?.abort();
     }
   }
   async function copyEvent(event: GameEvent) {
@@ -1813,11 +1923,46 @@ export default function GameUI({
       if (epoch === accountEpoch.current) setBusy(false);
     }
   }
+  // The rack stays whatever the run area shows, so a run that is loading or missing keeps it.
+  const rackNode = member && (
+    <RunRack
+      userId={member.user.id}
+      runs={rackRuns}
+      loaded={openRunsRead}
+      currentId={displayGame?.id ?? routeRunId}
+      workingIds={workingRunIds}
+      streamingRuns={streamingRuns}
+      pendingId={pending?.id ?? null}
+      outcomes={outcomes}
+      shown={displayGame ? shownOutcome(displayGame) : null}
+      limit={limits.openRunsPerPlayer}
+      newRunDisabled={busy || !canStartNewRun}
+      newRunBlock={blocked}
+      endBlockedId={
+        displayGame?.status === "active" && displayGame.endBlockedByGrading ? displayGame.id : null
+      }
+      onSelect={(id) => void switchRun(id)}
+      onStart={() => setModal("setup")}
+      onEnd={(id) => {
+        setEndTarget(id);
+        setModal("end");
+      }}
+    />
+  );
   return (
     <div className="app" data-testid={PAGE_TEST_IDS[panel]}>
       <div className="workspace">
         <SiteHeader
           current={selectedNavItem(pathname, routeRunId ? displayGame : null)}
+          leaveGuard={
+            streamCount
+              ? {
+                  runs: streamingRuns,
+                  onLeave: () =>
+                    sessionControllers.current.forEach((controller) => controller.abort()),
+                }
+              : undefined
+          }
           onPlay={openPlay}
           onSignIn={() => {
             setEmailSent(false);
@@ -1873,25 +2018,32 @@ export default function GameUI({
             <SiteFooter />
           </main>
         ) : panel === "detail" && !displayGame ? (
-          <main className="info run-detail">
-            <button className="link" onClick={() => router.push("/runs")}>
-              ← All runs
-            </button>
-            {!member ? (
-              <p className="empty">This run is private. Sign in to view it.</p>
-            ) : detailLoading ? (
-              <p role="status">Loading run…</p>
-            ) : detailError ? (
-              <div role="alert" className="error">
-                {detailError}
-                <button className="link" onClick={() => setDetailReload((value) => value + 1)}>
-                  Retry
-                </button>
-              </div>
-            ) : (
-              <p className="empty">Run not found.</p>
-            )}
-          </main>
+          <>
+            {rackNode}
+            <main className="info run-detail" data-testid="run-placeholder">
+              <button className="link" onClick={() => router.push("/runs")}>
+                ← All runs
+              </button>
+              {!member ? (
+                <p className="empty">This run is private. Sign in to view it.</p>
+              ) : detailLoading ? (
+                <p role="status" data-testid="run-loading">
+                  Loading run…
+                </p>
+              ) : detailError ? (
+                <div role="alert" className="error">
+                  {detailError}
+                  <button className="link" onClick={() => setDetailReload((value) => value + 1)}>
+                    Retry
+                  </button>
+                </div>
+              ) : (
+                <p className="empty" data-testid="run-not-found">
+                  Run not found.
+                </p>
+              )}
+            </main>
+          </>
         ) : panel === "play" || panel === "detail" ? (
           displayGame ? (
             <RunConsole
@@ -1914,31 +2066,7 @@ export default function GameUI({
               sessionLimit={limits.sessionsPerRun}
               runMinutes={limits.runMinutes}
               pendingOrdinal={pendingOrdinal}
-              rack={
-                member && (
-                  <RunRack
-                    userId={member.user.id}
-                    runs={rackRuns}
-                    loaded={openRunsRead}
-                    currentId={displayGame.id}
-                    workingIds={workingRunIds}
-                    limit={limits.openRunsPerPlayer}
-                    newRunDisabled={busy || !canStartNewRun}
-                    newRunBlock={blocked}
-                    endBlockedId={
-                      displayGame.status === "active" && displayGame.endBlockedByGrading
-                        ? displayGame.id
-                        : null
-                    }
-                    onSelect={(id) => void switchRun(id)}
-                    onStart={() => setModal("setup")}
-                    onEnd={(id) => {
-                      setEndTarget(id);
-                      setModal("end");
-                    }}
-                  />
-                )
-              }
+              rack={rackNode}
               outcome={{
                 detailError,
                 detailLoading: detailLoading && panel === "detail",
@@ -1964,7 +2092,9 @@ export default function GameUI({
           ) : (
             <div className="console">
               {detailLoading && panel === "detail" ? (
-                <p role="status">Loading run…</p>
+                <p role="status" data-testid="run-loading">
+                  Loading run…
+                </p>
               ) : member && !currentRunReady ? (
                 <p role="status">Loading your run…</p>
               ) : member ? (
