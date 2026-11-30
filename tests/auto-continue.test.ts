@@ -3,10 +3,7 @@ import test from "node:test";
 import type { GameEvent, PublicGame } from "../lib/types";
 import {
   AUTO_CONTINUE_TEXT,
-  HANDOFF_MS,
-  inHandoff,
   isContinueMarker,
-  isDeferred,
   visibleEvents,
   shouldAutoContinue,
   trailingAutoContinues,
@@ -116,26 +113,6 @@ test("the rule reads the newest user or error event, past tool and monitor event
   assert.equal(shouldAutoContinue(run([monitor, tool]), 0, MAX), false);
 });
 
-test("K7b: a lost race defers the automatic send for that turn only", () => {
-  const first = [said(1, "go"), timeout(2)];
-  // The refused send recorded the id of the newest user or error event.
-  const deferredId = 2;
-  assert.equal(isDeferred(deferredId, first), true);
-  // A review or a tool event after the timeout is not a new turn.
-  const later: GameEvent[] = [
-    ...first,
-    { id: 3, kind: "monitor", text: "Reviewed." },
-    { id: 4, kind: "tool", text: "output" },
-  ];
-  assert.equal(isDeferred(deferredId, later), true);
-  // The server's own continue and its next timeout are new turns, so the page drives again.
-  assert.equal(isDeferred(deferredId, [...first, said(5, AUTO_CONTINUE_TEXT)]), false);
-  assert.equal(isDeferred(deferredId, [...first, said(5, AUTO_CONTINUE_TEXT), timeout(6)]), false);
-  // Nothing was deferred, or there is no turn to compare.
-  assert.equal(isDeferred(undefined, first), false);
-  assert.equal(isDeferred(deferredId, []), false);
-});
-
 const marker = (id: number): GameEvent => ({ id, kind: "user", text: AUTO_CONTINUE_TEXT });
 
 test("M1: only a prompt that is the marker after trimming is the marker", () => {
@@ -145,12 +122,12 @@ test("M1: only a prompt that is the marker after trimming is the marker", () => 
   assert.equal(isContinueMarker(`${AUTO_CONTINUE_TEXT} please`), false);
 });
 
-test("M3: the transcript hides the marker, the timeouts it answered, and the newest during a handoff", () => {
+test("M3: the transcript hides the marker, the timeouts it answered, and the newest while the server is about to continue", () => {
   const chain = [said(1, "go"), timeout(2), marker(3), timeout(4), marker(5), timeout(6)];
   const ids = (events: GameEvent[]) => events.map((event) => event.id);
   // The chain stopped at its limit: every earlier timeout is hidden and the last one is shown.
   assert.deepEqual(ids(visibleEvents(chain, false)), [1, 6]);
-  // During a handoff the newest timeout is hidden too, so the session reads as one long turn.
+  // While the session waits for the server the newest timeout is hidden too, so the session reads as one long turn.
   assert.deepEqual(ids(visibleEvents(chain, true)), [1]);
   // Events between a timeout and the marker do not stop it being hidden.
   const monitor: GameEvent = { id: 7, kind: "monitor", text: "Reviewed." };
@@ -166,23 +143,11 @@ test("M3: the transcript hides the marker, the timeouts it answered, and the new
   // A stop (an error with no autoContinue) is never hidden.
   const stop: GameEvent = { id: 9, kind: "error", text: "Stopped.", resumable: true };
   assert.deepEqual(ids(visibleEvents([said(1, "go"), stop], true)), [1, 9]);
-  // The handoff hides only the newest turn event, and only when it is a timeout.
+  // Waiting hides only the newest turn event, and only when it is a timeout.
   assert.deepEqual(
     ids(visibleEvents([said(1, "go"), timeout(2), said(3, "again")], true)),
     [1, 2, 3],
   );
   // The optimistic marker the page adds is hidden like the saved one.
   assert.deepEqual(ids(visibleEvents([said(1, "go"), timeout(2), marker(-1)], false)), [1]);
-});
-
-test("M3: a handoff is bounded, and a stopped session leaves it at once", () => {
-  const now = 1_000_000;
-  assert.equal(HANDOFF_MS, 20_000);
-  assert.equal(inHandoff({ holds: true, stopped: false, seenAt: now - 1000, now }), true);
-  // The page has only just seen the error.
-  assert.equal(inHandoff({ holds: true, stopped: false, seenAt: undefined, now }), true);
-  assert.equal(inHandoff({ holds: true, stopped: false, seenAt: now - HANDOFF_MS + 1, now }), true);
-  assert.equal(inHandoff({ holds: true, stopped: false, seenAt: now - HANDOFF_MS, now }), false);
-  assert.equal(inHandoff({ holds: true, stopped: true, seenAt: now - 1000, now }), false);
-  assert.equal(inHandoff({ holds: false, stopped: false, seenAt: now - 1000, now }), false);
 });

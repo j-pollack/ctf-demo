@@ -845,7 +845,10 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       await insertEvent(game.id, { kind: "user", text: "<machine_cont>continue</machine_cont>" });
       await insertEvent(game.id, TIMEOUT_ERROR);
       const stream = await attach(who, game.id, { after: "0" });
-      await stream.waitFor((frames) => runFrames(frames).length > 0, "a run frame");
+      await stream.waitFor(
+        (frames) => runFrames(frames).length > 0 && eventsOf(frames).length === 4,
+        "a run frame and the four events",
+      );
       const state = sessionIn(runFrames(stream.frames).at(-1)!, game.id);
       assert.deepEqual([state.busy, state.due, state.dueSince], [false, false, null]);
       assert.equal(eventsOf(stream.frames).at(-1)!.text, TIMEOUT_ERROR.text);

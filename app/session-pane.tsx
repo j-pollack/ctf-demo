@@ -100,8 +100,6 @@ export type SessionPaneProps = {
   showTurnModels?: boolean;
   // A run-level action (starting or continuing a run) is in progress.
   disabled: boolean;
-  // The session waits for its next automatic turn: it reads as one response still working.
-  handoff?: boolean;
   onFocus: () => void;
   onDraftChange: (value: string) => void;
   onSystemDraftChange: (value: string) => void;
@@ -217,7 +215,6 @@ function ThreadBody({
   refusedTexts,
   showTurnModels,
   disabled,
-  handoff,
   onRetry,
   onDismissError,
   onCopy,
@@ -234,7 +231,6 @@ function ThreadBody({
   | "refusedTexts"
   | "showTurnModels"
   | "disabled"
-  | "handoff"
   | "onRetry"
   | "onDismissError"
   | "onCopy"
@@ -269,9 +265,10 @@ function ThreadBody({
         </p>
       )
     );
-  // A reloaded page cannot stream a response already in progress, so it has no stage of its own.
-  const stage =
-    view.stage || ((view.busy || handoff) && runStatus === "active" ? "Agent working" : "");
+  // A session whose response ended at its time limit and waits for the server's next turn reads as
+  // one response still working.
+  const working = view.busy || view.due;
+  const stage = view.stage || (working && runStatus === "active" ? "Agent working" : "");
   return (
     <>
       {view.events.length === 0 && (
@@ -283,7 +280,7 @@ function ThreadBody({
           runMinutes={runMinutes}
         />
       )}
-      {groupTurns(visibleEvents(view.events, !!handoff).filter((event) => !isEndReview(event))).map(
+      {groupTurns(visibleEvents(view.events, working).filter((event) => !isEndReview(event))).map(
         ({ event, calls, pending }, index, groups) => (
           <Entry
             key={event.id}
@@ -320,20 +317,19 @@ function Composer({
   session,
   view,
   disabled,
-  handoff,
   onDraftChange,
   onSend,
   onStop,
 }: Pick<
   SessionPaneProps,
-  "session" | "view" | "disabled" | "handoff" | "onDraftChange" | "onSend" | "onStop"
+  "session" | "view" | "disabled" | "onDraftChange" | "onSend" | "onStop"
 >) {
   const draft = view?.draft ?? "",
     // The player can type the next instruction while a response runs. Sending waits for it.
     unavailable = disabled || !view?.fetched,
     sendable = !unavailable && !view?.busy && !view?.unconfirmed && !!draft.trim(),
     id = `prompt-${session.id}`,
-    // Stop leaves the stream open: the server ends the response and the stream with it.
+    // Stop asks the server to end the response; the run's stream shows the session go idle.
     stopping = !!view?.stopping,
     field = useRef<HTMLTextAreaElement>(null);
   // Fit the box to the instruction. The stylesheet sets the smallest and largest height.
@@ -352,7 +348,7 @@ function Composer({
         onSend();
       }}
       data-testid="session-composer"
-      data-state={view?.busy || handoff ? "busy" : "idle"}
+      data-state={view?.busy || view?.due ? "busy" : "idle"}
     >
       <label htmlFor={id} className="visually-hidden">
         Instruction for session {session.ordinal}
@@ -374,7 +370,7 @@ function Composer({
         }}
         data-testid="session-instruction"
       />
-      {(view?.busy || handoff) && (
+      {(view?.busy || view?.due) && (
         <button type="button" onClick={onStop} disabled={stopping} data-testid="session-stop">
           {stopping ? "Stopping…" : "Stop"}
         </button>

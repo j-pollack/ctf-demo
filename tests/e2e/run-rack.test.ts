@@ -231,18 +231,14 @@ journey(
 );
 
 journey(
-  "D13: a second browser lists every open run, and across both browsers a chain never passes its limit, not even after a reload",
-  async ({ page, fresh, expectServerFailure, expectFailure }) => {
+  "D13: a second browser lists every open run, and a chain watched by both never passes its limit, not even after a reload",
+  async ({ page, fresh, expectServerFailure }) => {
     expectTimeouts(expectServerFailure, HOLDS);
     const email = await memberWithName(page, "d13");
     const runs: string[] = [];
     try {
       await setLimits(AUTO_LIMITS);
       const [first, second] = await holdThenLeave(page, runs);
-      // Either browser may try to continue a response the other, or the server, already continues. The
-      // one the server turns away is told so with a 409.
-      expectFailure(409, `/api/games/${first}/prompt`);
-
       // The first browser's chain is running when the second one opens.
       const other = await fresh();
       await signIn(other, email, "/play");
@@ -258,7 +254,11 @@ journey(
       );
       await released(first);
       await sleep(RESPONSE_MS);
-      assert.equal((await continues(first)).length, AUTO_TURNS, "continues across both browsers");
+      assert.equal(
+        (await continues(first)).length,
+        AUTO_TURNS,
+        "continues with two pages watching",
+      );
 
       // With the other run ended, a reload opens run A itself. Its chain is spent, so none starts.
       await other.getByTestId("run-ticket-close").nth(1).click();

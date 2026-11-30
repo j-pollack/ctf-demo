@@ -5,7 +5,7 @@ import {
   type PublicGame,
   type SessionSummary,
 } from "@/lib/types";
-import type { LiveTurn } from "@/app/transcript";
+import { withDelta, type LiveDelta, type LiveTurn } from "@/app/transcript";
 
 export type SessionUIState = {
   id: string;
@@ -19,7 +19,11 @@ export type SessionUIState = {
   // The stored system prompt the draft was last based on.
   systemPrompt?: string;
   busy: boolean;
+  // The server is about to continue this session: its response ended at its time limit.
+  due: boolean;
   cursor: number;
+  // The highest live text row applied. A row at or below it is a replay.
+  deltaCursor: number;
   stage: string;
   error: string;
   events: GameEvent[];
@@ -84,19 +88,6 @@ export function preserveTerminalRunState(current: PublicGame, next: PublicGame):
   };
 }
 
-export function applyRunFinalizingState(run: PublicGame, sessionId: string): PublicGame {
-  if (isTerminalRunStatus(run.status)) return run;
-  return {
-    ...run,
-    status: "finalizing",
-    busy: true,
-    ...(run.sessionId === sessionId && { sessionBusy: true }),
-    sessions: run.sessions?.map((session) =>
-      session.id === sessionId ? { ...session, busy: true } : session,
-    ),
-  };
-}
-
 export function projectSelectedSession(
   run: PublicGame,
   session: SessionSummary | undefined,
@@ -143,6 +134,8 @@ export function createSessionUIState(
     systemPromptDraft: session.systemPrompt,
     systemPrompt: session.systemPrompt,
     busy: session.busy ?? false,
+    due: false,
+    deltaCursor: 0,
     cursor: events.reduce((maximum, event) => Math.max(maximum, event.id), 0),
     stage: "",
     error: "",
@@ -203,11 +196,6 @@ const replacesOptimistic = (held: GameEvent, event: GameEvent) =>
   event.kind === "user" &&
   (event.refused || held.text === event.text);
 
-// A local stream has ended: the server finished the response, after a Stop or on its own, so the
-// session is idle. A page that streams nothing waits for a snapshot to say so instead.
-export const endLocalStream = (state: SessionUIMap, id: string) =>
-  setSessionBusy(state, id, false, "");
-
 // Persisted events in id order. An instruction still waiting for the server (a negative id) is
 // the newest thing in the session, so it goes last.
 const byPosition = (left: GameEvent, right: GameEvent) =>
@@ -222,6 +210,75 @@ export function mergeSessionEvent(state: SessionUIMap, id: string, event: GameEv
     ? heldEvents.map((item) => (item.id === event.id ? event : item))
     : [...heldEvents, event].sort(byPosition);
   return { ...state, [id]: { ...session, events } };
+}
+
+// A saved event from the run's stream. It clears the session's live text only when it is an agent
+// or error event this page has not held before: a replay on reconnect must not wipe text that is
+// streaming for the next message.
+export function applyStreamEvent(state: SessionUIMap, id: string, event: GameEvent): SessionUIMap {
+  const session = state[id];
+  if (!session) return state;
+  const unseen = !session.events.some((item) => item.id === event.id);
+  const merged = mergeSessionEvent(state, id, event);
+  if (!unseen || (event.kind !== "agent" && event.kind !== "error")) return merged;
+  return { ...merged, [id]: { ...merged[id], live: undefined } };
+}
+
+// A row of live text from the run's stream. A row at or below the highest one applied is a replay,
+// and a session that is not working has no live text: rows of a dead runner linger until the sweep.
+export function applyStreamDelta(
+  state: SessionUIMap,
+  id: string,
+  rowId: number,
+  delta: LiveDelta,
+): SessionUIMap {
+  const session = state[id];
+  if (!session || !session.busy || rowId <= session.deltaCursor) return state;
+  return {
+    ...state,
+    [id]: { ...session, deltaCursor: rowId, live: withDelta(session.live ?? null, delta) },
+  };
+}
+
+export function applyStreamStage(
+  state: SessionUIMap,
+  id: string,
+  rowId: number,
+  stage: string,
+): SessionUIMap {
+  const session = state[id];
+  if (!session || !session.busy || rowId <= session.deltaCursor) return state;
+  return { ...state, [id]: { ...session, deltaCursor: rowId, stage } };
+}
+
+// The run's state from its stream: which sessions are working and which are waiting for the server
+// to continue them. An instruction this page sent and has not seen recorded keeps its session
+// working, because the state read may predate the claim. A session that is neither working nor
+// waiting has no live text and is no longer stopping.
+export function applyRunSessions(
+  state: SessionUIMap,
+  sessions: readonly { id: string; busy: boolean; due: boolean }[],
+): SessionUIMap {
+  let next = state;
+  for (const { id, busy, due } of sessions) {
+    const session = state[id];
+    if (!session) continue;
+    const working = busy || session.unconfirmed;
+    if (session.busy === working && session.due === due && (working || due || !session.stopping))
+      continue;
+    next = {
+      ...next,
+      [id]: {
+        ...session,
+        busy: working,
+        due,
+        stage: working ? session.stage : "",
+        live: working ? session.live : undefined,
+        stopping: session.stopping && (working || due),
+      },
+    };
+  }
+  return next;
 }
 
 export function applySessionSnapshot(
@@ -256,6 +313,7 @@ export function stopSessions(state: SessionUIMap, ids: readonly string[]): Sessi
         ? {
             ...session,
             busy: false,
+            due: false,
             stage: "",
             live: undefined,
             pending: undefined,

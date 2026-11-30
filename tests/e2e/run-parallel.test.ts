@@ -5,7 +5,6 @@ import {
   AUTO_LIMITS,
   AUTO_TURNS,
   CHAIN_MS,
-  GRACE_MS,
   HOLDS,
   RESPONSE_MS,
   clearLimits,
@@ -222,40 +221,31 @@ journey(
 );
 
 journey(
-  "S6: a run that ended while its response timed out gets no continuation from the page or the server",
+  "S6: a run past its end while its response is held is stopped with no continuation",
   async ({ page, expectServerFailure }) => {
-    expectTimeouts(expectServerFailure, 1);
+    // The held response is aborted when its run ends, which logs its aborted call once.
+    expectServerFailure("inference.failed");
     await memberWithName(page, "s6");
     const runs: string[] = [];
     try {
       await setLimits(AUTO_LIMITS);
       const [first] = await holdThenLeave(page, runs);
-      const { rows } = await pool().query<{ endsAt: Date }>(
-        `SELECT ends_at AS "endsAt" FROM ctf.games WHERE id=$1`,
-        [first],
-      );
       const posts: string[] = [];
       page.on("request", (request) => {
         const { pathname } = new URL(request.url());
         if (request.method() === "POST" && pathname === `/api/games/${first}/prompt`)
           posts.push(pathname);
       });
-      // The page's own clock is moved past the run's end, so it sends nothing. The server keeps the
-      // run active until the response times out, and its wake is what the run's end must stop.
-      await page.clock.install({ time: Date.now() });
-      await page.clock.resume();
-      await page.clock.setSystemTime(rows[0].endsAt.getTime() + 60_000);
-      await waitFor(
-        "the held response to time out",
-        async () => (await timeouts(first)).length >= 1,
-      );
+      // The run's time is up while its response is held: the response stops with no resume mark.
+      await pool().query(`UPDATE ctf.games SET ends_at=now()-interval '1 minute' WHERE id=$1`, [
+        first,
+      ]);
       await released(first);
-      assert.equal(await runStatus(first), "active", "the server still has the run");
-      await endRun(first);
-      await sleep(GRACE_MS + RESPONSE_MS / 2);
+      await waitFor("the run to end", async () => (await runStatus(first)) === "ended");
+      await sleep(RESPONSE_MS / 2);
       assert.deepEqual(posts, [], "the page sent an instruction to a run past its time");
       assert.equal((await continues(first)).length, 0, "an ended run was continued");
-      assert.equal(await runStatus(first), "ended");
+      assert.equal((await timeouts(first)).length, 0, "the stop asked to be continued");
     } finally {
       await settled(runs);
       await clearLimits(AUTO_LIMITS);

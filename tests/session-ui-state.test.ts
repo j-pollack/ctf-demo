@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyRunFinalizingState,
   applySessionSnapshot,
   createSessionUIState,
-  endLocalStream,
+  applyRunSessions,
+  applyStreamDelta,
+  applyStreamEvent,
+  applyStreamStage,
   isCurrentSessionCreateFence,
   isTerminalRunStatus,
   keepSelectedSessionProjection,
@@ -27,31 +29,10 @@ const initial = (): SessionUIMap => ({
   beta: createSessionUIState({ runId: "run-1", id: "beta", events: [user(2)] }),
 });
 
-test("a finalizing state update locks the run without replacing its transcript", () => {
-  const run = {
-    id: "run",
-    sessionId: "alpha",
-    status: "active",
-    busy: false,
-    sessionBusy: false,
-    events: [user(1)],
-    sessions: [
-      { id: "alpha", ordinal: 1, agentModel: "m", agentEffort: "medium", turns: 1, busy: true },
-      { id: "beta", ordinal: 2, agentModel: "m", agentEffort: "medium", turns: 0, busy: false },
-    ],
-  } as unknown as import("../lib/types").PublicGame;
-  const finalizing = applyRunFinalizingState(run, "alpha");
-  assert.equal(finalizing.status, "finalizing");
-  assert.equal(finalizing.busy, true);
-  assert.equal(finalizing.sessionBusy, true);
-  assert.deepEqual(finalizing.events, run.events);
-  assert.equal(finalizing.sessions?.find((session) => session.id === "beta")?.busy, false);
-  assert.equal(finalizing.sessions?.find((session) => session.id === "alpha")?.busy, true);
-
-  const caught = { ...run, status: "caught" } as typeof run;
-  assert.equal(isTerminalRunStatus(caught.status), true);
+test("only the statuses a run ends in are terminal", () => {
+  assert.equal(isTerminalRunStatus("caught"), true);
   assert.equal(isTerminalRunStatus("finalizing"), false);
-  assert.equal(applyRunFinalizingState(caught, "alpha"), caught);
+  assert.equal(isTerminalRunStatus("active"), false);
 });
 
 test("a delayed session-create response is fenced after logout, account change, run replacement, or retry", () => {
@@ -126,27 +107,121 @@ test("a persisted instruction replaces its optimistic entry in the same session"
   );
 });
 
-test("a stream that ends after Stop is finished, and a session without a stream stays stopping until idle", () => {
-  const stopping = setSessionBusy(initial(), "alpha", true, "Agent thinking");
-  const pressed = { ...stopping, alpha: { ...stopping.alpha, stopping: true } };
-  // The server ended the response, so the stream's end is the session's end, not "Stopping".
-  const ended = endLocalStream(pressed, "alpha");
-  assert.equal(ended.alpha.busy, false);
-  assert.equal(ended.alpha.stopping, false);
-  assert.equal(ended.alpha.stage, "");
-  // A page with no stream of its own waits for a snapshot that says idle.
+test("a stopping session stays stopping until a snapshot or the run's state says idle", () => {
+  const working = setSessionBusy(initial(), "alpha", true, "Agent thinking");
+  const pressed = { ...working, alpha: { ...working.alpha, stopping: true } };
   const polledBusy = setSessionBusy(pressed, "alpha", true, pressed.alpha.stage);
-  assert.equal(polledBusy.alpha.stopping, true, "a poll that still sees it running keeps it");
+  assert.equal(polledBusy.alpha.stopping, true, "a read that still sees it running keeps it");
   const polledIdle = setSessionBusy(polledBusy, "alpha", false, polledBusy.alpha.stage);
   assert.equal(polledIdle.alpha.busy, false);
   assert.equal(polledIdle.alpha.stopping, false);
   assert.equal(
     polledIdle.alpha.stage,
     "",
-    "an idle session shows no stage, even when a poll passes the old one",
+    "an idle session shows no stage, even when a read passes the old one",
   );
-  const finished = endLocalStream(setSessionBusy(initial(), "alpha", true, "x"), "alpha");
-  assert.equal(finished.alpha.busy, false, "a stream that ended on its own is idle at once");
+});
+
+const alphaBusy = (): SessionUIMap => setSessionBusy(initial(), "alpha", true, "Agent thinking");
+const turn = (id: number, kind: "agent" | "error" | "user" | "tool"): GameEvent => ({
+  id,
+  kind,
+  text: `${kind} ${id}`,
+});
+
+test("live text applies rows in order and drops a replay", () => {
+  let state = applyStreamDelta(alphaBusy(), "alpha", 5, { text: "Hel" });
+  state = applyStreamDelta(state, "alpha", 6, { text: "lo", calls: [{ index: 0, name: "run" }] });
+  assert.equal(state.alpha.live?.text, "Hello");
+  assert.deepEqual(state.alpha.live?.calls, [{ name: "run", args: "" }]);
+  assert.equal(state.alpha.deltaCursor, 6);
+  // A reconnect replays what the page already applied: nothing is added twice.
+  const replayed = applyStreamDelta(
+    applyStreamDelta(state, "alpha", 5, { text: "Hel" }),
+    "alpha",
+    6,
+    {
+      text: "lo",
+    },
+  );
+  assert.equal(replayed, state);
+  assert.equal(applyStreamStage(state, "alpha", 6, "Running command"), state);
+  const staged = applyStreamStage(state, "alpha", 7, "Running command");
+  assert.equal(staged.alpha.stage, "Running command");
+  assert.equal(staged.alpha.deltaCursor, 7);
+});
+
+test("live text of a session that is not working, or that this page does not hold, is dropped", () => {
+  const idle = initial();
+  assert.equal(applyStreamDelta(idle, "alpha", 1, { text: "stale" }), idle);
+  assert.equal(applyStreamStage(idle, "alpha", 1, "Agent thinking"), idle);
+  const working = alphaBusy();
+  assert.equal(applyStreamDelta(working, "unknown", 1, { text: "x" }), working);
+});
+
+test("a saved agent or error event clears live text only the first time this page sees it", () => {
+  const streaming = applyStreamDelta(alphaBusy(), "alpha", 1, { text: "partial" });
+  // An event this page already holds, replayed on reconnect, leaves the next message's text alone.
+  const held = {
+    ...streaming,
+    alpha: { ...streaming.alpha, events: [...streaming.alpha.events, turn(3, "agent")] },
+  };
+  const replayed = applyStreamEvent(held, "alpha", turn(3, "agent"));
+  assert.equal(replayed.alpha.live?.text, "partial");
+  // A new agent event replaces the live text, and so does a new error.
+  assert.equal(applyStreamEvent(streaming, "alpha", turn(4, "agent")).alpha.live, undefined);
+  assert.equal(applyStreamEvent(streaming, "alpha", turn(5, "error")).alpha.live, undefined);
+  // Other events leave it alone, and are merged in order.
+  const tool = applyStreamEvent(streaming, "alpha", turn(6, "tool"));
+  assert.equal(tool.alpha.live?.text, "partial");
+  assert.deepEqual(
+    tool.alpha.events.map((event) => event.id),
+    [1, 6],
+  );
+  assert.equal(applyStreamEvent(streaming, "nobody", turn(7, "agent")), streaming);
+});
+
+test("the run's state sets which sessions work and which wait for the server", () => {
+  const streaming = applyStreamDelta(alphaBusy(), "alpha", 1, { text: "partial" });
+  const waiting = applyRunSessions(streaming, [
+    { id: "alpha", busy: false, due: true },
+    { id: "beta", busy: false, due: false },
+    { id: "gone", busy: true, due: false },
+  ]);
+  assert.deepEqual(
+    [waiting.alpha.busy, waiting.alpha.due, waiting.alpha.stage, waiting.alpha.live],
+    [false, true, "", undefined],
+  );
+  assert.equal(waiting.beta, streaming.beta, "an unchanged session is the same object");
+  const claimed = applyRunSessions(waiting, [{ id: "alpha", busy: true, due: false }]);
+  assert.deepEqual([claimed.alpha.busy, claimed.alpha.due], [true, false]);
+});
+
+test("Stop ends when the run shows the session neither working nor waiting", () => {
+  const pressed = {
+    ...alphaBusy(),
+    alpha: { ...alphaBusy().alpha, stopping: true },
+  };
+  const stillWorking = applyRunSessions(pressed, [{ id: "alpha", busy: true, due: false }]);
+  assert.equal(stillWorking.alpha.stopping, true);
+  const waiting = applyRunSessions(pressed, [{ id: "alpha", busy: false, due: true }]);
+  assert.equal(
+    waiting.alpha.stopping,
+    true,
+    "a due session is still stopping until the stop lands",
+  );
+  const idle = applyRunSessions(waiting, [{ id: "alpha", busy: false, due: false }]);
+  assert.deepEqual([idle.alpha.busy, idle.alpha.due, idle.alpha.stopping], [false, false, false]);
+});
+
+test("an instruction not yet seen recorded keeps its session working against an older state", () => {
+  const sent = { ...alphaBusy(), alpha: { ...alphaBusy().alpha, unconfirmed: true } };
+  const older = applyRunSessions(sent, [{ id: "alpha", busy: false, due: false }]);
+  assert.equal(older.alpha.busy, true);
+  const recorded = applyRunSessions({ ...sent, alpha: { ...sent.alpha, unconfirmed: false } }, [
+    { id: "alpha", busy: false, due: false },
+  ]);
+  assert.equal(recorded.alpha.busy, false);
 });
 
 test("an instruction still waiting for the server stays last when a snapshot arrives", () => {

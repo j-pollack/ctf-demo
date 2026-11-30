@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import { AFTER_TOOL_TEXT, KEYWORDS } from "./agent-script";
+import { responding } from "./auto-continue";
 import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
@@ -156,7 +157,7 @@ journey("R14: the open runs are read again at most every 10 seconds", async ({ p
 });
 
 journey(
-  "R15: a response whose run was left before its headers arrived is still read to its end",
+  "R15: an instruction refused after its run was left is recorded for that run, with no echo",
   async ({ page, expectFailure }) => {
     await memberWithName(page, "r15");
     const pane = page.getByTestId("session-pane");
@@ -228,7 +229,8 @@ journey(
         0,
         "the refused instruction left no entry",
       );
-      assert.equal(await taken, 200);
+      assert.equal(await taken, 202);
+      await waitFor("the other response to end", async () => !(await responding([second])), 60_000);
       await waitIdle(pane);
       for (const run of runs) await waitForReviews(run);
     } finally {
