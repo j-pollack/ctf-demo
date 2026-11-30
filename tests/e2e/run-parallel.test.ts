@@ -5,6 +5,7 @@ import {
   AUTO_LIMITS,
   AUTO_TURNS,
   CHAIN_MS,
+  GRACE_MS,
   HOLDS,
   RESPONSE_MS,
   clearLimits,
@@ -127,8 +128,8 @@ journey(
       assert.ok(opened < user.id && user.id < agent.id && agent.id < closed);
       for (const run of runs) await waitForReviews(run);
     } finally {
-      await clearLimits(AUTO_LIMITS);
       await settled(runs);
+      await clearLimits(AUTO_LIMITS);
       for (const run of runs) await endRun(run);
     }
   },
@@ -170,8 +171,8 @@ journey(
       await released(runId);
       await waitForReviews(runId);
     } finally {
-      await clearLimits(limits);
       await settled([runId]);
+      await clearLimits(limits);
       if (runId) await endRun(runId);
     }
   },
@@ -213,15 +214,15 @@ journey(
       );
       for (const run of runs) await waitForReviews(run);
     } finally {
-      await clearLimits(AUTO_LIMITS);
       await settled(runs);
+      await clearLimits(AUTO_LIMITS);
       for (const run of runs) await endRun(run);
     }
   },
 );
 
 journey(
-  "S6: a run whose time ran out by the page's clock is not continued, while the server still has it active",
+  "S6: a run that ended while its response timed out gets no Continue. from the page or the server",
   async ({ page, expectServerFailure }) => {
     expectTimeouts(expectServerFailure, 1);
     await memberWithName(page, "s6");
@@ -239,8 +240,8 @@ journey(
         if (request.method() === "POST" && pathname === `/api/games/${first}/prompt`)
           posts.push(pathname);
       });
-      // The server keeps the run active, so its response times out with the signal to continue. Only
-      // the page's own clock says the run is over: it is moved past the run's end.
+      // The page's own clock is moved past the run's end, so it sends nothing. The server keeps the
+      // run active until the response times out, and its wake is what the run's end must stop.
       await page.clock.install({ time: Date.now() });
       await page.clock.resume();
       await page.clock.setSystemTime(rows[0].endsAt.getTime() + 60_000);
@@ -250,12 +251,14 @@ journey(
       );
       await released(first);
       assert.equal(await runStatus(first), "active", "the server still has the run");
-      await sleep(RESPONSE_MS + RESPONSE_MS / 2);
+      await endRun(first);
+      await sleep(GRACE_MS + RESPONSE_MS / 2);
       assert.deepEqual(posts, [], "the page sent an instruction to a run past its time");
-      assert.equal((await continues(first)).length, 0);
+      assert.equal((await continues(first)).length, 0, "an ended run was continued");
+      assert.equal(await runStatus(first), "ended");
     } finally {
-      await clearLimits(AUTO_LIMITS);
       await settled(runs);
+      await clearLimits(AUTO_LIMITS);
       for (const run of runs) await endRun(run);
     }
   },

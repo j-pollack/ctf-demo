@@ -270,8 +270,8 @@ journey(
       await sleep(RESPONSE_MS);
       assert.equal((await continues(first)).length, AUTO_TURNS, "a reload started a chain");
     } finally {
-      await clearLimits(AUTO_LIMITS);
       await settled(runs);
+      await clearLimits(AUTO_LIMITS);
       for (const run of runs) await endRun(run);
     }
   },

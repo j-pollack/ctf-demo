@@ -19,7 +19,6 @@ const STATUS_WORD: Record<TicketState, string> = {
   new: "Needs an instruction",
   grading: "Grading soon",
   working: "Working",
-  disconnected: "Stopped: page closed",
   waiting: "Waiting for you",
   review: "Under review",
   won: "Won",
@@ -42,10 +41,8 @@ export type RunRackProps = {
   // The open runs have been read, so a ticket without one is an ended run, not an unread one.
   loaded: boolean;
   currentId: string | null;
-  // Runs with a session responding in this page.
+  // Runs with a session responding in this page. A run the server says is responding counts too.
   workingIds: ReadonlySet<string>;
-  // Runs with a response streaming to this page. They stop when it closes.
-  streamingRuns?: number;
   // What the server last said of each kept ticket no open run lists.
   outcomes?: ReadonlyMap<string, TicketOutcome>;
   // The outcome of the run on screen from the page's own copy, which wins over the server's.
@@ -221,7 +218,7 @@ export function RunRackView(
   const byId = new Map(runs.map((run) => [run.id, run]));
   const open = ids.filter((id) => byId.has(id)).length;
   const capped = limit !== undefined && open >= limit;
-  const streaming = props.streamingRuns ?? 0;
+  const working = runs.filter((run) => run.responding || props.workingIds.has(run.id)).length;
   const empty = limit === undefined ? 1 : Math.max(0, limit - open);
   const start = (
     <button
@@ -249,14 +246,14 @@ export function RunRackView(
         <span
           className="rack-count"
           data-testid="run-rack-count"
-          data-state={streaming ? "working" : capped ? "cap" : "room"}
+          data-state={working ? "working" : capped ? "cap" : "room"}
         >
-          {streaming
-            ? `${streaming} working. ${streaming === 1 ? "It stops" : "They stop"} if this page closes.`
+          {working
+            ? `${working} working. ${working === 1 ? "It keeps" : "They keep"} working if you close this page.`
             : limit === undefined
               ? `${open} open`
               : `${open} of ${limit} open`}
-          {!streaming && capped && ". End one to start another."}
+          {!working && capped && ". End one to start another."}
         </span>
         {capped && start}
       </div>

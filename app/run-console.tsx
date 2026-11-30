@@ -47,8 +47,6 @@ export type RunConsoleProps = {
   editable: boolean;
   // A run-level action is in progress.
   busy: boolean;
-  // Sessions with a local stream that Stop can abort.
-  streamingIds: string[];
   creatingSession: boolean;
   // Sessions a run may have, for the Add session control.
   sessionLimit?: number;
@@ -323,7 +321,6 @@ export function RunConsole(props: RunConsoleProps) {
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}
-                streaming={props.streamingIds.includes(id)}
                 onFocus={() => props.onFocusSession(id)}
                 onDraftChange={(value) => pane.onDraftChange(id, value)}
                 onSystemDraftChange={(value) => pane.onSystemDraftChange(id, value)}

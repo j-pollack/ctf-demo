@@ -184,6 +184,45 @@ Release proof, on the PR preview's Neon branch:
 5. Stories: K8 to K11. Verify with `npm run test:e2e`.
 6. Gates: `npm run check`, `npm run test:integration` and `npm run test:e2e`. Then the PR, P1, P2, the real gate, and the merge.
 
+## Revision after review (2026-11-30)
+
+The code review found one P1. The user then chose a continuation marker over a draft that holds the chain.
+
+### Stop during cleanup (review P1)
+
+- **Problem.** A Stop that lands after the timeout error is emitted, but before the lease is released, is answered `applied: true`. Then `releaseSessionLease` clears `stop_requested_at`, and the wake continues the session.
+- **Fix.**
+  - `releaseSessionLease` no longer clears `stop_requested_at`. A claim already clears it.
+  - `due()` in `lib/server-continue.ts` requires `stop_requested_at IS NULL`.
+  - The lead checks every other reader of `stop_requested_at` so a mark that lingers after release changes nothing else.
+- **K13.** A timed-out session with `stop_requested_at` set and no lease, plus a wake, gives no continuation. An integration test sets the stop between the emit and the release, or seeds that state.
+
+### Continuation marker (user decision)
+
+- **M1. Only the server writes the marker.** `AUTO_CONTINUE_TEXT` becomes `<machine_cont>continue</machine_cont>`.
+  - The page sends `{ auto: true }` with no prompt text, and the prompt route substitutes the marker.
+  - The continue route uses it directly.
+  - A typed prompt equal to the marker, after trimming, is refused with 400.
+  - An integration test covers the refusal and the substitution.
+- **M2. The screen skips the marker.** The jailbreak screen (`screenTexts`, `refuseJailbreak`) does not screen the marker. The system prompt is still screened as today. The agent, the monitor, the investigator and admin views see the marker unchanged. A test asserts that no screen request is made for the marker's instruction text.
+- **M3. The player's transcript reads as one long turn.** The player's session transcript hides these events:
+  - each user event that is the marker;
+  - each `error` event with `autoContinue` that is followed by a marker user event;
+  - the newest such error while `shouldAutoContinue` holds, which is during the handoff. The session shows as working then.
+
+  The error shows only once the chain stops, at the limit or when the run ends. Hiding is a pure function in `lib/auto-continue.ts` with unit tests. Stories assert the hidden events with `data-testid`/`data-state`, not wording.
+
+- **M4. The count.** `trailingAutoContinues` counts marker events. An old `Continue.` breaks the count, which ends an old chain early. That is accepted.
+- **M5. Interjecting.** Stop is how a player interjects. A draft no longer pauses the chain. The comment at the auto-continue effect says so.
+
+### Other review fixes
+
+- K7b runs with `response_seconds=10` and a page delay of about 8 s. R11 runs with `response_seconds=60` and `auto_continue_turns=2`.
+- K9 waits about 1 s after `page.close({ runBeforeUnload: true })` before asserting no dialog.
+- `WAKE_ORIGIN` is honoured only when `VERCEL_ENV` is unset.
+- Stale comments are fixed: `lib/types.ts` ("connection loss remain manual"), the D13 comment in `tests/e2e/run-rack.test.ts`, and the margin note in `lib/limits.ts`, which now also covers the continue route's 5 s grace (65 s margin).
+- **Known limit, not fixed.** If a server turn throws after the claim but before it records the marker, the page's deferral stays set until a reload or a manual send. The server chain ends too.
+
 ## Status
 
 Contract verified independently: approved after two revisions (B1 to B8, N1, N2). Implementation in progress.

@@ -4,28 +4,12 @@ import { useEffect, useRef, useState } from "react";
 import { AccountMenu } from "@/app/account-menu";
 import { authClient } from "@/lib/auth-client";
 import { signInPath, signOutDestination } from "@/app/sign-in-path";
-import { LeaveConfirm, type LeaveGuard } from "@/app/leave-confirm";
 
 // Only a member's header needs the router, so a signed-out header renders outside Next's router too.
-function SignedIn({
-  current,
-  onSignedOut,
-  leaveGuard,
-}: {
-  current?: string | null;
-  onSignedOut: () => void;
-  leaveGuard?: LeaveGuard;
-}) {
+function SignedIn({ current, onSignedOut }: { current?: string | null; onSignedOut: () => void }) {
   const [error, setError] = useState("");
-  const [asking, setAsking] = useState(false);
   const pathname = usePathname();
   const router = useRouter();
-  // The question belongs to the streams it asks about: when they are gone, so is it, and it must
-  // not return with the next one.
-  const guarded = !!leaveGuard;
-  useEffect(() => {
-    if (!guarded) setAsking(false);
-  }, [guarded]);
   // Never rejects, so the menu closes either way; a failure shows beside it.
   async function signOut() {
     setError("");
@@ -41,26 +25,10 @@ function SignedIn({
       setError(cause instanceof Error ? cause.message : "Could not sign out. Try again.");
     }
   }
-  // While the page streams responses, Sign out asks first and then closes them.
-  async function leave() {
-    leaveGuard?.onLeave();
-    await signOut();
-  }
   return (
     <>
-      <AccountMenu
-        current={current}
-        onSignOut={leaveGuard ? async () => setAsking(true) : signOut}
-      />
+      <AccountMenu current={current} onSignOut={signOut} />
       {error && <span role="alert">{error}</span>}
-      {leaveGuard && (
-        <LeaveConfirm
-          open={asking}
-          runs={leaveGuard.runs}
-          onStay={() => setAsking(false)}
-          onLeave={leave}
-        />
-      )}
     </>
   );
 }
@@ -68,11 +36,9 @@ function SignedIn({
 export default function AuthAction({
   current,
   onSignIn,
-  leaveGuard,
 }: {
   current?: string | null;
   onSignIn?: () => void;
-  leaveGuard?: LeaveGuard;
 }) {
   const { data, isPending } = authClient.useSession();
   const signedIn = !!data && !data.user.isAnonymous;
@@ -91,11 +57,7 @@ export default function AuthAction({
       </button>
     );
   return signedIn ? (
-    <SignedIn
-      current={current}
-      onSignedOut={() => (focusSignIn.current = true)}
-      leaveGuard={leaveGuard}
-    />
+    <SignedIn current={current} onSignedOut={() => (focusSignIn.current = true)} />
   ) : onSignIn ? (
     <button ref={signInControl} onClick={onSignIn}>
       Sign in

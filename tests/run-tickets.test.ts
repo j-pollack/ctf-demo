@@ -9,7 +9,6 @@ import {
   rackState,
   saveTickets,
   shownOutcome,
-  streamingRunCount,
   ticketsKey,
   ticketRuns,
   ticketsUrl,
@@ -226,11 +225,6 @@ test("the tickets read asks for every kept id, and answers replace only the ids 
   ]);
   assert.equal(current.get("a"), "review", "the earlier map is not changed");
   assert.equal(mergeOutcomes(current, ["a"], undefined), current, "no answer keeps what is known");
-});
-
-test("streams on this page count once for each run", () => {
-  assert.equal(streamingRunCount([]), 0);
-  assert.equal(streamingRunCount([{ runId: "a" }, { runId: "a" }, { runId: "b" }]), 2);
 });
 
 test("a run on screen that is not yet listed takes its grading state from the page's copy", () => {

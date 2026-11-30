@@ -35,7 +35,6 @@ const render = (session: SessionSummary, view: SessionUIState | undefined, extra
       rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
       runMinutes: 30,
       disabled: false,
-      streaming: false,
       onFocus: noop,
       onDraftChange: noop,
       onSystemDraftChange: noop,
@@ -104,15 +103,11 @@ test("each pane shows its own session's turn count", () => {
 });
 
 test("a busy pane keeps its draft editable, with Stop in place of Send, beside a usable sibling", () => {
-  const busy = render(
-    summary("a", 1, 1),
-    {
-      ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
-      busy: true,
-      draft: "first",
-    },
-    { streaming: true },
-  );
+  const busy = render(summary("a", 1, 1), {
+    ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
+    busy: true,
+    draft: "first",
+  });
   const idle = render(summary("b", 2, 1), {
     ...createSessionUIState({ runId: "run-1", id: "b", events: [] }),
     draft: "second",
@@ -262,7 +257,7 @@ test("a busy session this page does not stream shows Stop and that the agent is 
   assert.doesNotMatch(html, />Send<\/button>/);
 });
 
-test("after Stop without a local stream the pane shows Stopping until the session is idle", () => {
+test("after Stop the pane shows Stopping until the session is idle, whether or not it holds the stream", () => {
   const stopping = {
     ...createSessionUIState({ runId: "run-1", id: "a", events: [] }),
     busy: true,
@@ -271,11 +266,6 @@ test("after Stop without a local stream the pane shows Stopping until the sessio
   const html = render(summary("a", 1, 1), stopping);
   assert.match(html, /<button type="button" disabled="">Stopping…<\/button>/);
   assert.doesNotMatch(html, />Stop<\/button>|>Send<\/button>/);
-  // With a local stream, Stop aborts it at once and stays available.
-  assert.match(
-    render(summary("a", 1, 1), stopping, { streaming: true }),
-    /<button type="button">Stop<\/button>/,
-  );
   const idle = render(summary("a", 1, 1), { ...stopping, busy: false });
   assert.match(idle, />Send<\/button>/);
   assert.doesNotMatch(idle, /Stopping|Agent working/);

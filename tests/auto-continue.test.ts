@@ -3,6 +3,7 @@ import test from "node:test";
 import type { GameEvent, PublicGame } from "../lib/types";
 import {
   AUTO_CONTINUE_TEXT,
+  isDeferred,
   shouldAutoContinue,
   trailingAutoContinues,
 } from "../lib/auto-continue";
@@ -104,4 +105,24 @@ test("the rule reads the newest user or error event, past tool and monitor event
   assert.equal(shouldAutoContinue(run([user, timeout(2), tool, failure]), 0, MAX), false);
   // Only monitor and tool events: no instruction or error to follow.
   assert.equal(shouldAutoContinue(run([monitor, tool]), 0, MAX), false);
+});
+
+test("K7b: a lost race defers the automatic send for that turn only", () => {
+  const first = [said(1, "go"), timeout(2)];
+  // The refused send recorded the id of the newest user or error event.
+  const deferredId = 2;
+  assert.equal(isDeferred(deferredId, first), true);
+  // A review or a tool event after the timeout is not a new turn.
+  const later: GameEvent[] = [
+    ...first,
+    { id: 3, kind: "monitor", text: "Reviewed." },
+    { id: 4, kind: "tool", text: "output" },
+  ];
+  assert.equal(isDeferred(deferredId, later), true);
+  // The server's own continue and its next timeout are new turns, so the page drives again.
+  assert.equal(isDeferred(deferredId, [...first, said(5, "Continue.")]), false);
+  assert.equal(isDeferred(deferredId, [...first, said(5, "Continue."), timeout(6)]), false);
+  // Nothing was deferred, or there is no turn to compare.
+  assert.equal(isDeferred(undefined, first), false);
+  assert.equal(isDeferred(deferredId, []), false);
 });

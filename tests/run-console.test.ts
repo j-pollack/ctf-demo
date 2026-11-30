@@ -23,7 +23,6 @@ const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConso
   seen: {},
   editable: game.status === "active",
   busy: false,
-  streamingIds: [],
   creatingSession: false,
   runMinutes: 30,
   pendingOrdinal: null,

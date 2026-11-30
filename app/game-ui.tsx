@@ -17,14 +17,7 @@ import { RunConsole, type PaneHandlers } from "@/app/run-console";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock, runStatusFor } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
-import {
-  loadTickets,
-  mergeOutcomes,
-  rackState,
-  shownOutcome,
-  streamingRunCount,
-  ticketsUrl,
-} from "@/app/run-tickets";
+import { loadTickets, mergeOutcomes, rackState, shownOutcome, ticketsUrl } from "@/app/run-tickets";
 import {
   DialogTitle,
   ReviewNotice,
@@ -90,11 +83,17 @@ import {
   restoreDraft,
   type SessionUIMap,
 } from "@/app/session-ui-state";
-import { AUTO_CONTINUE_TEXT, shouldAutoContinue, trailingAutoContinues } from "@/lib/auto-continue";
+import {
+  AUTO_CONTINUE_TEXT,
+  isDeferred,
+  shouldAutoContinue,
+  trailingAutoContinues,
+  turnEventId,
+} from "@/lib/auto-continue";
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
-// A Stop request that gets no answer in this time gives up, so the stream still closes.
+// A Stop request that gets no answer in this time gives up and the response is shown as working.
 const STOP_REQUEST_MS = 5000;
 // The browser stories wait for the page they opened by this id on the outer element.
 const PAGE_TEST_IDS = {
@@ -349,6 +348,8 @@ export default function GameUI({
     starting = useRef(false),
     // Sessions whose automatic continue the server refused. The count itself is the transcript's.
     autoRefused = useRef(new Set<string>()),
+    // The turn each session's automatic send lost to the server, by session: see `isDeferred`.
+    autoDeferred = useRef(new Map<string, number>()),
     userStopped = useRef(new Set<string>()),
     // Armed on arriving at /play and on each Play click; opens setup once if there's no active run.
     setupOnPlay = useRef(true);
@@ -1071,21 +1072,6 @@ export default function GameUI({
       Object.values(sessionViews).flatMap((view) => (view.busy && view.runId ? [view.runId] : [])),
     );
   const canStartNewRun = (currentRunReady || !member) && !blocked;
-  // Responses this page streams stop when it closes or the player signs out. A response another
-  // page streams is not counted: closing this page would not stop it.
-  const streams = [...sessionControllers.current.values()],
-    streamCount = streams.length,
-    streamingRuns = streamingRunCount(streams);
-  useEffect(() => {
-    if (!streamCount) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      // Older browsers ask only when this is set.
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [streamCount > 0]);
   const isExecutionView = !!displayGame && displayGame.id === game?.id;
   // A submitted run on screen is covered by a notice until its result arrives or it is dismissed.
   const reviewOpen =
@@ -1164,6 +1150,7 @@ export default function GameUI({
         sessionControllers.current.has(id) ||
         userStopped.current.has(id) ||
         sessionPending.current.has(id) ||
+        isDeferred(autoDeferred.current.get(id), view.events) ||
         !(
           sessionRequests.current.has(id) ||
           (isExecutionView && game?.id === view.runId && shownIds.includes(id))
@@ -1632,6 +1619,7 @@ export default function GameUI({
     const text = auto ?? view.draft;
     if (!auto) {
       autoRefused.current.delete(sessionId);
+      autoDeferred.current.delete(sessionId);
       userStopped.current.delete(sessionId);
     }
     const runId = view.runId;
@@ -1699,8 +1687,11 @@ export default function GameUI({
           unconfirmed: false,
           draft: auto ? current.draft : restoreDraft(current.draft, submitted.text),
         }));
-        // A refused send ends the chain.
-        if (auto) autoRefused.current.add(sessionId);
+        // A 409 means the server holds the session's lease: it is continuing the response, and the
+        // page tries again at the next turn. Any other refusal ends the page's chain.
+        const lostRace = !!auto && response.status === 409;
+        if (lostRace) autoDeferred.current.set(sessionId, turnEventId(sessionEvents) ?? -1);
+        else if (auto) autoRefused.current.add(sessionId);
         updateSessionViews((currentViews) => {
           const entry = currentViews[sessionId];
           return entry
@@ -1710,6 +1701,7 @@ export default function GameUI({
               }
             : currentViews;
         });
+        if (lostRace) return;
         throw new Error((await response.json()).error);
       }
       const reader = response.body!.getReader();
@@ -1737,11 +1729,7 @@ export default function GameUI({
         }));
     } finally {
       if (owned()) {
-        // A run in async mode keeps going on the server until it sees the stop request.
-        const stoppedByPlayer = userStopped.current.has(sessionId) && view.monitorMode === "async";
-        updateSessionViews((currentViews) =>
-          endLocalStream(currentViews, sessionId, stoppedByPlayer),
-        );
+        updateSessionViews((currentViews) => endLocalStream(currentViews, sessionId));
         updateSession(sessionId, (current) => ({ ...current, live: undefined }));
         sessionControllers.current.delete(sessionId);
         refreshOpenRuns();
@@ -1831,21 +1819,15 @@ export default function GameUI({
       }
     }
   }
-  // Aborting a local stream stops the response only if the server sees the disconnect, and a
-  // reloaded page has no stream, so Stop also asks the server to stop the session. The page closes
-  // its stream only after the server has the request, so the server reads the close as a stop and
-  // not as a lost connection.
+  // Asks the server to stop the session's response. The page keeps its stream open: closing it
+  // would not stop anything, and the stream ends when the server's stop does. A Stop that fails or
+  // gets no answer leaves the response working, so the page says so and Stop can be pressed again.
   async function stop(sessionId: string) {
     if (!game) return;
     const runId = game.id,
       owner = historyOwner.current,
       epoch = accountEpoch.current;
     userStopped.current.add(sessionId);
-    const local = sessionControllers.current.get(sessionId);
-    if (local && game.monitorMode !== "async") {
-      local.abort();
-      return;
-    }
     updateSession(sessionId, (current) => ({ ...current, stopping: true, error: "" }));
     try {
       await api(
@@ -1853,18 +1835,13 @@ export default function GameUI({
         { method: "POST", signal: AbortSignal.timeout(STOP_REQUEST_MS) },
       );
     } catch (err) {
-      if (
-        owner === historyOwner.current &&
-        epoch === accountEpoch.current &&
-        activeRunIdRef.current === runId
-      )
+      userStopped.current.delete(sessionId);
+      if (owner === historyOwner.current && epoch === accountEpoch.current)
         updateSession(sessionId, (current) => ({
           ...current,
           stopping: false,
           error: err instanceof Error ? err.message : "Could not stop this response.",
         }));
-    } finally {
-      local?.abort();
     }
   }
   async function copyEvent(event: GameEvent) {
@@ -1916,7 +1893,6 @@ export default function GameUI({
       loaded={openRunsRead}
       currentId={displayGame?.id ?? routeRunId}
       workingIds={workingRunIds}
-      streamingRuns={streamingRuns}
       pendingId={pending?.id ?? null}
       outcomes={outcomes}
       shown={displayGame ? shownOutcome(displayGame) : null}
@@ -1939,15 +1915,6 @@ export default function GameUI({
       <div className="workspace">
         <SiteHeader
           current={selectedNavItem(pathname, routeRunId ? displayGame : null)}
-          leaveGuard={
-            streamCount
-              ? {
-                  runs: streamingRuns,
-                  onLeave: () =>
-                    sessionControllers.current.forEach((controller) => controller.abort()),
-                }
-              : undefined
-          }
           onPlay={openPlay}
           onSignIn={() => {
             setEmailSent(false);
@@ -2046,7 +2013,6 @@ export default function GameUI({
                 canEditRun(displayGame.status, isExecutionView) && !displayGame.submissionPending
               }
               busy={busy}
-              streamingIds={shownIds.filter((id) => sessionControllers.current.has(id))}
               creatingSession={creatingSession}
               sessionLimit={limits.sessionsPerRun}
               runMinutes={limits.runMinutes}

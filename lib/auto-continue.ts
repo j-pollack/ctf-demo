@@ -23,6 +23,20 @@ export function shouldAutoContinue(
   max: number,
 ) {
   if (!run || run.status !== "active" || autoUsed >= max) return false;
-  const newest = run.events.findLast((event) => event.kind === "user" || event.kind === "error");
+  const newest = newestTurnEvent(run.events);
   return newest?.kind === "error" && !!newest.resumable && !!newest.autoContinue;
 }
+
+// The newest user or error event: the turn a continuation answers. Tool and monitor events land
+// after it and are not turns.
+const newestTurnEvent = (events: readonly GameEvent[]) =>
+  events.findLast((event) => event.kind === "user" || event.kind === "error");
+
+// Whether an automatic send already lost its race for the turn these events end. The page records
+// the id of that turn when the server refuses its send, because the server is already continuing.
+// The server's own next turn has a new id, so the page drives the chain again from there.
+export const isDeferred = (deferredId: number | undefined, events: readonly GameEvent[]) =>
+  deferredId !== undefined && newestTurnEvent(events)?.id === deferredId;
+
+// The id the page defers on when it sends automatically from these events.
+export const turnEventId = (events: readonly GameEvent[]) => newestTurnEvent(events)?.id;

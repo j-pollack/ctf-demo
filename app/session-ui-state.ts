@@ -203,12 +203,10 @@ const replacesOptimistic = (held: GameEvent, event: GameEvent) =>
   event.kind === "user" &&
   (event.refused || held.text === event.text);
 
-// A local stream has ended. If the player stopped it, the server may still be finishing the
-// response, so the session stays busy and stopping until a snapshot from the server says it is idle.
-export const endLocalStream = (state: SessionUIMap, id: string, stoppedByPlayer: boolean) =>
-  stoppedByPlayer
-    ? setSessionBusy(state, id, true, "Stopping")
-    : setSessionBusy(state, id, false, "");
+// A local stream has ended: the server finished the response, after a Stop or on its own, so the
+// session is idle. A page that streams nothing waits for a snapshot to say so instead.
+export const endLocalStream = (state: SessionUIMap, id: string) =>
+  setSessionBusy(state, id, false, "");
 
 // Persisted events in id order. An instruction still waiting for the server (a negative id) is
 // the newest thing in the session, so it goes last.
