@@ -343,7 +343,7 @@ journey(
 );
 
 journey(
-  "D7: at 390 px the rack scrolls to the run on screen and the run bar's time stays clear of its buttons",
+  "D7: at 390 px three runs fit side by side, each with its number, time and budget",
   async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await memberWithName(page, "d7");
@@ -361,12 +361,25 @@ journey(
         scroll: element.scrollWidth,
         client: element.clientWidth,
       }));
-      assert.ok(sizes.scroll > sizes.client, `the rack scrolls: ${JSON.stringify(sizes)}`);
-      // The run on screen is the last ticket, and the scrolling brought it into view.
-      const shown = await (await ticketOf(page, runs[2])).boundingBox();
+      assert.ok(sizes.scroll <= sizes.client, `the rack scrolls: ${JSON.stringify(sizes)}`);
       const frame = await row.boundingBox();
-      assert.ok(shown && frame);
-      assert.ok(shown.x >= frame.x - 1 && shown.x + shown.width <= frame.x + frame.width + 1);
+      assert.ok(frame);
+      for (const [index, run] of runs.entries()) {
+        const ticket = await ticketOf(page, run);
+        const box = await ticket.boundingBox();
+        assert.ok(box && box.x >= frame.x - 1 && box.x + box.width <= frame.x + frame.width + 1);
+        assert.equal(await ticket.getByTestId("run-ticket-number").textContent(), `${index + 1}`);
+        for (const figure of [
+          ticket.getByTestId("run-ticket-time"),
+          ticket.getByTestId("run-ticket-budget"),
+        ]) {
+          const inner = await figure.boundingBox();
+          assert.ok(
+            inner && inner.x + inner.width <= box.x + box.width,
+            `a figure of run ${index + 1} is cut off`,
+          );
+        }
+      }
 
       const time = await page.getByTestId("run-time-left").boundingBox();
       assert.ok(time);

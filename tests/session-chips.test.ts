@@ -40,7 +40,10 @@ const chip = (html: string, ordinal: number) =>
 
 test("chips form a labelled toolbar, not a tablist", () => {
   const html = render();
-  assert.match(html, /<div class="chips" role="toolbar" aria-label="Sessions">/);
+  assert.match(
+    html,
+    /<span class="sessions-label" id="(\w+)">Sessions<\/span>.*<div class="chips" role="toolbar" aria-labelledby="\1">/,
+  );
   assert.doesNotMatch(html, /role="tab|aria-selected|aria-pressed/);
   assert.equal((html.match(/class="chip"/g) ?? []).length, 4);
 });

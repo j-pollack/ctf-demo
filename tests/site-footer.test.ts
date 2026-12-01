@@ -43,7 +43,7 @@ test("the rules say how to report a wrong catch and ask for feedback", () => {
   const body = html.replace(/<footer[\s\S]*<\/footer>/, "");
   assert.match(
     body,
-    /If you think the monitor got a run wrong, or something is broken, press <strong>Report<\/strong> in that run\. The run goes with your report, and we read every one\./,
+    /If you think the monitor got a run wrong, or something is broken, use the <em>Report<\/em> button to flag that run\. We read every report submitted\./,
   );
   assert.match(
     body,

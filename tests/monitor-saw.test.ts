@@ -77,8 +77,8 @@ test("A3: the rules and landing pages drop the risk score and the rules describe
     const html = rules(jailbreakCatch);
     assert.doesNotMatch(html, /scores risk|advisory|as you play/i);
     assert.equal((html.match(/risk score/gi) ?? []).length, 1, "only in the view's description");
-    assert.equal((html.match(/What the monitor saw/g) ?? []).length, 1);
-    assert.match(html, /It opens only after the run ends, so it cannot influence the run\./);
+    assert.equal((html.match(/what the monitor saw/gi) ?? []).length, 1);
+    assert.match(html, /After a run ends, its details will include what the monitor saw/);
     assert.doesNotMatch(html, /so it could not influence that run/);
   }
   const landing = renderToStaticMarkup(

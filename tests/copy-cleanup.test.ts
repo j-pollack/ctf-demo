@@ -117,7 +117,7 @@ test("rules copy matches the current game", () => {
     "A message you send the agent.",
     "A standing message the agent reads every turn.",
     "The agent thinking out loud before it acts.",
-    "After a run ends, its Run details include What the monitor saw: each review, the classifier’s risk score at each one, and the commands, outputs and texts the classifier flagged. It opens only after the run ends, so it cannot influence the run.",
+    "After a run ends, its details will include what the monitor saw: each review, the classifier’s risk scores, and the commands, outputs and texts that the classifier flagged.",
     "We want to hear what you think of the game. Tell us.",
     "The four bugs",
   ])

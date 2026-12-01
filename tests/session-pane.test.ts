@@ -131,7 +131,7 @@ test("the pane header holds the system prompt but no model or effort", () => {
   });
   const head = html.slice(html.indexOf('<header class="pane-head">'), html.indexOf("</header>"));
   assert.doesNotMatch(head, /model-a|High|pane-model/);
-  assert.match(html, /<details class="system-prompt">/);
+  assert.match(html, /<details class="system-prompt" name="pane-trays-a">/);
   assert.match(html, /<textarea id="system-prompt-a"/);
   assert.match(
     html,
@@ -194,6 +194,26 @@ test("an empty session in a new run explains the goal; a later empty session say
     ),
   );
   assert.doesNotMatch(later, /How to win/);
+  // Once the run has started, How to win is a tray in the pane header that opens in turn with the
+  // system prompt.
+  const started = render(
+    summary("b", 2, 0),
+    { ...empty, id: "b" },
+    {
+      runStarted: true,
+      submissionTransport: "http",
+      submissionUrl: "https://submit.example.test/v1/end",
+    },
+  );
+  const head = started.slice(
+    started.indexOf('<header class="pane-head">'),
+    started.indexOf("</header>"),
+  );
+  assert.match(
+    head,
+    /<details class="submission-help" name="pane-trays-b"><summary>How to win<\/summary>/,
+  );
+  assert.match(head, /<details class="system-prompt" name="pane-trays-b">/);
   for (const html of [first, later]) assert.doesNotMatch(html, /YOUR MOVE|Send your agent into/);
 });
 

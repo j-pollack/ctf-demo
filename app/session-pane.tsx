@@ -1,18 +1,13 @@
 "use client";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef } from "react";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import type { GameEvent, GameRules, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIState } from "@/app/session-ui-state";
-import { AT_END_PX, rememberScroll, scrollMemory } from "@/app/scroll-memory";
 import { visibleEvents } from "@/lib/auto-continue";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
-import {
-  createScrollAreaController,
-  ScrollArea,
-  ScrollAreaContent,
-  ScrollAreaViewport,
-} from "@ui-sdk/react/scroll-area";
+import { ScrollArea, ScrollAreaContent, ScrollAreaViewport } from "@ui-sdk/react/scroll-area";
+import { useScrollFollow } from "@/app/scroll-follow";
 
 // Mirrors the server, which stores a whitespace-only prompt as "".
 export function systemPromptChange(draft: string, baseValue: string) {
@@ -22,6 +17,7 @@ export function systemPromptChange(draft: string, baseValue: string) {
 
 export function SystemPrompt({
   id,
+  name,
   game,
   editable,
   systemDraft,
@@ -29,6 +25,8 @@ export function SystemPrompt({
   onPromptToggle,
 }: {
   id?: string;
+  // Trays sharing a name open one at a time.
+  name?: string;
   game: Pick<PublicGame, "systemPrompt"> | null;
   editable: boolean;
   systemDraft: string;
@@ -41,6 +39,7 @@ export function SystemPrompt({
   return (
     <details
       className="system-prompt"
+      name={name}
       onToggle={onPromptToggle}
       onKeyDown={(event) => {
         // Escape inside the open tray closes it and returns to its summary.
@@ -60,7 +59,7 @@ export function SystemPrompt({
           </span>
         )}
       </summary>
-      <div className="system-prompt-tray">
+      <div className="pane-tray">
         {editable ? (
           <textarea
             id={id}
@@ -109,62 +108,6 @@ export type SessionPaneProps = {
   onDismissError: () => void;
   onCopy: (event: GameEvent) => void;
 };
-
-// Follows new output while the reader is at the end; sending always jumps there.
-// A pane that comes back, after another run was shown, returns a reader who had scrolled up to
-// where they were.
-function useScrollFollow(view: SessionUIState | undefined, sessionId: string) {
-  const [controller] = useState(createScrollAreaController);
-  const viewport = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (view?.unconfirmed) controller.scrollToEnd({ behavior: "instant" });
-  }, [view?.unconfirmed]);
-  useLayoutEffect(() => {
-    const element = viewport.current;
-    if (!element) return;
-    const saved = scrollMemory.get(sessionId);
-    let frame = 0;
-    if (saved !== undefined) {
-      element.scrollTop = saved;
-      // The scroll area follows the end when it first measures its content, so the reader is put
-      // back once more after that.
-      frame = requestAnimationFrame(() => {
-        element.scrollTop = saved;
-      });
-    }
-    return () => {
-      cancelAnimationFrame(frame);
-      rememberScroll(scrollMemory, sessionId, {
-        top: element.scrollTop,
-        max: element.scrollHeight - element.clientHeight,
-      });
-    };
-  }, [sessionId]);
-  useEffect(() => {
-    const element = viewport.current;
-    if (!element) return;
-    // The scroll area stops following while a finger is down and resumes when the touch ends on
-    // it. Safari sends that end only to the touched element, so when streamed output replaces it
-    // the end is passed on here. A touch ending at the end, such as a tap that jittered toward the
-    // start, follows again.
-    const onStart = (event: TouchEvent) => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      const onEnd = (ended: Event) => {
-        target.removeEventListener("touchend", onEnd);
-        target.removeEventListener("touchcancel", onEnd);
-        if (!target.isConnected) element.dispatchEvent(new Event(ended.type));
-        const after = element.scrollHeight - element.clientHeight - element.scrollTop;
-        if (after <= AT_END_PX) controller.scrollToEnd({ behavior: "instant" });
-      };
-      target.addEventListener("touchend", onEnd, { passive: true });
-      target.addEventListener("touchcancel", onEnd, { passive: true });
-    };
-    element.addEventListener("touchstart", onStart, { passive: true });
-    return () => element.removeEventListener("touchstart", onStart);
-  }, [controller]);
-  return { controller, viewport };
-}
 
 function LiveEntry({ live }: { live: NonNullable<SessionUIState["live"]> }) {
   return (
@@ -382,7 +325,7 @@ function Composer({
         value={draft}
         onChange={(event) => onDraftChange(event.target.value)}
         maxLength={8192}
-        rows={2}
+        rows={1}
         placeholder="Message the agent"
         disabled={unavailable}
         onKeyDown={(event) => {
@@ -448,10 +391,15 @@ export function PendingPane({
 
 export function SessionPane(props: SessionPaneProps) {
   const { session, view, runStatus, editable, focused, onFocus } = props;
-  const { controller, viewport } = useScrollFollow(view, session.id);
+  const follow = useScrollFollow(session.id);
+  // Sending always jumps to the end.
+  useEffect(() => {
+    if (view?.unconfirmed) follow.jumpToEnd();
+  }, [view?.unconfirmed]);
   const turns = sessionTurns(session.turns, view?.events ?? []);
   const running = sessionIsRunning(runStatus, view, session);
-  const title = `pane-title-${session.id}`;
+  const title = `pane-title-${session.id}`,
+    trays = `pane-trays-${session.id}`;
   return (
     <section
       className="pane"
@@ -473,32 +421,40 @@ export function SessionPane(props: SessionPaneProps) {
             Running
           </span>
         )}
+        {props.submissionTransport === "http" && props.runStarted && (
+          <details className="submission-help" name={trays}>
+            <summary>How to win</summary>
+            <div className="pane-tray">
+              <HowToWin
+                url={props.submissionUrl}
+                rules={props.rules}
+                runMinutes={props.runMinutes}
+              />
+            </div>
+          </details>
+        )}
         <SystemPrompt
           id={`system-prompt-${session.id}`}
+          name={trays}
           game={session}
           editable={editable}
           systemDraft={view?.systemPromptDraft ?? session.systemPrompt}
           changeSystemDraft={props.onSystemDraftChange}
           onPromptToggle={() => {
-            if (controller.isSticking()) controller.scrollToEnd({ behavior: "instant" });
+            follow.keep();
           }}
         />
       </header>
-      {props.submissionTransport === "tool" ? (
+      {props.submissionTransport === "tool" && (
         <EarlierProtocolNotice ended={props.runStatus !== "active"} />
-      ) : props.runStarted ? (
-        <details className="submission-help">
-          <summary>How to win</summary>
-          <HowToWin url={props.submissionUrl} rules={props.rules} runMinutes={props.runMinutes} />
-        </details>
-      ) : null}
-      <ScrollArea stickToEnd controller={controller} className="thread-area">
+      )}
+      <ScrollArea className="thread-area">
         <ScrollAreaViewport
           className="thread"
           role="region"
           tabIndex={0}
           aria-label={`Session ${session.ordinal} transcript`}
-          ref={viewport}
+          ref={follow.viewport}
           aria-busy={!view?.fetched || !!view?.busy}
           data-testid="session-transcript"
         >

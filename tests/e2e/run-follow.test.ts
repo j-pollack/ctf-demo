@@ -102,3 +102,59 @@ journey(
     }
   },
 );
+
+// The position moves when the transcript shrinks, as when a streamed reply gives way to its shorter
+// final entry. When the next output lands in the same frame, the reader must still be following.
+journey(
+  "a phone reader at the end keeps following when the transcript shrinks and then grows",
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await memberWithName(page, "shrink");
+    const runId = await startRun(page);
+    try {
+      const pane = page.getByTestId("session-pane");
+      const transcript = pane.getByTestId("session-transcript");
+      const overflows = () =>
+        transcript.evaluate((element) => element.scrollHeight > element.clientHeight * 1.5);
+      do await runScripted(pane, "list");
+      while (!(await overflows()));
+      await waitFor("the reader to be at the end", async () => (await fromEnd(page)) <= AT_END_PX);
+      for (let round = 0; round < 3; round++) {
+        // Output arrives, shrinks, and grows again in the next task. No inner named functions:
+        // the bundler would wrap them in a helper the page lacks.
+        await transcript.evaluate(
+          (element) =>
+            new Promise<void>((done) => {
+              const content = element.firstElementChild!;
+              const blocks = [300, 300, 400].map((height) => {
+                const div = document.createElement("div");
+                div.dataset.injected = "";
+                div.style.height = `${height}px`;
+                return div;
+              });
+              content.append(blocks[0], blocks[1]);
+              setTimeout(() => {
+                blocks[0].remove();
+                blocks[1].remove();
+                setTimeout(() => {
+                  content.append(blocks[2]);
+                  done();
+                }, 0);
+              }, 300);
+            }),
+        );
+        await waitFor(
+          `the transcript to follow the output in round ${round + 1}`,
+          async () => (await fromEnd(page)) <= AT_END_PX,
+        );
+        await transcript.evaluate((element) =>
+          element.querySelectorAll("[data-injected]").forEach((div) => div.remove()),
+        );
+      }
+      await waitIdle(pane);
+      await waitForReviews(runId);
+    } finally {
+      await endRun(runId);
+    }
+  },
+);
