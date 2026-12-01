@@ -244,6 +244,7 @@ test("storage adapter maps every valid negative to coverage", () => {
     forcedDecision: false,
     continuations: 0,
     readConfirmation: null,
+    parts: 1,
   };
   assert.equal(detectorToReviewDecision(base).verdict, "allow");
   assert.equal(

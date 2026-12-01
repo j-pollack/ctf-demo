@@ -21,7 +21,12 @@ function log(event: string, fields: Record<string, unknown>) {
 const fresh = (wire: WireMessage[], from: number) =>
   wire.slice(from).filter((message) => message.role !== "assistant");
 
-export function createTranscriptRecorder(ids: { reviewId: string; gameId: string; model: string }) {
+export function createTranscriptRecorder(ids: {
+  reviewId: string;
+  gameId: string;
+  model: string;
+  seqOffset?: number;
+}) {
   let chain: Promise<void> = Promise.resolve();
   let stored = 0;
   let last = 0;
@@ -42,7 +47,8 @@ export function createTranscriptRecorder(ids: { reviewId: string; gameId: string
   };
   const wire = (messages: readonly Message[]) => providerTranscript([...messages], ids.model);
   return {
-    dispatched(seq: number, messages: readonly Message[], forced: ForceCause | undefined) {
+    dispatched(call: number, messages: readonly Message[], forced: ForceCause | undefined) {
+      const seq = call + (ids.seqOffset ?? 0);
       const request = wire(messages);
       const delta = fresh(request.messages, stored);
       stored = request.messages.length;
@@ -58,7 +64,7 @@ export function createTranscriptRecorder(ids: { reviewId: string; gameId: string
           ids.gameId,
           seq,
           tools.map((tool) => tool.function.name),
-          seq === 1 ? JSON.stringify(tools) : null,
+          call === 1 ? JSON.stringify(tools) : null,
           forced ?? null,
           JSON.stringify(delta),
         ],

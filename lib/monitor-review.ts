@@ -24,6 +24,7 @@ export type RunMonitorReviewInput = {
   target: MonitorTarget;
   riskSignals: ClassifierRiskSignals;
   signal: AbortSignal;
+  final?: boolean;
   deadlineAt?: number;
   // Shortens the idle bound of the review's requests; tests only.
   streamIdleMs?: number;

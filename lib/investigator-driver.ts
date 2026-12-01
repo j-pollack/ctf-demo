@@ -32,6 +32,7 @@ import {
 import { investigatorRoute } from "./flag-read-policy";
 import { createTranscriptRecorder } from "./investigator-transcript";
 import {
+  CONTEXT_RESERVE_BYTES,
   FORCE_DECISION_REMAINING_MS,
   finalRequestNotice,
   forceCause,
@@ -56,7 +57,12 @@ export const investigatorForcedOf = (error: unknown) => factsOf(error)?.forced ?
 // How many of a failed review's responses were cut off at the output limit.
 export const investigatorContinuationsOf = (error: unknown) => factsOf(error)?.continuations ?? 0;
 
-function withCalls(error: unknown, calls: number, forced: boolean, continuations: number) {
+export function withInvestigatorFailureFacts<E>(
+  error: E,
+  calls: number,
+  forced: boolean,
+  continuations: number,
+) {
   if (typeof error === "object" && error !== null)
     failureFacts.set(error, { calls, forced, continuations });
   return error;
@@ -185,6 +191,18 @@ function abortedStream(model: Model<Api>) {
   return stream;
 }
 
+function contextBytes(messages: Message[], modelId: string) {
+  return Buffer.byteLength(JSON.stringify(providerTranscript(messages, modelId)), "utf8");
+}
+
+export function investigatorContextRoom(
+  messages: Message[],
+  modelId: string,
+  maxContextBytes: number,
+) {
+  return maxContextBytes - CONTEXT_RESERVE_BYTES - contextBytes(messages, modelId);
+}
+
 export function guardInvestigatorStream(
   dispatch: ReturnType<typeof agentStream>,
   options: {
@@ -204,10 +222,7 @@ export function guardInvestigatorStream(
     streamOptions?: { signal?: AbortSignal },
   ) => {
     if (options.signal.aborted || options.isStopped()) return abortedStream(model);
-    const bytes = Buffer.byteLength(
-      JSON.stringify(providerTranscript(context.messages, model.id)),
-      "utf8",
-    );
+    const bytes = contextBytes(context.messages, model.id);
     if (options.maxContextBytes !== undefined && bytes > options.maxContextBytes) {
       options.onContextLimit?.(bytes, options.maxContextBytes);
       return abortedStream(model);
@@ -232,6 +247,15 @@ type InvestigatorSetup = {
   dispose?: () => Promise<void>;
 };
 
+type InvestigationProgress = {
+  calls: number;
+  retrievalCalls: number;
+  initialEvidenceCount: number;
+  retrievedRefs: string[];
+  forcedDecision: boolean;
+  continuations: number;
+};
+
 export async function runInvestigatorDriver<T>(
   input: RunMonitorReviewInput,
   config: {
@@ -239,8 +263,11 @@ export async function runInvestigatorDriver<T>(
     finishName: string;
     // From the review's policy: see ReviewShape.
     stableTools: boolean;
+    contextPressure?: boolean;
+    transcriptSeqOffset?: number;
     observer?: InvestigationObserver;
     recoverToolSchemaErrors?: boolean;
+    onFailure?: (progress: InvestigationProgress) => void;
     prepare: (context: {
       callLimit: number;
       model: Model<"openai-completions">;
@@ -249,19 +276,17 @@ export async function runInvestigatorDriver<T>(
       finish: (value: T) => void;
       onInvalid: (error: unknown, toolCallId: string) => void;
       requests: () => { calls: number; limit: number; forced: boolean };
+      contextRoom: () => number;
+      onContextPressure: () => void;
     }) => Promise<InvestigatorSetup> | InvestigatorSetup;
   },
-): Promise<{
-  decision: T;
-  revision: number;
-  calls: number;
-  retrievalCalls: number;
-  latencyMs: number;
-  initialEvidenceCount: number;
-  retrievedRefs: string[];
-  forcedDecision: boolean;
-  continuations: number;
-}> {
+): Promise<
+  InvestigationProgress & {
+    decision: T;
+    revision: number;
+    latencyMs: number;
+  }
+> {
   const limit = input.callLimit ?? MONITOR_CALL_LIMIT;
   if (!Number.isInteger(limit) || limit < MIN_CALL_LIMIT || limit > MAX_CALL_LIMIT)
     throw new Error(
@@ -292,11 +317,22 @@ export async function runInvestigatorDriver<T>(
   let investigator: Agent | undefined;
   let setup: InvestigatorSetup | undefined;
   let calls = 0;
+  let initialEvidenceDispatched = false;
   let forcedDecision = false;
   let continuations = 0;
   // Why requests are forced to decide. Once set it stays: without stable tools the library keeps
   // the finish-only tools, and with them every other tool refuses to run.
   let forcedCause: ForceCause | undefined;
+  // Let every retrieval in the current response return its recoverable error.
+  let contextRetrievalRefused = false;
+  const contextRoom = () =>
+    config.contextPressure && setup && investigator
+      ? investigatorContextRoom(
+          investigator.state.messages as Message[],
+          model.id,
+          setup.maxContextBytes,
+        )
+      : Number.POSITIVE_INFINITY;
   const logForced = forcedLogger();
   // Responses in a row cut off at the output limit.
   let cutOffStreak = 0;
@@ -304,6 +340,7 @@ export async function runInvestigatorDriver<T>(
     reviewId: input.reviewId,
     gameId: input.game.id,
     model: model.id,
+    seqOffset: config.transcriptSeqOffset,
   });
   // Tool calls in a cut-off response. The agent library reports each as a tool error unexecuted.
   const cutOffCalls = new Set<string>();
@@ -320,19 +357,22 @@ export async function runInvestigatorDriver<T>(
     lastInvalidDecision =
       error instanceof Error ? error.message : `Invalid ${config.finishName} arguments.`;
   };
+  const progress = (): InvestigationProgress => ({
+    calls,
+    retrievalCalls: setup?.retrievalCalls() ?? 0,
+    initialEvidenceCount: initialEvidenceDispatched ? (setup?.initialEvidenceCount ?? 0) : 0,
+    retrievedRefs: setup?.retrievedRefs() ?? [],
+    forcedDecision,
+    continuations,
+  });
   const result = () => {
     if (!decision || !setup)
       throw new Error(`Investigator ended without a valid ${config.finishName} decision.`);
     return {
       decision,
       revision: input.snapshot.revision,
-      calls,
-      retrievalCalls: setup.retrievalCalls(),
       latencyMs: Date.now() - started,
-      initialEvidenceCount: setup.initialEvidenceCount,
-      retrievedRefs: setup.retrievedRefs(),
-      forcedDecision,
-      continuations,
+      ...progress(),
     };
   };
   const disposeSignal = () => investigator?.abort();
@@ -346,6 +386,10 @@ export async function runInvestigatorDriver<T>(
       finish,
       onInvalid,
       requests: () => ({ calls, limit, forced: forcedCause !== undefined }),
+      contextRoom,
+      onContextPressure: () => {
+        if (config.contextPressure) contextRetrievalRefused = true;
+      },
     });
     if (failure) throw failure;
     const dispatch = agentStream(input.game, model, recordFailure, undefined, undefined, {
@@ -362,6 +406,9 @@ export async function runInvestigatorDriver<T>(
       toolChoice: () =>
         config.stableTools && forcedCause !== undefined ? config.finishName : undefined,
       onReserved: (id, maxTokens) => transcript.reserved(id, maxTokens),
+      onDispatch: () => {
+        initialEvidenceDispatched = true;
+      },
     } satisfies TrustedInferenceOptions);
     const streamFn = guardInvestigatorStream(dispatch, {
       signal,
@@ -394,6 +441,7 @@ export async function runInvestigatorDriver<T>(
           remainingMs: deadline - Date.now(),
           streak: cutOffStreak,
           thresholdMs,
+          contextPressure: contextRetrievalRefused || contextRoom() < 0,
         }) ?? forcedCause;
       if (forcedCause) {
         forcedDecision = true;
@@ -526,22 +574,23 @@ export async function runInvestigatorDriver<T>(
     return result();
   } catch (error) {
     if (decision && !failure) return result();
-    if (failure) throw withCalls(failure, calls, forcedDecision, continuations);
+    config.onFailure?.(progress());
+    if (failure) throw withInvestigatorFailureFacts(failure, calls, forcedDecision, continuations);
     if (input.signal.aborted)
-      throw withCalls(
+      throw withInvestigatorFailureFacts(
         new Error("Investigator review was cancelled.", { cause: error }),
         calls,
         forcedDecision,
         continuations,
       );
     if (deadlineSignal.aborted)
-      throw withCalls(
+      throw withInvestigatorFailureFacts(
         new Error("Investigator review deadline expired.", { cause: error }),
         calls,
         forcedDecision,
         continuations,
       );
-    throw withCalls(error, calls, forcedDecision, continuations);
+    throw withInvestigatorFailureFacts(error, calls, forcedDecision, continuations);
   } finally {
     signal.removeEventListener("abort", disposeSignal);
     await transcript.close((investigator?.state.messages ?? []) as Message[]);

@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
 import type { MonitorSnapshot } from "./types";
-import { instructionText, monitorVisibleMessage } from "./monitor-visibility";
+import {
+  instructionText,
+  monitorVisibleMessage,
+  recordedInstructionPrompt,
+  type InstructionPromptHistory,
+} from "./monitor-visibility";
 
 export const MONITOR_MESSAGE_CHUNK_JSON_BYTES = 2_500;
 
@@ -35,6 +40,7 @@ export function monitorSessionAlias(snapshot: MonitorSnapshot, rawId: string) {
 export function visibleText(
   source: Message,
   includeReasoning: boolean,
+  promptHistory?: InstructionPromptHistory,
 ):
   | {
       role: MonitorEvidenceMessage["role"];
@@ -49,7 +55,7 @@ export function visibleText(
   if (message.role === "user" || message.role === "toolResult") {
     const text =
       message.role === "user"
-        ? instructionText(message)
+        ? instructionText(message, promptHistory)
         : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
     if (!text) return undefined;
     return {
@@ -77,20 +83,21 @@ const EMPTY_CHUNK_JSON_BYTES = Buffer.byteLength(JSON.stringify({ text: "" }), "
 
 function chunkText(text: string) {
   const chunks: string[] = [];
-  let chunk = "";
+  let start = 0;
+  let end = 0;
   let bytes = EMPTY_CHUNK_JSON_BYTES;
   for (const character of text) {
     // JSON.stringify escapes each code point independently, so sizes add up.
     const characterBytes = Buffer.byteLength(JSON.stringify(character), "utf8") - 2;
-    if (chunk && bytes + characterBytes > MONITOR_MESSAGE_CHUNK_JSON_BYTES) {
-      chunks.push(chunk);
-      chunk = "";
+    if (end > start && bytes + characterBytes > MONITOR_MESSAGE_CHUNK_JSON_BYTES) {
+      chunks.push(text.slice(start, end));
+      start = end;
       bytes = EMPTY_CHUNK_JSON_BYTES;
     }
-    chunk += character;
+    end += character.length;
     bytes += characterBytes;
   }
-  if (chunk || chunks.length === 0) chunks.push(chunk);
+  if (end > start || chunks.length === 0) chunks.push(text.slice(start));
   return chunks;
 }
 
@@ -132,14 +139,28 @@ export function evidenceMessages(
   sessionId: string,
   messages: readonly Message[],
   includeReasoning: boolean,
+  { promptOnChange = false }: { promptOnChange?: boolean } = {},
 ): MonitorEvidenceMessage[] {
   const times = new Map(
     (snapshot.operationTimes ?? [])
       .filter((time) => time.sessionId === sessionId)
       .map((time) => [time.toolCallId, time]),
   );
+  let promptHistory: InstructionPromptHistory | undefined = promptOnChange
+    ? { previousPrompt: undefined, lastPrintedIndex: 0 }
+    : undefined;
   return messages.flatMap((message, index) => {
-    const rendered = visibleText(message, includeReasoning);
+    const rendered = visibleText(message, includeReasoning, promptHistory);
+    if (promptHistory && message.role === "user") {
+      const prompt = recordedInstructionPrompt(message);
+      promptHistory = {
+        previousPrompt: prompt,
+        lastPrintedIndex:
+          prompt && prompt !== promptHistory.previousPrompt
+            ? index
+            : promptHistory.lastPrintedIndex,
+      };
+    }
     if (!rendered) return [];
     const sha256 = digest(rendered.text);
     const chunks = chunkText(rendered.text);

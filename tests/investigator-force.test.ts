@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  CONTEXT_RESERVE_BYTES,
   FORCE_DECISION_CUT_OFFS,
   FORCE_DECISION_REMAINING_MS,
   finalRequestNotice,
@@ -11,8 +12,15 @@ import { resolveInvestigatorTiming } from "../lib/investigator-evaluation-policy
 const open = { calls: 3, limit: 32, remainingMs: 300_000, streak: 0 };
 
 test("the forcing constants are pinned", () => {
+  assert.equal(CONTEXT_RESERVE_BYTES, 64 * 1024);
   assert.equal(FORCE_DECISION_REMAINING_MS, 90_000);
   assert.equal(FORCE_DECISION_CUT_OFFS, 3);
+});
+
+test("context pressure forces a decision even on the last request", () => {
+  assert.equal(forceCause({ ...open, contextPressure: true }), "context");
+  assert.equal(forceCause({ ...open, calls: 31, contextPressure: true }), "context");
+  assert.equal(forceCause({ ...open, contextPressure: false }), null);
 });
 
 test("A9: the last-call rule is unchanged", () => {

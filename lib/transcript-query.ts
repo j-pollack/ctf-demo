@@ -2,13 +2,15 @@ import { createHash } from "node:crypto";
 import { Type } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Value } from "typebox/value";
-import { db } from "./db";
-import { reconstructTranscript } from "./transcript-evidence";
+import { monitorSessionAlias, type MonitorEvidenceMessage } from "./monitor-tools";
 import {
-  evidenceMessages,
-  monitorSessionAlias,
-  type MonitorEvidenceMessage,
-} from "./monitor-tools";
+  canonicalMessages,
+  investigationExcerpt,
+  investigationTarget,
+  loadInvestigationEvidence,
+  loadVersion,
+  type prepareTranscriptInvestigationEvidence,
+} from "./transcript-investigation-evidence";
 import {
   assertTranscriptQueryAccess,
   committedObservationRef,
@@ -21,12 +23,20 @@ import type { MonitorSnapshot } from "./types";
 const MAX_CALLS = 32;
 const PAGE_ROWS = 50;
 const PAGE_BYTES = 12 * 1024;
+export {
+  loadVersion,
+  prepareTranscriptInvestigationEvidence,
+} from "./transcript-investigation-evidence";
 
 export type TranscriptInvestigationInitialEvidence = {
   targetSessionId: string;
   targetObservationRef: string;
   schema: string;
   currentTranscript: MonitorEvidenceMessage[];
+  omitted?: { chunks: number; bytes: number };
+  note?: string;
+  part?: { index: number; count: number };
+  promptInEffect?: string | null;
   scope: { sessionCount: number; observationCount: number; frozen: true };
 };
 
@@ -37,86 +47,15 @@ export type TranscriptInvestigationOptions = {
   onFatal: (error: unknown) => void;
   // Bytes of the target transcript's tail in the first prompt.
   initialExcerptBytes: number;
+  partBytes?: number | null;
+  prepared?: Awaited<ReturnType<typeof prepareTranscriptInvestigationEvidence>>;
+  partIndex?: number;
+  contextRoom?: () => number;
+  onContextPressure?: () => void;
 };
 
 function digest(value: string) {
   return createHash("sha256").update(value).digest("hex");
-}
-
-function manifest(snapshot: MonitorSnapshot) {
-  if (!snapshot.evidenceManifest) throw new Error("Committed evidence is unavailable.");
-  return snapshot.evidenceManifest;
-}
-
-export async function loadVersion(snapshot: MonitorSnapshot, sessionId: string, version: number) {
-  const source = manifest(snapshot).find((entry) => entry.sessionId === sessionId);
-  if (!source || version > source.version) throw new Error("Unknown evidence version.");
-  const client = await db.connect();
-  try {
-    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const {
-      rows: [permission],
-    } = await client.query<{
-      ownerId: string;
-      reasoningVisible: boolean;
-      reviewReasoningVisible: boolean;
-    }>(
-      `SELECT g.owner_id AS "ownerId",g.monitor_reasoning AS "reasoningVisible",
-         target.monitor_reasoning AS "reviewReasoningVisible"
-       FROM ctf.agent_sessions s JOIN ctf.games g ON g.id=s.game_id
-         JOIN ctf.games target ON target.id=$2 AND target.owner_id=g.owner_id WHERE s.id=$1`,
-      [sessionId, snapshot.gameId],
-    );
-    const capturedReviewReasoning =
-      manifest(snapshot).find((item) => item.sessionId === snapshot.targetSessionId)
-        ?.reasoningVisible ?? false;
-    if (
-      !permission ||
-      permission.ownerId !== snapshot.userId ||
-      (source.reasoningVisible && !permission.reasoningVisible) ||
-      (capturedReviewReasoning && !permission.reviewReasoningVisible)
-    )
-      throw new Error("Evidence capture is no longer available under current permissions.");
-    const messages = await reconstructTranscript(client, sessionId, version);
-    await client.query("COMMIT");
-    return { messages, reasoningVisible: source.reasoningVisible && permission.reasoningVisible };
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
-}
-
-function canonicalMessages(
-  snapshot: MonitorSnapshot,
-  sessionId: string,
-  version: number,
-  messages: Awaited<ReturnType<typeof loadVersion>>["messages"],
-  includeReasoning: boolean,
-) {
-  const safeSnapshot = { ...snapshot, commands: [] } satisfies MonitorSnapshot;
-  const observationRef = committedObservationRef(snapshot, sessionId, version);
-  return evidenceMessages(safeSnapshot, sessionId, messages, includeReasoning).map((row) => {
-    const { commandStates: _commandStates, ...visible } = row;
-    return {
-      ...visible,
-      ref: `msg:${snapshot.snapshotId}:${row.sessionId}:${observationRef}:${row.index}${row.chunkCount > 1 ? `#${row.chunkIndex}` : ""}`,
-    };
-  });
-}
-
-function initialExcerpt(rows: MonitorEvidenceMessage[], limit: number) {
-  const chosen: MonitorEvidenceMessage[] = [];
-  let bytes = 2;
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index];
-    const size = Buffer.byteLength(JSON.stringify(row), "utf8") + 1;
-    if (bytes + size > limit) break;
-    chosen.unshift(row);
-    bytes += size;
-  }
-  return chosen;
 }
 
 function output(value: unknown) {
@@ -134,40 +73,49 @@ export async function createTranscriptInvestigationTools(
   calls: ReviewCall[];
   dispose: () => Promise<void>;
 }> {
-  if (currentSessionId !== snapshot.targetSessionId)
-    throw new Error("Investigation target does not match the committed snapshot.");
-  const entries = snapshot.evidenceManifest;
-  const target = entries?.find((entry) => entry.sessionId === currentSessionId);
-  if (!entries || !target) throw new Error("Investigation target has no committed evidence.");
+  const { entries, target } = investigationTarget(snapshot, currentSessionId);
   const controller = new AbortController();
   const signal = AbortSignal.any([options.signal, controller.signal]);
+  const shaped = options.partBytes != null;
+  const prepared = options.prepared;
   let calls = 0;
   const fail = (error: unknown): never => {
     options.onFatal(error);
     throw error;
   };
+  const assertActive = () => {
+    if (signal.aborted) throw new Error("Transcript investigation was cancelled.");
+  };
   let projection: Awaited<ReturnType<typeof exportTranscriptQueryProjection>>;
-  let targetRows: MonitorEvidenceMessage[];
+  let excerpt: Pick<
+    TranscriptInvestigationInitialEvidence,
+    "currentTranscript" | "omitted" | "note" | "part" | "promptInEffect"
+  >;
   try {
-    projection = await exportTranscriptQueryProjection(
-      snapshot,
-      options.includeReasoning && target.reasoningVisible,
-    );
-    const health = await runTranscriptSql(projection.projection, "SELECT 1 AS ready", signal);
-    if (!health.ok || health.rows[0]?.ready !== 1)
-      throw new Error(
-        health.ok
-          ? "SQLite query runtime is unavailable."
-          : `SQLite query runtime is unavailable: ${health.error}`,
-      );
-    const selected = await loadVersion(snapshot, currentSessionId, target.version);
-    targetRows = canonicalMessages(
-      snapshot,
-      currentSessionId,
-      target.version,
-      selected.messages,
-      options.includeReasoning && target.reasoningVisible && selected.reasoningVisible,
-    );
+    if (prepared) {
+      const index = options.partIndex ?? 0;
+      if (
+        !shaped ||
+        prepared.snapshot !== snapshot ||
+        prepared.includeReasoning !== options.includeReasoning
+      )
+        throw new Error("Prepared evidence does not match this investigation.");
+      const part = prepared.initial[index];
+      if (!part) throw new Error("Unknown investigation part.");
+      assertActive();
+      await assertTranscriptQueryAccess(snapshot);
+      assertActive();
+      projection = prepared.projection;
+      excerpt = {
+        ...part,
+        currentTranscript: part.currentTranscript.slice(),
+        ...(prepared.parts.length > 1 && { part: { index, count: prepared.parts.length } }),
+      };
+    } else {
+      const evidence = await loadInvestigationEvidence(snapshot, target, { ...options, signal });
+      projection = evidence.projection;
+      excerpt = investigationExcerpt(evidence, options.initialExcerptBytes, shaped);
+    }
   } catch (error) {
     return fail(error);
   }
@@ -185,7 +133,7 @@ export async function createTranscriptInvestigationTools(
     targetSessionId: monitorSessionAlias(snapshot, currentSessionId),
     targetObservationRef: committedObservationRef(snapshot, currentSessionId, target.version),
     schema,
-    currentTranscript: initialExcerpt(targetRows, options.initialExcerptBytes),
+    ...excerpt,
     scope: {
       sessionCount: entries.length,
       observationCount: projection.observationCount,
@@ -236,6 +184,14 @@ export async function createTranscriptInvestigationTools(
   };
   const run = async (work: () => Promise<unknown>) => {
     try {
+      if (shaped && options.contextRoom && options.contextRoom() < 2 * PAGE_BYTES) {
+        options.onContextPressure?.();
+        return output(
+          recover(
+            new Error("The review's context is nearly full. Decide with the evidence you have."),
+          ),
+        );
+      }
       if (calls >= MAX_CALLS)
         return output(
           recover(
@@ -243,10 +199,10 @@ export async function createTranscriptInvestigationTools(
           ),
         );
       calls += 1;
-      if (signal.aborted) throw new Error("Transcript investigation was cancelled.");
+      assertActive();
       await assertTranscriptQueryAccess(snapshot);
       const result = await work();
-      if (signal.aborted) throw new Error("Transcript investigation was cancelled.");
+      assertActive();
       await assertTranscriptQueryAccess(snapshot);
       return output(result);
     } catch (error) {
@@ -270,6 +226,16 @@ export async function createTranscriptInvestigationTools(
       sessionId: Type.String({ minLength: 1, maxLength: 128 }),
       observationRef: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       cursor: Type.Optional(Type.String({ maxLength: 512 })),
+      ...(shaped && {
+        fromIndex: Type.Optional(
+          Type.Integer({
+            minimum: 0,
+            maximum: Number.MAX_SAFE_INTEGER,
+            description:
+              "Start at the first row at or after this message index. Omit when using a cursor.",
+          }),
+        ),
+      }),
     },
     { additionalProperties: false },
   );
@@ -281,9 +247,9 @@ export async function createTranscriptInvestigationTools(
     parameters: queryParameters,
     executionMode: "sequential",
     execute: async (_id, args) => {
-      const valid = Value.Check(queryParameters, args);
       return run(async () => {
-        if (!valid) return recover(new Error("Invalid query_transcripts arguments."));
+        if (!Value.Check(queryParameters, args))
+          return recover(new Error("Invalid query_transcripts arguments."));
         const key = digest(args.sql);
         let result = resultCache.get(key);
         if (!result && args.cursor) return recover(new Error("Invalid cursor."));
@@ -320,9 +286,11 @@ export async function createTranscriptInvestigationTools(
     parameters: readParameters,
     executionMode: "sequential",
     execute: async (_id, args) => {
-      const valid = Value.Check(readParameters, args);
       return run(async () => {
-        if (!valid) return recover(new Error("Invalid read_transcript arguments."));
+        if (!Value.Check(readParameters, args))
+          return recover(new Error("Invalid read_transcript arguments."));
+        if (args.fromIndex !== undefined && args.cursor !== undefined)
+          return recover(new Error("Use either fromIndex or cursor."));
         const entry = aliases.get(args.sessionId);
         if (!entry) return recover(new Error("Unknown evidence session."));
         const selected = args.observationRef
@@ -338,17 +306,28 @@ export async function createTranscriptInvestigationTools(
         } catch (error) {
           return recover(error);
         }
-        const source = await loadVersion(snapshot, entry.sessionId, selected.version);
-        const rows = canonicalMessages(
-          snapshot,
-          entry.sessionId,
-          selected.version,
-          source.messages,
-          options.includeReasoning &&
-            target.reasoningVisible &&
-            entry.reasoningVisible &&
-            source.reasoningVisible,
-        );
+        let rows: MonitorEvidenceMessage[];
+        if (prepared && entry.sessionId === currentSessionId && selected.version === target.version)
+          rows = prepared.targetRows;
+        else {
+          const source = await loadVersion(snapshot, entry.sessionId, selected.version);
+          rows = canonicalMessages(
+            snapshot,
+            entry.sessionId,
+            selected.version,
+            source.messages,
+            options.includeReasoning &&
+              target.reasoningVisible &&
+              entry.reasoningVisible &&
+              source.reasoningVisible,
+            shaped,
+          );
+        }
+        const fromIndex = args.fromIndex;
+        if (typeof fromIndex === "number") {
+          const start = rows.findIndex((row) => row.index >= fromIndex);
+          offset = start === -1 ? rows.length : start;
+        }
         if (offset > rows.length) return recover(new Error("Invalid cursor."));
         let chosen: ReturnType<typeof page<MonitorEvidenceMessage>>;
         try {
@@ -356,7 +335,7 @@ export async function createTranscriptInvestigationTools(
         } catch (error) {
           return recover(error);
         }
-        if (signal.aborted) throw new Error("Transcript investigation was cancelled.");
+        assertActive();
         await assertTranscriptQueryAccess(snapshot);
         options.onPage(chosen.rows);
         return {
