@@ -323,6 +323,8 @@ export type OpenRun = {
   responding: boolean;
   // An upload is waiting for its commands to finish before grading begins.
   gradingSoon: boolean;
+  // AI usage the run may still spend: its budget less what is spent and reserved.
+  budgetLeftMicrodollars: number;
 };
 // A run's id, and how many ticket ids a page keeps and asks the server about.
 export const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

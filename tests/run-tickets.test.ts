@@ -25,8 +25,10 @@ const open = (id: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
+  budgetLeftMicrodollars: 500_000,
   ...overrides,
 });
+const BUDGET = { budgetMicrodollars: 500_000, spentMicrodollars: 0, reservedMicrodollars: 0 };
 const memory = (initial: Record<string, string> = {}) => {
   const data = new Map(Object.entries(initial));
   return {
@@ -127,6 +129,7 @@ test("D8: the run on screen decides its own ticket, the open runs the rest", () 
     status,
     endsAt: "2026-11-29T10:30:00.000Z",
     runMinutes: 30,
+    ...BUDGET,
   });
   // A run over is not believed open, whatever a late read says.
   assert.deepEqual(ticketRuns([open("b"), open("a")], live("ended"), true), [open("b")]);
@@ -145,7 +148,13 @@ test("D8: the run on screen decides its own ticket, the open runs the rest", () 
 });
 
 test("the start control and the count read the same runs: an ended run on screen frees its place at once", () => {
-  const ended = { id: "a", status: "ended", endsAt: "2026-11-29T10:30:00.000Z", runMinutes: 30 };
+  const ended = {
+    id: "a",
+    status: "ended",
+    endsAt: "2026-11-29T10:30:00.000Z",
+    runMinutes: 30,
+    ...BUDGET,
+  };
   const listed = [open("c"), open("b"), open("a")];
   // The read still lists the run the player just ended, so the list alone says the cap is reached.
   const state = rackState(listed, ended, true, 3);
@@ -234,7 +243,30 @@ test("a run on screen that is not yet listed takes its grading state from the pa
     endsAt: "2026-11-29T10:30:00.000Z",
     runMinutes: 30,
     endBlockedByGrading: true,
+    ...BUDGET,
   };
   const [added] = ticketRuns([], live, true);
   assert.equal(ticketState(added, false), "grading");
+});
+
+test("the run on screen shows the budget left in the page's copy, which a read lags behind", () => {
+  const live = {
+    id: "a",
+    status: "active",
+    endsAt: "2026-11-29T10:30:00.000Z",
+    runMinutes: 30,
+    budgetMicrodollars: 500_000,
+    spentMicrodollars: 120_000,
+    reservedMicrodollars: 30_000,
+  };
+  const listed = ticketRuns([open("b"), open("a")], live, true);
+  assert.deepEqual(
+    listed.map((run) => run.budgetLeftMicrodollars),
+    [500_000, 350_000],
+  );
+  const [added] = ticketRuns([], live, true);
+  assert.equal(added.budgetLeftMicrodollars, 350_000);
+  // Spend reserved past the budget leaves nothing, not a negative amount.
+  const [over] = ticketRuns([], { ...live, reservedMicrodollars: 600_000 }, true);
+  assert.equal(over.budgetLeftMicrodollars, 0);
 });

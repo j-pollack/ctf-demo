@@ -114,6 +114,9 @@ type LiveRun = {
   endsAt: string | null;
   runMinutes: number | null;
   endBlockedByGrading?: boolean;
+  budgetMicrodollars: number;
+  spentMicrodollars: number;
+  reservedMicrodollars: number;
 };
 
 // The open runs as the rack sees them. The run on screen is the page's own answer: while it is
@@ -128,7 +131,12 @@ export function ticketRuns(
   const isOpen = live.status === "active" || live.status === "creating";
   const others = openRuns.filter((run) => run.id !== live.id);
   if (!isOpen) return others;
-  if (openRuns.some((run) => run.id === live.id)) return [...openRuns];
+  const budgetLeftMicrodollars = Math.max(
+    0,
+    live.budgetMicrodollars - live.spentMicrodollars - live.reservedMicrodollars,
+  );
+  if (openRuns.some((run) => run.id === live.id))
+    return openRuns.map((run) => (run.id === live.id ? { ...run, budgetLeftMicrodollars } : run));
   const ends = live.endsAt ? Date.parse(live.endsAt) : null;
   const createdAt = new Date(
     ends !== null && live.runMinutes !== null ? ends - live.runMinutes * 60_000 : Date.now(),
@@ -142,6 +150,7 @@ export function ticketRuns(
       used: started,
       responding: false,
       gradingSoon: live.endBlockedByGrading ?? false,
+      budgetLeftMicrodollars,
     },
     ...others,
   ];

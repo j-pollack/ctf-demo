@@ -624,9 +624,11 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     used: boolean;
     responding: boolean;
     grading_soon: boolean;
+    budget_left: string;
   }>(
     `SELECT g.id,g.status,g.created_at,g.ends_at,NOT ${UNUSED_RUN} AS used,
-      ${RESPONDING} AS responding,${GRADING_PENDING} AS grading_soon
+      ${RESPONDING} AS responding,${GRADING_PENDING} AS grading_soon,
+      GREATEST(0,g.budget_microdollars-g.spent_microdollars-g.reserved_microdollars) AS budget_left
      FROM ctf.games g WHERE g.owner_id=$1 AND g.status IN ('creating','active')
      ORDER BY g.created_at DESC,g.id DESC`,
     [ownerId],
@@ -639,6 +641,7 @@ export async function openRuns(ownerId: string): Promise<OpenRun[]> {
     used: run.used,
     responding: run.responding,
     gradingSoon: run.grading_soon,
+    budgetLeftMicrodollars: Number(run.budget_left),
   }));
 }
 // The ids of `?tickets=<uuid,...>`, or null when the parameter is absent. A repeated parameter,

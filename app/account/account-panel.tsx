@@ -106,7 +106,12 @@ function NameForm({
       <p id="display-name-error" role="alert" className="field-error">
         {error}
       </p>
-      <button className="primary" disabled={busy} data-testid="account-name-submit">
+      <button
+        className="primary"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        data-testid="account-name-submit"
+      >
         {busy ? "Checking…" : next === "/play" ? "Save name and play" : "Save name"}
       </button>
       <p
@@ -167,7 +172,11 @@ export function EmailFields({
         {error}
       </p>
       {/* Sends finish after the response, so the same request must not go twice. */}
-      <button disabled={busy || (!!sentTo && value === sentTo)} data-testid="account-email-submit">
+      <button
+        disabled={busy || (!!sentTo && value === sentTo)}
+        aria-busy={busy || undefined}
+        data-testid="account-email-submit"
+      >
         {busy ? "Sending…" : "Send confirmation link"}
       </button>
       <p

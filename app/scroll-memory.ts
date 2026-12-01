@@ -1,6 +1,6 @@
 // Where each session's transcript was scrolled to when its pane went away, for a reader who was
 // not at the end. A reader at the end keeps following the output, so nothing is kept for them.
-const AT_END_PX = 2;
+export const AT_END_PX = 2;
 
 export type ScrollMemory = Map<string, number>;
 

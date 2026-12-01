@@ -32,7 +32,7 @@ test("the sign-in page has a heading, a labelled email field and a submit contro
   assert.doesNotMatch(html, /eyebrow|EMAIL ADDRESS|ACCOUNT/);
   assert.match(
     render({ busy: true }),
-    /<button class="primary" disabled="" data-testid="signin-submit">Sending…<\/button>/,
+    /<button class="primary" disabled="" aria-busy="true" data-testid="signin-submit">Sending…<\/button>/,
   );
 });
 

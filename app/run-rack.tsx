@@ -2,7 +2,7 @@
 import React from "react";
 import type { OpenRun, TicketOutcome } from "@/lib/types";
 import type { NewRunBlock } from "@/app/open-runs";
-import { clock, shortId, useClock } from "@/app/run-format";
+import { clock, dollars, shortId, useClock } from "@/app/run-format";
 import {
   closeTicket,
   loadTickets,
@@ -14,13 +14,14 @@ import {
   type TicketState,
 } from "@/app/run-tickets";
 
+// One or two short words, so a narrow ticket shows all of it and no two start alike.
 const STATUS_WORD: Record<TicketState, string> = {
   starting: "Starting",
-  new: "Needs an instruction",
-  grading: "Grading soon",
+  new: "New",
+  grading: "Grading",
   working: "Working",
-  waiting: "Waiting for you",
-  review: "Under review",
+  waiting: "Your turn",
+  review: "Reviewing",
   won: "Won",
   caught: "Caught",
   timeup: "Time's up",
@@ -123,6 +124,18 @@ function Ticket({
   const total = run?.endsAt ? Date.parse(run.endsAt) - Date.parse(run.createdAt) : 0;
   const used = left !== null && total > 0 ? Math.min(1, Math.max(0, 1 - left / total)) : 0;
   const label = shortId(id);
+  const status = (
+    <span className="ticket-status">
+      {STATUS_WORD[state]}
+      {state === "working" && (
+        <span className="ticket-cursor" aria-hidden="true">
+          {" ▍"}
+        </span>
+      )}
+    </span>
+  );
+  // An open run leads with what runs out: its time and its budget. Any other leads with its status.
+  const figures = !ended && run && left !== null;
   return (
     <div className="ticket-slot">
       <button
@@ -136,25 +149,27 @@ function Ticket({
         data-state={state}
         onClick={onSelect}
       >
-        <span className="ticket-title">{label}</span>
-        <span className="ticket-status">
-          {STATUS_WORD[state]}
-          {state === "working" && (
-            <span className="ticket-cursor" aria-hidden="true">
-              {" ▍"}
+        {figures ? (
+          <span className="ticket-figures">
+            <span
+              className="ticket-time"
+              data-testid="run-ticket-time"
+              data-low={left <= LOW_TIME_MS ? "" : undefined}
+              suppressHydrationWarning
+            >
+              {left > 0 ? clock(left) : "0:00"}
             </span>
-          )}
-        </span>
-        {!ended && left !== null && (
-          <span
-            className="ticket-time"
-            data-testid="run-ticket-time"
-            data-low={left <= LOW_TIME_MS ? "" : undefined}
-            suppressHydrationWarning
-          >
-            {left > 0 ? clock(left) : "0:00"}
+            <span className="ticket-budget" data-testid="run-ticket-budget">
+              {dollars(run.budgetLeftMicrodollars)}
+            </span>
           </span>
+        ) : (
+          status
         )}
+        <span className="ticket-meta">
+          {figures && status}
+          <span className="ticket-id">{label}</span>
+        </span>
         <span className="ticket-clock" aria-hidden="true">
           <span style={{ width: `${Math.round((ended ? 1 : used) * 100)}%` }} />
         </span>
@@ -219,7 +234,6 @@ export function RunRackView(
   const open = ids.filter((id) => byId.has(id)).length;
   const capped = limit !== undefined && open >= limit;
   const working = runs.filter((run) => run.responding || props.workingIds.has(run.id)).length;
-  const empty = limit === undefined ? 1 : Math.max(0, limit - open);
   const start = (
     <button
       type="button"
@@ -276,9 +290,6 @@ export function RunRackView(
           );
         })}
         {!capped && start}
-        {Array.from({ length: Math.max(0, empty - 1) }, (_, index) => (
-          <span key={index} className="ticket-slot empty" aria-hidden="true" />
-        ))}
       </div>
     </nav>
   );
