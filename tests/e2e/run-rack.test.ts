@@ -343,9 +343,10 @@ journey(
 );
 
 journey(
-  "D7: at 390 px three runs fit side by side, each with its number, time and budget",
+  "D7: at 375 px three runs fit side by side, each with its number, time and budget",
   async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 844 });
+    // The narrowest iPhones in use, such as the SE and the mini.
+    await page.setViewportSize({ width: 375, height: 667 });
     await memberWithName(page, "d7");
     const pane = page.getByTestId("session-pane");
     const runs: string[] = [];

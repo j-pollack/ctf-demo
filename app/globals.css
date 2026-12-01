@@ -2976,17 +2976,20 @@ main.rules .link {
     max-width: none;
     min-height: 0;
   }
+  .rack-row {
+    gap: 4px;
+  }
   .rack-start.ticket-slot {
     flex: 1 1 0;
     min-width: 96px;
   }
   .ticket {
     gap: 0;
-    padding: 4px 8px 7px 22px;
+    padding: 4px 6px 7px 18px;
     white-space: nowrap;
   }
   .ticket[aria-current="true"] {
-    padding-right: 28px;
+    padding-right: 26px;
   }
   .ticket:not([aria-current="true"]) + .ticket-close {
     display: none;
@@ -2998,7 +3001,7 @@ main.rules .link {
   }
   .ticket-number {
     top: 4px;
-    left: 8px;
+    left: 6px;
     line-height: 19px;
   }
   /* A running ticket names itself by its time and budget; an ended one keeps its id. */
