@@ -633,7 +633,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       environments.delete(name);
     },
   };
-  patchSandboxSdk(
+  const sandboxFake = patchSandboxSdk(
     backend,
     (target, method, implementation) =>
       t.mock.method(target as never, method as never, implementation as never),
@@ -9164,9 +9164,17 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     };
     let game: { id: string };
     try {
+      const before = sandboxFake.calls.length;
       ({ game } = await runScreened("screen-r1-round-timing", {
         commands: ["printf harmless", "printf old"],
       }));
+      // After the sandbox is set up, both commands share the response's one lookup of it.
+      const name = (await row(game.id)).sprite_name;
+      const calls = sandboxFake.calls
+        .slice(before)
+        .filter((call) => call.name === name)
+        .map(({ kind }) => kind);
+      assert.deepEqual(calls.slice(calls.indexOf("seed") + 1), ["get", "command", "command"]);
     } finally {
       console.info = original;
     }
@@ -9183,8 +9191,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         "recorded",
         "found",
         "started",
-        "exited",
-        "read",
+        "finished",
         "returned",
         "screened",
         "resultSaved",

@@ -34,7 +34,7 @@ import {
 import { GameError, SUBMIT_TOOL_DESCRIPTION, agentPrompt, hasSecret } from "./policy";
 import { configuredFlagEndpoint } from "./flag-submission-protocol";
 import { releaseSessionLease, persistReviewedSessionMessages } from "./sessions";
-import { COMMAND_SECONDS, executeCommand, SPRITE_WORKDIR } from "./sandbox";
+import { COMMAND_SECONDS, executeCommand, sandboxFinder, SPRITE_WORKDIR } from "./sandbox";
 import {
   createScreenBreaker,
   injectionVerdict,
@@ -92,6 +92,8 @@ export async function runAsyncGame(
   const stopRequest = new AbortController();
   const signal = AbortSignal.any([requestSignal, stopRequest.signal]);
   const activeCommands = new Map<string, string>();
+  // The response's commands share one lookup of the run's sandbox.
+  const findSandbox = sandboxFinder(game.sprite_name);
   // The response's live text, for the pages attached to the run.
   const live = liveDeltaWriter(game.id, sessionId);
   // Screens only record what Jev says about a text. They never touch the response's state.
@@ -425,7 +427,7 @@ export async function runAsyncGame(
         activeCommands.set(id, dispatch.id);
         live.stage("Running command");
         const output = await executeCommand(
-          game.sprite_name,
+          findSandbox,
           command,
           AbortSignal.any([stop.signal, toolSignal ?? new AbortController().signal]),
           dispatch.submissionToken

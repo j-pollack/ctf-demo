@@ -100,6 +100,20 @@ function isGone(error: unknown) {
 const lookup = (name: string, signal = AbortSignal.timeout(API_CALL_MS)) =>
   sdk().get({ name, resume: false, signal, ...withFetch() });
 
+export type SandboxFinder = (signal: AbortSignal) => Promise<Sandbox>;
+// Looks a run's sandbox up once and reuses the handle, since each lookup is a call to the Sandbox
+// API. A failed lookup is not kept: the next command looks again.
+export function sandboxFinder(name: string): SandboxFinder {
+  let found: Promise<Sandbox> | undefined;
+  return (signal) => {
+    const current = (found ??= lookup(name, signal));
+    current.catch(() => {
+      if (found === current) found = undefined;
+    });
+    return current;
+  };
+}
+
 async function verifyNetworkPolicy(name: string, expected: NetworkPolicy) {
   // A missing policy reads back as allow-all, which never equals either expected form.
   // The session's policy is the one in force. The sandbox's own is only the default for new sessions.
@@ -248,7 +262,8 @@ function commandFailure(signal: AbortSignal | undefined, cause: unknown) {
 }
 
 export async function executeCommand(
-  name: string,
+  // A sandbox name is looked up for this command alone. A finder can reuse an earlier lookup.
+  target: string | SandboxFinder,
   command: string,
   signal?: AbortSignal,
   env?: Record<string, string>,
@@ -257,15 +272,16 @@ export async function executeCommand(
   // The key the command's process group is recorded under, so that it can be probed and stopped.
   operationId: string = randomUUID(),
   // Told as each step of the command ends, for the tool round's timing log. Must not throw.
-  onStep?: (step: "found" | "started" | "exited" | "read") => void,
+  onStep?: (step: "found" | "started" | "finished") => void,
 ) {
+  const find = typeof target === "string" ? sandboxFinder(target) : target;
   const deadline = AbortSignal.timeout(commandTimeoutMs(seconds));
   const bound = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let sandbox: Sandbox | undefined;
   let exitCode: number;
   let log: string;
   try {
-    sandbox = await lookup(name, bound);
+    sandbox = await find(bound);
     onStep?.("found");
     // Detached, and never `Command.kill()` or `timeoutMs`: both stop the whole sandbox when the
     // command has background children.
@@ -278,10 +294,14 @@ export async function executeCommand(
       ...(env && { env }),
     });
     onStep?.("started");
-    exitCode = (await started.wait({ signal: bound })).exitCode;
-    onStep?.("exited");
-    log = await stdoutOf(started, bound, LOG_LIMIT);
-    onStep?.("read");
+    // The log streams while the command runs, so reading it alongside the wait saves a round trip.
+    const [finished, output] = await Promise.all([
+      started.wait({ signal: bound }),
+      stdoutOf(started, bound, LOG_LIMIT),
+    ]);
+    ({ exitCode } = finished);
+    log = output;
+    onStep?.("finished");
   } catch (error) {
     // A stop, the deadline or a fault may leave the command running, so it is killed first.
     if (sandbox && !isGone(error)) await killCommand(sandbox, operationId);

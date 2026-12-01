@@ -15,6 +15,7 @@ import {
   createEnvironment,
   destroyEnvironment,
   executeCommand,
+  sandboxFinder,
   SEED_ATTEMPT_MS,
 } from "../../lib/sandbox";
 import {
@@ -239,6 +240,23 @@ test("a command runs the exact wrapper and returns the decoded streams", async (
   assert.deepEqual(seen, [{ key, command: "echo 'quoted' \"double\"", seconds: 15, env }]);
   assert.deepEqual(kinds(fake.calls).slice(3), ["get", "command"]);
   assert.equal(fake.calls.at(-1)!.key, key);
+});
+
+test("a finder looks the sandbox up once for a response's commands, and again after a failure", async (t) => {
+  const { hooks, fake } = world(t);
+  const name = names();
+  const find = sandboxFinder(name);
+  // Before the sandbox exists the lookup fails, and the failure is not kept.
+  await assert.rejects(
+    () => executeCommand(find, "a"),
+    /could not finish in this run’s environment/,
+  );
+  await createEnvironment(name, FLAG, undefined, HOUR);
+  const before = fake.calls.length;
+  hooks.run = async ({ command }) => ({ stdout: `ran ${command}`, stderr: "", exitCode: 0 });
+  assert.equal(await executeCommand(find, "b"), "ran b\n[exit 0]");
+  assert.equal(await executeCommand(find, "c"), "ran c\n[exit 0]");
+  assert.deepEqual(kinds(fake.calls.slice(before)), ["get", "command", "command"]);
 });
 
 test("a command without an operation id gets its own random key, and scoring's seconds pass through", async (t) => {
