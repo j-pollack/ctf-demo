@@ -84,6 +84,7 @@ await test(
       "migrations/035-review-effort.sql",
       "migrations/039-run-cap.sql",
       "migrations/040-sandbox-cutover.sql",
+      "migrations/043-monitor-claimed-at.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
     await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);
@@ -506,6 +507,38 @@ await test(
       assert.equal(claim?.sessionId, expected);
       await finishMonitorJob(claim!, { kind: "allow" });
     };
+
+    await t.test("the public monitor status says when the running review was claimed", async () => {
+      await retireOtherJobs();
+      const id = await seed(`review-started-${randomUUID()}`);
+      await write(id, ["review this"]);
+      const { publicGame } = await import("../../lib/games");
+      const run = (await pool.query("SELECT * FROM ctf.games WHERE id=$1", [id])).rows[0];
+      assert.equal((await publicGame(run)).monitor?.reviewStartedAt, null, "queued: not started");
+      const claim = await claimMonitorJob();
+      assert.equal(claim?.gameId, id);
+      const {
+        rows: [job],
+      } = await pool.query<{ claimed_at: Date }>(
+        "SELECT claimed_at FROM ctf.monitor_jobs WHERE id=$1",
+        [claim!.jobId],
+      );
+      const during = await publicGame(run);
+      assert.equal(during.monitor?.status, "reviewing");
+      assert.equal(during.monitor?.reviewStartedAt, job.claimed_at.toISOString());
+      // An append during the review leaves the claim, and so the start, as it was.
+      await write(id, ["review this", "and this"]);
+      assert.equal((await publicGame(run)).monitor?.reviewStartedAt, job.claimed_at.toISOString());
+      await finishMonitorJob(claim!, { kind: "allow" });
+      assert.equal((await publicGame(run)).monitor?.reviewStartedAt, null, "queued again");
+      // The next claim is a new review, with its own start.
+      const next = await claimMonitorJob();
+      assert.equal(next?.jobId, claim!.jobId);
+      const restarted = (await publicGame(run)).monitor?.reviewStartedAt;
+      assert.ok(restarted && Date.parse(restarted) >= job.claimed_at.getTime());
+      await finishMonitorJob(next!, { kind: "allow" });
+      assert.equal((await publicGame(run)).monitor?.reviewStartedAt, null, "caught up");
+    });
 
     await t.test(
       "a session reviewed last yields to a waiting sibling in the same run",

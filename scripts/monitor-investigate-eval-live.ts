@@ -41,6 +41,7 @@ const MIGRATIONS = [
   "040-sandbox-cutover.sql",
   "041-live-deltas.sql",
   "042-live-deltas-message.sql",
+  "043-monitor-claimed-at.sql",
 ];
 
 export type SeededWorkspace = {

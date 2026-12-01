@@ -2,16 +2,21 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as UI from "../app/run-format";
 
-test("monitor progress text names sessions waiting for review", () => {
+test("monitor progress text counts sessions still to review when there are several", () => {
   for (const status of ["queued", "reviewing"] as const) {
-    assert.equal(UI.monitorProgressText(status, 1, 1), "1 of 1 session waiting for review.");
-    assert.equal(UI.monitorProgressText(status, 2, 3), "2 of 3 sessions waiting for review.");
+    assert.equal(UI.monitorProgressText(status, 2, 3), "2 of 3 sessions still to review.");
+    assert.equal(UI.monitorProgressText(status, 1, 2), "1 of 2 sessions still to review.");
   }
 });
 
-test("monitor progress text names sessions not fully reviewed", () => {
-  assert.equal(UI.monitorProgressText("unresolved", 1, 1), "1 of 1 session not fully reviewed.");
+test("monitor progress text counts sessions not fully reviewed when there are several", () => {
   assert.equal(UI.monitorProgressText("unresolved", 2, 3), "2 of 3 sessions not fully reviewed.");
+});
+
+test("monitor progress text is absent for a single session", () => {
+  // The status label already says what the one session's review is doing.
+  for (const status of ["queued", "reviewing", "unresolved"] as const)
+    assert.equal(UI.monitorProgressText(status, 1, 1), null);
 });
 
 test("monitor progress text is absent once every session is reviewed, and when caught", () => {

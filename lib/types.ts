@@ -236,6 +236,8 @@ export type PublicGame = {
     reviewedUpdates: number;
     totalUpdates: number;
     lastReviewedAt: string | null;
+    // When the oldest review still running was claimed, or null when none is running.
+    reviewStartedAt?: string | null;
     hasPendingReview?: boolean;
     reason?: string;
     // True while a failed review has requeues left, so the result is not final yet.

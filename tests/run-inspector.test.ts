@@ -43,7 +43,7 @@ const TIME = (iso: string) =>
 test("an active run's Status shows the label, progress, the time of the last review and the timing", () => {
   const html = render();
   assert.match(html, /<h3>Status<\/h3><strong>Reviewing<\/strong>/);
-  assert.match(html, /1 of 2 sessions waiting for review\./);
+  assert.match(html, /1 of 2 sessions still to review\./);
   assert.ok(html.includes(`Last review ${TIME("2026-11-14T10:00:00.000Z")}</small>`));
   assert.doesNotMatch(html, /Last review: |2026/);
   assert.doesNotMatch(html, /<h3>Monitor<\/h3>/);
@@ -148,7 +148,7 @@ test("a finalizing run shows its review status without the per-response timing",
   // The run's status is the heading, with the monitor's state beneath it.
   assert.match(
     html,
-    /<h3>Status<\/h3><strong>Final review<\/strong><small>Reviewing<\/small><small>2 of 2 sessions waiting for review\.<\/small>/,
+    /<h3>Status<\/h3><strong>Final review<\/strong><small>Reviewing<\/small><small>2 of 2 sessions still to review\.<\/small>/,
   );
   assert.match(html, /Last review /);
   assert.doesNotMatch(html, /each time the agent finishes responding/);

@@ -66,26 +66,31 @@ export function monitorProgressText(
   pendingSessions: number,
   totalSessions: number,
 ) {
-  // Nothing is waiting in these states, so there is no count to show.
-  if (status === "caught-up" || status === "caught" || pendingSessions === 0) return null;
-  const sessions = `${number(pendingSessions)} of ${number(totalSessions)} ${totalSessions === 1 ? "session" : "sessions"}`;
+  // Nothing is waiting in these states, so there is no count to show. With one session the
+  // status label already says what its review is doing.
+  if (status === "caught-up" || status === "caught" || pendingSessions === 0 || totalSessions < 2)
+    return null;
+  const sessions = `${number(pendingSessions)} of ${number(totalSessions)} sessions`;
+  // A session under review counts as still to review until its review clears it.
   return status === "unresolved"
     ? `${sessions} not fully reviewed.`
-    : `${sessions} waiting for review.`;
+    : `${sessions} still to review.`;
 }
 // What the monitor's review is doing or found. "Caught" is the word for losing, so the state where
 // every response is reviewed and nothing was found does not use it. A queued review waits for the
-// agent to finish responding. It names that response only when one session could be it.
+// agent to finish responding. It names that response only when one session could be it. A running
+// review says how long it has run, so a review that stalls is visible.
 export function monitorStatusLabel(
   status: NonNullable<PublicGame["monitor"]>["status"],
   sessions: readonly { busy: boolean }[],
+  reviewingFor?: number,
 ) {
   switch (status) {
     case "queued":
       if (!sessions.some((session) => session.busy)) return "Review starting";
       return sessions.length === 1 ? "Reviews after this response" : "Review waiting";
     case "reviewing":
-      return "Reviewing";
+      return reviewingFor === undefined ? "Reviewing" : `Reviewing for ${clock(reviewingFor)}`;
     case "settling":
       return "Checking a stopped command";
     case "caught-up":
@@ -100,3 +105,18 @@ export function monitorStatusLabel(
 export const REVIEW_WILL_RETRY_TEXT =
   "The review failed and will be retried. The result is not confirmed yet.";
 export const MONITOR_STATUS_LOADING = "Waiting for review status";
+// The monitor's label for a run, ticking once a second while a review runs.
+export function MonitorLabel({ game, now }: { game: PublicGame; now?: number }) {
+  const reading = useClock(now);
+  const monitor = game.monitor;
+  if (!monitor) return MONITOR_STATUS_LOADING;
+  const started =
+    monitor.status === "reviewing" && monitor.reviewStartedAt
+      ? Date.parse(monitor.reviewStartedAt)
+      : undefined;
+  return monitorStatusLabel(
+    monitor.status,
+    game.sessions,
+    started === undefined ? undefined : reading - started,
+  );
+}

@@ -307,6 +307,7 @@ export async function publicGame(
     end_blocked_by_grading: boolean;
     will_retry: boolean;
     last_reviewed_at: Date | null;
+    review_started_at: Date | null;
     finalization_error: string | null;
     submission_pending: boolean;
     submitted_flag_correct: boolean | null;
@@ -326,7 +327,8 @@ export async function publicGame(
       coalesce(bool_or(j.status='unresolved'),false) AS unresolved,
       coalesce(bool_or(j.status IN ('queued','reviewing')),false) AS has_pending_review,
       g.status='finalizing' AND coalesce(bool_or(j.status='unresolved' AND j.requeues<$2),false) AS will_retry,
-      max(j.last_reviewed_at) AS last_reviewed_at
+      max(j.last_reviewed_at) AS last_reviewed_at,
+      min(j.claimed_at) FILTER (WHERE j.status='reviewing') AS review_started_at
      FROM ctf.games g LEFT JOIN ctf.monitor_jobs j ON j.game_id=g.id
      WHERE g.id=$1 GROUP BY g.id`,
     [game.id, MAX_REQUEUES],
@@ -353,6 +355,7 @@ export async function publicGame(
           reviewedUpdates: Number(monitorState.reviewed_updates),
           totalUpdates: Number(monitorState.total_updates),
           lastReviewedAt: monitorState.last_reviewed_at?.toISOString() ?? null,
+          reviewStartedAt: monitorState.review_started_at?.toISOString() ?? null,
           hasPendingReview: monitorState.has_pending_review,
           willRetry: monitorState.will_retry,
           ...(monitorState.status !== "caught" &&
