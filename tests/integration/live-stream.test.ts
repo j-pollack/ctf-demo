@@ -66,6 +66,7 @@ const MIGRATIONS = [
   "migrations/040-sandbox-cutover.sql",
   "migrations/041-live-deltas.sql",
   "migrations/042-live-deltas-message.sql",
+  "migrations/043-monitor-claimed-at.sql",
 ];
 // The production pool's size: the attached streams and a running turn share it.
 const POOL_SIZE = 5;

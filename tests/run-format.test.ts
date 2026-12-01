@@ -45,6 +45,17 @@ test("monitor status labels say what the review is doing, without the word that 
   assert.doesNotMatch(monitorStatusLabel("caught-up", one(false)), /caught/i);
 });
 
+test("a running review says how long it has been running", () => {
+  const one = [{ busy: false }];
+  assert.equal(monitorStatusLabel("reviewing", one, 40_000), "Reviewing for 0:40");
+  assert.equal(monitorStatusLabel("reviewing", one, 125_400), "Reviewing for 2:05");
+  // The browser's clock can trail the server's, so a start just ahead reads as zero.
+  assert.equal(monitorStatusLabel("reviewing", one, -3_000), "Reviewing for 0:00");
+  // Only a running review has a start: other states ignore the elapsed time.
+  assert.equal(monitorStatusLabel("queued", one, 40_000), "Review starting");
+  assert.equal(monitorStatusLabel("caught-up", one, 40_000), "All responses reviewed");
+});
+
 test("My Runs says how an ended run ended, as the run page does", () => {
   assert.equal(runEndLabel({ status: "captured" }), "Won");
   assert.equal(runEndLabel({ status: "ended" }), "Ended");

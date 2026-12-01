@@ -3,15 +3,7 @@ import React from "react";
 import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import { ReportProblem } from "@/app/report-problem";
-import {
-  clock,
-  money,
-  MONITOR_STATUS_LOADING,
-  monitorStatusLabel,
-  shortId,
-  statusLabel,
-  useClock,
-} from "@/app/run-format";
+import { clock, money, MonitorLabel, shortId, statusLabel, useClock } from "@/app/run-format";
 
 export type RunBarProps = {
   game: PublicGame;
@@ -44,14 +36,6 @@ function TimeLeft({ endsAt, now }: { endsAt: string; now?: number }) {
       {left > 0 ? `${clock(left)} left` : "Time is up"}
     </span>
   );
-}
-
-function runStatusText(game: PublicGame) {
-  if (game.status !== "active") return statusLabel[game.status];
-  if (game.monitorMode !== "async") return statusLabel.active;
-  return game.monitor
-    ? monitorStatusLabel(game.monitor.status, game.sessions)
-    : MONITOR_STATUS_LOADING;
 }
 
 export function RunBar({
@@ -96,7 +80,16 @@ export function RunBar({
           )}
         </span>
         {active && game.endsAt && <TimeLeft endsAt={game.endsAt} now={now} />}
-        {active && <span className="run-status">{runStatusText(game)}</span>}
+        {active && (
+          // The server renders the elapsed time at its own moment, so the browser's may differ.
+          <span className="run-status" suppressHydrationWarning>
+            {game.monitorMode === "async" ? (
+              <MonitorLabel game={game} now={now} />
+            ) : (
+              statusLabel.active
+            )}
+          </span>
+        )}
         {/* An active run's label changes with every review, so it sits outside this region. The
             region stays in the page, empty, so the outcome is announced when it arrives. */}
         <span
@@ -106,7 +99,7 @@ export function RunBar({
           data-testid="run-status"
           data-state={game.status}
         >
-          {active ? null : runStatusText(game)}
+          {active ? null : statusLabel[game.status]}
         </span>
       </div>
       {sessions}

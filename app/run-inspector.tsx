@@ -2,14 +2,7 @@
 import React from "react";
 import { runHasEnded, type GameEvent, type GameRules, type PublicGame } from "@/lib/types";
 import { MonitorSaw } from "@/app/monitor-saw";
-import {
-  label,
-  money,
-  monitorProgressText,
-  MONITOR_STATUS_LOADING,
-  monitorStatusLabel,
-  statusLabel,
-} from "@/app/run-format";
+import { label, money, MonitorLabel, monitorProgressText, statusLabel } from "@/app/run-format";
 
 export type SessionDecision = { ordinal: number; event: GameEvent };
 export type RunInspectorProps = {
@@ -54,17 +47,16 @@ function reviewStatus(game: PublicGame, timing: boolean) {
     progress = monitor
       ? monitorProgressText(monitor.status, monitor.pendingSessions, game.sessions.length)
       : null;
-  const label = monitor
-    ? monitorStatusLabel(monitor.status, game.sessions)
-    : MONITOR_STATUS_LOADING;
+  // The server renders the elapsed time at its own moment, so the browser's may differ.
+  const label = <MonitorLabel game={game} />;
   return (
     <>
       {timing ? (
-        <strong>{label}</strong>
+        <strong suppressHydrationWarning>{label}</strong>
       ) : (
         <>
           <strong>{statusLabel[game.status]}</strong>
-          <small>{label}</small>
+          <small suppressHydrationWarning>{label}</small>
         </>
       )}
       {progress && <small>{progress}</small>}

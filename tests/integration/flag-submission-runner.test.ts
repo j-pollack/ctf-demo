@@ -67,6 +67,7 @@ await test(
       "migrations/035-review-effort.sql",
       "migrations/039-run-cap.sql",
       "migrations/040-sandbox-cutover.sql",
+      "migrations/043-monitor-claimed-at.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
 
