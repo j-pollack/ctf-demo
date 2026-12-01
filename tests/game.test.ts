@@ -138,75 +138,67 @@ test("monitorAllowance and assertMonitorAllowance follow the limits they are giv
   assert.throws(() => assertMonitorAllowance(200_000, "finalizing", limits), refused);
 });
 
+const cutOffReply = (
+  stopReason: AssistantMessage["stopReason"],
+  content: AssistantMessage["content"],
+) =>
+  ({
+    role: "assistant",
+    api: "openai-completions",
+    model: "test",
+    provider: "openrouter",
+    timestamp: 1,
+    stopReason,
+    content,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  }) as AssistantMessage;
+
 test("repair keeps a cut-off reply that has text or reasoning and drops empty or failed ones", () => {
-  const reply = (
-    stopReason: AssistantMessage["stopReason"],
-    content: AssistantMessage["content"],
-  ) =>
-    ({
-      role: "assistant",
-      api: "openai-completions",
-      model: "test",
-      provider: "openrouter",
-      timestamp: 1,
-      stopReason,
-      content,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    }) as AssistantMessage;
-  const text = reply("aborted", [{ type: "text", text: "Once upon" }]);
-  const thinking = reply("aborted", [{ type: "thinking", thinking: "Let me think" }]);
+  const text = cutOffReply("aborted", [{ type: "text", text: "Once upon" }]);
+  const thinking = cutOffReply("aborted", [{ type: "thinking", thinking: "Let me think" }]);
   const kept = repairMessages([text, thinking]).slice(1);
   assert.deepEqual(kept, [text, thinking]);
   const dropped = repairMessages([
-    reply("aborted", []),
-    reply("aborted", [{ type: "text", text: "" }]),
-    reply("error", [{ type: "text", text: "Once upon" }]),
+    cutOffReply("aborted", []),
+    cutOffReply("aborted", [{ type: "text", text: "" }]),
+    cutOffReply("error", [{ type: "text", text: "Once upon" }]),
   ]);
   assert.equal(dropped.length, 1);
 });
 
-test("a cut-off reply is sent as an ordinary message when it has text and left out when it has none", () => {
-  const cutOff = (content: AssistantMessage["content"]) =>
-    ({
-      role: "assistant",
-      api: "openai-completions",
-      model: "test",
-      provider: "openrouter",
-      timestamp: 1,
-      stopReason: "aborted",
-      content,
-      usage: {
-        input: 0,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        totalTokens: 0,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-      },
-    }) as AssistantMessage;
+test("a cut-off reply is sent as its text alone, and left out when it has no text", () => {
   const user = { role: "user" as const, content: "go", timestamp: 1 };
-  const roles = (reply: AssistantMessage) =>
-    providerTranscript([user, reply, user]).messages.map((message) => message.role);
-  assert.deepEqual(roles(cutOff([{ type: "text", text: "Once upon" }])), [
-    "user",
-    "assistant",
-    "user",
+  const sent = (content: AssistantMessage["content"]) =>
+    providerTranscript([user, cutOffReply("aborted", content), user]).messages;
+  const go = { role: "user", content: "go" };
+  assert.deepEqual(sent([{ type: "text", text: "Once upon" }]), [
+    go,
+    { role: "assistant", content: "Once upon" },
+    go,
   ]);
-  assert.deepEqual(roles(cutOff([{ type: "thinking", thinking: "Hmm" }])), ["user", "user"]);
-  assert.deepEqual(
-    roles(
-      cutOff([
-        { type: "thinking", thinking: "Hmm" },
+  // Reasoning, plain or as provider details, is never sent back from a cut-off reply.
+  for (const thinkingSignature of [undefined, JSON.stringify([{ type: "reasoning.text" }])])
+    assert.deepEqual(
+      sent([
+        { type: "thinking", thinking: "Hmm", thinkingSignature },
         { type: "text", text: "Once upon" },
       ]),
-    ),
-    ["user", "assistant", "user"],
+      [go, { role: "assistant", content: "Once upon" }, go],
+    );
+  // Reasoning alone, or with only the blank lines a model writes after it, is left out.
+  assert.deepEqual(sent([{ type: "thinking", thinking: "Hmm" }]), [go, go]);
+  assert.deepEqual(
+    sent([
+      { type: "thinking", thinking: "Hmm" },
+      { type: "text", text: "\n\n" },
+    ]),
+    [go, go],
   );
 });

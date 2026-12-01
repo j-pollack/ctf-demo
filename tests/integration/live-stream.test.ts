@@ -1268,6 +1268,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     );
     assert.equal(await gameTurns(gameId), 0);
     assert.equal((await sessionOf(gameId)).turns, 0);
+    assert.deepEqual(await liveRows(gameId), [], "no live rows");
   };
 
   await t.test("T1: a response cut off by its deadline saves the text it had", async () => {
@@ -1373,7 +1374,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
   await t.test("T5: a response cut off before any output saves nothing", async () => {
     const { game } = await timeOut({ deltas: [], endless: true });
     await notSaved(game.id);
-    assert.ok((await storedEvents(game.id)).some((event) => event.kind === "error"));
+    assert.equal((await storedEvents(game.id)).at(-1)?.kind, "error");
   });
 
   await t.test("T7: a Stop saves the partial and does not continue by itself", async () => {
@@ -1395,6 +1396,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     assert.equal(agent.text, PARTIAL_TEXT);
     assert.equal(agent.partial, true);
     assert.ok(!events.some((event) => event.autoContinue));
+    assert.equal(events.at(-1)?.kind, "error");
     assert.equal(await gameTurns(game.id), 1);
     // A typed instruction after the Stop follows the partial directly.
     const next = await claimGameSession(game.id, game.id, who.id);

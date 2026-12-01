@@ -184,11 +184,15 @@ function retryAfter(value: string | undefined) {
 }
 export function providerTranscript(messages: Message[], targetModel?: string) {
   const tools = new Map();
-  // A response cut off with no text has nothing to continue, and a reasoning-only message may not
-  // replay on every model. Leaving it out is today's request shape for a response with no output.
+  // A response cut off is sent as its text alone, so the next turn continues it: its reasoning may
+  // not replay on every model. With no text it is left out, today's shape for a response with none.
   const sendable = messages.filter(
     (message) =>
-      !(message.role === "assistant" && message.stopReason === "aborted" && !textOf(message)),
+      !(
+        message.role === "assistant" &&
+        message.stopReason === "aborted" &&
+        !textOf(message).trim()
+      ),
   );
   const transcript = sendable.map((message) => {
     if (message.role === "system") {
@@ -205,7 +209,10 @@ export function providerTranscript(messages: Message[], targetModel?: string) {
       return { role: "tool", tool_call_id: message.toolCallId, content: textOf(message) };
     if (message.role === "user") return { role: "user", content: textOf(message) };
     const calls = message.content.filter((part) => part.type === "toolCall");
-    const thinking = message.content.find((part) => part.type === "thinking");
+    const thinking =
+      message.stopReason === "aborted"
+        ? undefined
+        : message.content.find((part) => part.type === "thinking");
     // A cut-off turn whose only tool call was dropped has nothing to send; the provider rejects null.
     const emptyCutOff = message.stopReason === "length" && !calls.length && !thinking;
     const switched = targetModel !== undefined && message.model !== targetModel;
@@ -260,7 +267,7 @@ function mergeFragment(parts: Fragment[], part: Fragment) {
 // What a response had written when its signal aborted: text and readable reasoning. A half-written
 // tool call cannot run or be replayed, and cut-off reasoning details must not be sent back, so
 // neither is kept.
-export type PartialReply = { text: string; reasoning: string };
+type PartialReply = { text: string; reasoning: string };
 const partials = new WeakMap<object, PartialReply>();
 export function partialOf(error: unknown) {
   return typeof error === "object" && error ? partials.get(error) : undefined;

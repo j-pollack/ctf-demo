@@ -36,7 +36,7 @@ The plan verifier found that a lost lease cannot save a partial, because another
   - `live.clear(ended)` runs before its `agent` event;
   - it is emitted as `kind: "agent"` with `text`, `reasoning` and `liveMessage`, and no `command` or `commands`;
   - the event carries `partial: true` in data, for the monitor and admin views. The stored message carries no extra field, because `stopReason: "aborted"` already marks it and a custom field may not survive Pi's session manager. The player's transcript shows no note.
-  - This applies to a deadline or a player's Stop while the run is active. Nothing is saved when the lease is lost or the run has already ended, because `persistReviewedSessionMessages` checks the run status and generation. Those cases end with the error, as today.
+  - This applies to a deadline or a player's Stop while the run is active. Nothing is saved when the lease is lost or the run has already ended, because `persistReviewedSessionMessages` checks the run status and generation. Those cases save nothing, as today.
 - **Keep it on load.** `repairMessages` keeps an `aborted` assistant message that has text or reasoning. It still drops `error` messages and empty `aborted` ones. The transcript evidence therefore stays append-only across the next turn, with no new review epoch.
 - **Send it.** `providerTranscript` sends a partial with text as an ordinary assistant message, with its reasoning handled like a completed message's plain reasoning. It leaves out a partial with no text. That is today's request shape, two user messages in a row, which every provider in `AGENT_PROVIDERS` already accepts. A reasoning-only partial is still stored and emitted for the transcript and the monitor.
 - **Unchanged:**
@@ -72,7 +72,7 @@ Integration tests, using the existing "endless", "paced" and "slow" OpenRouter f
 - **T7. Stop.** A player's Stop mid-text saves the partial in the same way, with no `autoContinue`. A typed instruction after the Stop sends `assistant(partial)` immediately before it.
 - **T8. Monitor.** The partial appears in the monitor's transcript document. The next turn's evidence write is append-only, so the review epoch does not change.
 - **T9. Existing guarantees.** L9 and S7 are updated on purpose (the partial is now saved), along with the chain, marker and Stop tests from `server-continuation.md` and `live-stream.md`.
-- **T12. Lost lease.** A response whose lease is lost mid-text saves nothing: no agent event, no stored message, the turn count unchanged, and the error as today.
+- **T12. Lost lease.** A response whose lease is lost mid-text saves nothing: no agent event, no stored message, no live rows and the turn count unchanged. As today, it writes no error event either, because the instance has lost the run.
 - **T13. Stall.** A stream that stalls mid-text still drops the text: no agent event, and the 504 error as today.
 
 Browser stories, on the faked stack:
