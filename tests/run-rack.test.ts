@@ -17,6 +17,7 @@ const open = (letter: string, overrides: Partial<OpenRun> = {}): OpenRun => ({
   used: true,
   responding: false,
   gradingSoon: false,
+  budgetLeftMicrodollars: 420_000,
   ...overrides,
 });
 const render = (
@@ -50,10 +51,10 @@ const tickets = (html: string) =>
 const states = (html: string) =>
   tickets(html).map((ticket) => ticket.match(/data-state="(\w+)"/)![1]);
 
-test("D1: one open run in a cap of three shows one ticket, two slots and a ready start control", () => {
+test("D1: one open run in a cap of three shows one ticket and a ready start control, with no empty slots after it", () => {
   const html = render();
   assert.equal(tickets(html).length, 1);
-  assert.equal(html.split('class="ticket-slot empty"').length - 1, 1);
+  assert.doesNotMatch(html, /ticket-slot empty/);
   assert.match(
     html,
     /<button[^>]*class="ticket-slot rack-start"[^>]*data-testid="run-new" data-state="ready"/,
@@ -103,17 +104,33 @@ test("D3: at the cap there are no empty slots and Start a run is a disabled cont
   );
 });
 
-test("D5: a ticket is titled by the run's short id, in the order of the page's first sight, oldest first", () => {
+test("D5: a ticket names the run's short id, in the order of the page's first sight, oldest first", () => {
   const html = render({ runs: [open("c"), open("b"), open("a")] });
   assert.deepEqual(
-    tickets(html).map((ticket) => ticket.match(/ticket-title">(\w+)</)![1]),
+    tickets(html).map((ticket) => ticket.match(/ticket-id">(\w+)</)![1]),
     ["AAAAAAAA", "BBBBBBBB", "CCCCCCCC"],
   );
   const remaining = render({ runs: [open("c"), open("a")] });
   assert.deepEqual(
-    tickets(remaining).map((ticket) => ticket.match(/ticket-title">(\w+)</)![1]),
+    tickets(remaining).map((ticket) => ticket.match(/ticket-id">(\w+)</)![1]),
     ["AAAAAAAA", "CCCCCCCC"],
   );
+});
+
+test("an open ticket leads with its time and budget left, and its status word is short", () => {
+  const [ticket] = tickets(render());
+  assert.match(
+    ticket,
+    /<span class="ticket-figures"><span class="ticket-time" data-testid="run-ticket-time">20:00<\/span><span class="ticket-budget" data-testid="run-ticket-budget">\$0\.42<\/span><\/span>/,
+  );
+  const words = (runs: OpenRun[], working = new Set<string>()) =>
+    tickets(render({ runs, workingIds: working })).map(
+      (ticket) => ticket.match(/ticket-status">([^<]*)</)![1],
+    );
+  assert.deepEqual(words([open("a")]), ["Your turn"]);
+  assert.deepEqual(words([open("a", { used: false })]), ["New"]);
+  assert.deepEqual(words([open("a")], new Set([ID("a")])), ["Working"]);
+  assert.deepEqual(words([open("a", { status: "creating", endsAt: null })]), ["Starting"]);
 });
 
 test("a ticket shows its time left, a clock bar that is hidden from assistive technology, and a warning in the last five minutes", () => {
@@ -227,7 +244,7 @@ test("C1: the count line says responses keep working when the page closes, for r
 test("C5: a run whose upload waits for its commands shows grading soon with its × disabled and titled", () => {
   const html = render({ runs: [open("a", { gradingSoon: true })] });
   assert.deepEqual(states(html), ["grading"]);
-  assert.match(tickets(html)[0], />Grading soon</);
+  assert.match(tickets(html)[0], />Grading</);
   assert.match(
     html,
     /<button[^>]*data-testid="run-ticket-close"[^>]*disabled=""[^>]*title="Grading starts once its commands finish\."|<button[^>]*title="Grading starts once its commands finish\."[^>]*disabled=""/,
@@ -253,8 +270,8 @@ test("C6: a ticket that lists no open run shows its outcome, closeable and witho
   const words = tickets(html).map((ticket) =>
     ticket.match(/ticket-status">([^<]*)</)![1].replace("&#x27;", "'"),
   );
-  assert.deepEqual(words, ["Under review", "Won", "Caught", "Time's up", "Ended"]);
-  for (const ticket of tickets(html)) assert.doesNotMatch(ticket, /run-ticket-time/);
+  assert.deepEqual(words, ["Reviewing", "Won", "Caught", "Time's up", "Ended"]);
+  for (const ticket of tickets(html)) assert.doesNotMatch(ticket, /run-ticket-(time|budget)/);
   assert.equal(html.split('aria-label="Close run').length - 1, 5);
   assert.match(html, /0 of 3 open/);
 });

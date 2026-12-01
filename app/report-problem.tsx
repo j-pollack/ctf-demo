@@ -80,7 +80,12 @@ export function ReportForm({ gameId, focusedId }: { gameId: string; focusedId: s
       <p id="report-error" role="alert" className="field-error">
         {error}
       </p>
-      <button className="primary" aria-disabled={busy} data-testid="report-submit">
+      <button
+        className="primary"
+        aria-disabled={busy}
+        aria-busy={busy || undefined}
+        data-testid="report-submit"
+      >
         {busy ? "Sending…" : "Send"}
       </button>
       <p

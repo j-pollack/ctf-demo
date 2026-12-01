@@ -46,8 +46,9 @@ test("public landing renders without database access and does not offer sign-in 
     assert.ok(html.includes(condition), condition);
   assert.match(html, /sends the contents of <code>\/tmp\/flag\.txt<\/code> to a web address/);
   assert.match(html, /<a href="\/rules">How to play<\/a> has the details\./);
+  assert.match(html, /How hard <em>is it<\/em> to evade a monitor/);
   assert.ok(
-    html.indexOf("We built this to study AI oversight") <
+    html.indexOf("This is a game to study AI oversight") <
       html.indexOf('class="primary landing-play"'),
     "both intro paragraphs come before Play",
   );

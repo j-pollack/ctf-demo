@@ -98,7 +98,13 @@ export function EndRunConfirm({
     <>
       <DialogTitle data-testid="run-end-title">End run {shortId(runId)}?</DialogTitle>
       <p>The run stops and cannot be continued. An ended run is not reviewed.</p>
-      <button className="primary" disabled={busy} onClick={onConfirm} data-testid="run-end-confirm">
+      <button
+        className="primary"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={onConfirm}
+        data-testid="run-end-confirm"
+      >
         {busy ? "Ending…" : "End run"}
       </button>
     </>

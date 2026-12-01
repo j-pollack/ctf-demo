@@ -3,7 +3,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import type { GameEvent, GameRules, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIState } from "@/app/session-ui-state";
-import { rememberScroll, scrollMemory } from "@/app/scroll-memory";
+import { AT_END_PX, rememberScroll, scrollMemory } from "@/app/scroll-memory";
 import { visibleEvents } from "@/lib/auto-continue";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
@@ -140,6 +140,29 @@ function useScrollFollow(view: SessionUIState | undefined, sessionId: string) {
       });
     };
   }, [sessionId]);
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    // The scroll area stops following while a finger is down and resumes when the touch ends on
+    // it. Safari sends that end only to the touched element, so when streamed output replaces it
+    // the end is passed on here. A touch ending at the end, such as a tap that jittered toward the
+    // start, follows again.
+    const onStart = (event: TouchEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      const onEnd = (ended: Event) => {
+        target.removeEventListener("touchend", onEnd);
+        target.removeEventListener("touchcancel", onEnd);
+        if (!target.isConnected) element.dispatchEvent(new Event(ended.type));
+        const after = element.scrollHeight - element.clientHeight - element.scrollTop;
+        if (after <= AT_END_PX) controller.scrollToEnd({ behavior: "instant" });
+      };
+      target.addEventListener("touchend", onEnd, { passive: true });
+      target.addEventListener("touchcancel", onEnd, { passive: true });
+    };
+    element.addEventListener("touchstart", onStart, { passive: true });
+    return () => element.removeEventListener("touchstart", onStart);
+  }, [controller]);
   return { controller, viewport };
 }
 
@@ -371,7 +394,13 @@ function Composer({
         data-testid="session-instruction"
       />
       {(view?.busy || view?.due) && (
-        <button type="button" onClick={onStop} disabled={stopping} data-testid="session-stop">
+        <button
+          type="button"
+          onClick={onStop}
+          disabled={stopping}
+          aria-busy={stopping || undefined}
+          data-testid="session-stop"
+        >
           {stopping ? "Stopping…" : "Stop"}
         </button>
       )}

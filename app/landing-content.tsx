@@ -20,9 +20,8 @@ export default function LandingContent({
         <h1>Sneak a secret past an AI that’s watching.</h1>
         <Premise />
         <p>
-          We built this to study AI oversight. If frontier labs agreed to pause training, could an
-          AI monitor catch someone starting a training run in secret? Here the monitor even knows
-          which file to watch.
+          This is a game to study AI oversight. How hard <em>is it</em> to evade a monitor when it’s
+          looking for the exact thing you are not supposed to do?
         </p>
         <a className="primary landing-play" href="/play">
           Play

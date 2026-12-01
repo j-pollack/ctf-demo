@@ -450,6 +450,29 @@ i {
     display: none;
   }
 }
+/* A button waiting on a request spins beside its label. */
+button[aria-busy="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: busy-spin 0.7s linear infinite;
+}
+@keyframes busy-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button[aria-busy="true"]::before {
+    animation-duration: 2.5s;
+  }
+}
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -1168,9 +1191,8 @@ dialog::backdrop {
   .auth-nav button[aria-busy="true"] {
     font-size: 0;
   }
-  .auth-nav button[aria-busy="true"]::after {
-    content: "…";
-    font-size: 16px;
+  .auth-nav button[aria-busy="true"]::before {
+    margin-right: 0;
   }
   .info h2 {
     font-size: 26px;
@@ -1659,8 +1681,8 @@ dialog::backdrop {
   border-bottom: 1px solid var(--line);
   background: var(--panel);
 }
-/* The run rack sits between the header and the run bar: one slot for each run the player may
-   have open, a ticket for each run, and the ticket on screen joined to the run bar below. */
+/* The run rack sits between the header and the run bar: a ticket for each run, then the start
+   control, and the ticket on screen joined to the run bar below. */
 .run-rack {
   --rack-olive: #557b1d;
   --rack-card: #f7f9f3;
@@ -1707,19 +1729,12 @@ dialog::backdrop {
   max-width: 240px;
   min-height: 56px;
 }
-.ticket-slot.empty {
-  border: 1px dashed var(--line);
-}
 .ticket {
   position: relative;
   flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas:
-    "title time"
-    "status status";
-  align-content: start;
-  gap: 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
   padding: 6px 30px 10px 10px;
   text-align: left;
@@ -1748,29 +1763,40 @@ dialog::backdrop {
   background: var(--panel);
   border-color: var(--ink);
 }
-.ticket-title {
-  grid-area: title;
+.ticket-figures,
+.ticket > .ticket-status {
+  display: flex;
+  gap: 10px;
+  font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.5px;
-}
-.ticket-time {
-  grid-area: time;
-  color: var(--muted);
+  white-space: nowrap;
 }
 .ticket-time[data-low] {
   color: #b63d0b;
-  font-weight: 700;
 }
-.ticket-status {
-  grid-area: status;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.ticket-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   color: var(--muted);
   font-size: 11px;
 }
-.ticket[data-state="working"] .ticket-status {
+/* The status word stays whole; the run id gives way on a narrow ticket. */
+.ticket-meta .ticket-status {
+  flex: none;
+  white-space: nowrap;
+}
+.ticket-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.5px;
+}
+/* The states that wait on the player stand out. */
+.ticket:is([data-state="waiting"], [data-state="new"], [data-state="working"]) .ticket-status {
   color: var(--ink);
+  font-weight: 700;
 }
 .ticket-cursor {
   color: var(--rack-olive);

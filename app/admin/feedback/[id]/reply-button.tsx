@@ -8,6 +8,7 @@ export function ReplyButton() {
     <button
       className="primary"
       aria-disabled={pending}
+      aria-busy={pending || undefined}
       onClick={(event) => pending && event.preventDefault()}
       data-testid="feedback-thread-send"
     >

@@ -79,7 +79,12 @@ export function ContactForm() {
       <p id="contact-error" role="alert" className="field-error">
         {error}
       </p>
-      <button className="primary" aria-disabled={busy} data-testid="contact-submit">
+      <button
+        className="primary"
+        aria-disabled={busy}
+        aria-busy={busy || undefined}
+        data-testid="contact-submit"
+      >
         {busy ? "Sending…" : "Send"}
       </button>
       <p

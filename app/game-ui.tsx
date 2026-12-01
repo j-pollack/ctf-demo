@@ -2053,10 +2053,11 @@ export default function GameUI({
             <button
               className="primary"
               disabled={busy || !canStartNewRun || runsLeft === 0}
+              aria-busy={busy || undefined}
               onClick={() => void start()}
               data-testid="run-start-confirm"
             >
-              {busy ? "Setting up…" : "Start run"}
+              {busy ? "Starting run…" : "Start run"}
             </button>
           </>
         ) : modal === "end" && endTarget ? (

@@ -46,7 +46,12 @@ export function SignInPanel({
             placeholder="you@example.com"
             data-testid="signin-email"
           />
-          <button className="primary" disabled={busy} data-testid="signin-submit">
+          <button
+            className="primary"
+            disabled={busy}
+            aria-busy={busy || undefined}
+            data-testid="signin-submit"
+          >
             {busy ? "Sending…" : "Email me a link"}
           </button>
           <p className="hint">

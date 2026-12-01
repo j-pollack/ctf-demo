@@ -125,6 +125,6 @@ test("after a link is sent the address is cleared and the same address cannot be
   );
   assert.match(
     emailFields({ busy: true }),
-    /<button disabled="" data-testid="account-email-submit">Sending…<\/button>/,
+    /<button disabled="" aria-busy="true" data-testid="account-email-submit">Sending…<\/button>/,
   );
 });

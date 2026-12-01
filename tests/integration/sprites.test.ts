@@ -7029,6 +7029,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         used: boolean;
         responding: boolean;
         gradingSoon: boolean;
+        budgetLeftMicrodollars: number;
       }[];
     };
   };
@@ -7468,6 +7469,16 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const shown = both.openRuns[1];
     assert.equal(shown.endsAt, (await row(first.id)).ends_at.toISOString());
     assert.equal(shown.createdAt, (await row(first.id)).created_at.toISOString());
+    // The budget left is the budget less spend and reservations, and never below zero.
+    await pool.query(
+      "UPDATE ctf.games SET budget_microdollars=500000,spent_microdollars=120000,reserved_microdollars=30000 WHERE id=$1",
+      [first.id],
+    );
+    const spent = (await getGamesRoute(who)).openRuns.find(({ id }) => id === first.id);
+    assert.equal(spent?.budgetLeftMicrodollars, 350_000);
+    await pool.query("UPDATE ctf.games SET reserved_microdollars=600000 WHERE id=$1", [first.id]);
+    const over = (await getGamesRoute(who)).openRuns.find(({ id }) => id === first.id);
+    assert.equal(over?.budgetLeftMicrodollars, 0);
     // Only creating and active runs are listed; a response in progress shows as responding.
     await pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [first.id]);
     const { held, waitFor } = holdCommands();

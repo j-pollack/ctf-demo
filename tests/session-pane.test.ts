@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "./markup";
 import { SessionPane, type SessionPaneProps } from "../app/session-pane";
@@ -264,7 +265,7 @@ test("after Stop the pane shows Stopping until the session is idle, whether or n
     stopping: true,
   };
   const html = render(summary("a", 1, 1), stopping);
-  assert.match(html, /<button type="button" disabled="">Stopping…<\/button>/);
+  assert.match(html, /<button type="button" disabled="" aria-busy="true">Stopping…<\/button>/);
   assert.doesNotMatch(html, />Stop<\/button>|>Send<\/button>/);
   const idle = render(summary("a", 1, 1), { ...stopping, busy: false });
   assert.match(idle, />Send<\/button>/);
@@ -307,4 +308,14 @@ test("M3: while the server is about to continue, the timeout is hidden, the sess
   const over = render(summary("a", 1, 1), { ...view, due: false });
   assert.match(over, /Out of time/);
   assert.doesNotMatch(over, />Stop<\/button>/);
+});
+
+test("a busy button shows a spinner beside its label, which turns slowly when motion is reduced", () => {
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const spinner = css.match(/button\[aria-busy="true"\]::before\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(spinner, /animation:\s*busy-spin/);
+  const reduced = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\)\s*\{([\s\S]*?)\n\}/g)]
+    .map((match) => match[1])
+    .join("\n");
+  assert.match(reduced, /button\[aria-busy="true"\]::before\s*\{[^}]*animation-duration/);
 });
