@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { sessionLimitRefusal, type GameStatus, type SessionSummary } from "@/lib/types";
 import type { SessionUIMap } from "@/app/session-ui-state";
 import {
@@ -82,8 +82,13 @@ export function SessionChips({
     return () => observer.disconnect();
   }, [focusedIndex, sessions.length, pendingOrdinal]);
   const limitReason = sessionLimitRefusal(sessions.length, sessionLimit);
+  const label = useId();
   return (
     <div className="run-sessions">
+      {/* Names the chips beside the run tabs above, which are runs. */}
+      <span className="sessions-label" id={label}>
+        Sessions
+      </span>
       <div className="chips-frame">
         <button
           type="button"
@@ -100,7 +105,7 @@ export function SessionChips({
         <div
           className="chips"
           role="toolbar"
-          aria-label="Sessions"
+          aria-labelledby={label}
           ref={strip}
           onScroll={measureEdges}
         >

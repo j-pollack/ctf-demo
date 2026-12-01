@@ -115,6 +115,10 @@ test("D5: a ticket names the run's short id, in the order of the page's first si
     tickets(remaining).map((ticket) => ticket.match(/ticket-id">(\w+)</)![1]),
     ["AAAAAAAA", "CCCCCCCC"],
   );
+  // Each ticket carries its place in the rack, so a closed run renumbers the rest.
+  const number = (ticket: string) => ticket.match(/run-ticket-number">(\d+)</)![1];
+  assert.deepEqual(tickets(html).map(number), ["1", "2", "3"]);
+  assert.deepEqual(tickets(remaining).map(number), ["1", "2"]);
 });
 
 test("an open ticket leads with its time and budget left, and its status word is short", () => {

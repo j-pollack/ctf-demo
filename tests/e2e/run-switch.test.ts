@@ -212,7 +212,9 @@ journey(
       const [a, b] = runs;
 
       await showRun(page, a);
+      // A wheel toward the start is the reader leaving the end; the position alone is not.
       const before = await transcript(page).evaluate((element) => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
         element.scrollTop = 150;
         return { top: element.scrollTop, max: element.scrollHeight - element.clientHeight };
       });
@@ -317,6 +319,7 @@ journey(
         async () => (await page.getByTestId("transcript-live").count()) > 0,
       );
       const before = await transcript(page).evaluate((element) => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
         element.scrollTop = 150;
         return element.scrollTop;
       });

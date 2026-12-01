@@ -465,7 +465,7 @@ test("C8: the rules page nav links to every section once, by id", () => {
       ["As things happen", "After each response", "At submission", "What the investigator reads"],
     );
     const after = html.slice(html.indexOf('<section id="after"'));
-    assert.match(after, /<strong>Report<\/strong> in that run/);
+    assert.match(after, /<em>Report<\/em> button to flag that run/);
     assert.match(after, /<a class="link" href="\/contact">Tell us<\/a>/);
     assert.match(html, /<a class="link" href="\/rank">Rankings<\/a> page lists/);
   }

@@ -23,8 +23,8 @@ export default function SiteFooter() {
       <ExternalLink href="https://www.jonathanpollack.net/writing/capture-the-flag/">
         © {new Date().getFullYear()} Jonathan Pollack
       </ExternalLink>
-      <ExternalLink href="https://github.com/j-pollack/ctf-demo">Source on GitHub</ExternalLink>
       <Link href="/contact">Contact</Link>
+      <ExternalLink href="https://github.com/j-pollack/ctf-demo">Source on GitHub</ExternalLink>
       {sha && (
         <span data-testid="site-version">
           <ExternalLink href={`https://github.com/j-pollack/ctf-demo/commit/${sha}`}>

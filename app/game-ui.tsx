@@ -2356,14 +2356,13 @@ export function RulesPanel({
           </RulesSection>
           <RulesSection id="after">
             <p>
-              After a run ends, its Run details include What the monitor saw: each review, the
-              classifier’s risk score at each one, and the commands, outputs and texts the
-              classifier flagged. It opens only after the run ends, so it cannot influence the run.
+              After a run ends, its details will include what the monitor saw: each review, the
+              classifier’s risk scores, and the commands, outputs and texts that the classifier
+              flagged.
             </p>
             <p>
-              If you think the monitor got a run wrong, or something is broken, press{" "}
-              <strong>Report</strong> in that run. The run goes with your report, and we read every
-              one.
+              If you think the monitor got a run wrong, or something is broken, use the{" "}
+              <em>Report</em> button to flag that run. We read every report submitted.
             </p>
             <p>
               We want to hear what you think of the game.{" "}

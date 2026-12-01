@@ -101,6 +101,7 @@ function useTicketIds(userId: string, runs: readonly OpenRun[], loaded: boolean)
 function Ticket({
   run,
   id,
+  position,
   state,
   current,
   now,
@@ -111,6 +112,8 @@ function Ticket({
 }: {
   run?: OpenRun;
   id: string;
+  // The ticket's place in the rack, from 1, for scanning and picking a run at a glance.
+  position: number;
   state: TicketState;
   current: boolean;
   now: number;
@@ -149,6 +152,9 @@ function Ticket({
         data-state={state}
         onClick={onSelect}
       >
+        <span className="ticket-number" data-testid="run-ticket-number">
+          {position}
+        </span>
         {figures ? (
           <span className="ticket-figures">
             <span
@@ -272,12 +278,13 @@ export function RunRackView(
         {capped && start}
       </div>
       <div className="rack-row" ref={row} data-testid="run-rack-row">
-        {ids.map((id) => {
+        {ids.map((id, index) => {
           const run = byId.get(id);
           return (
             <Ticket
               key={id}
               id={id}
+              position={index + 1}
               run={run}
               state={ticketState(run, props.workingIds.has(id), props.outcomes?.get(id))}
               current={id === props.currentId}
