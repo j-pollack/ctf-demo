@@ -39,6 +39,8 @@ const MIGRATIONS = [
   "035-review-effort.sql",
   "039-run-cap.sql",
   "040-sandbox-cutover.sql",
+  "041-live-deltas.sql",
+  "042-live-deltas-message.sql",
 ];
 
 export type SeededWorkspace = {

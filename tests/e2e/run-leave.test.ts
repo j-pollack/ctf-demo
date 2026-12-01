@@ -71,6 +71,9 @@ journey(
     try {
       const pane = page.getByTestId("session-pane");
       await instruct(pane, `${KEYWORDS.slow} please`);
+      // The page shows the response working as soon as it sends. Leaving before the server has
+      // taken the instruction would abort that request and start no response.
+      await waitFor("the server to hold the response", () => responding([runId]));
       await waitLine(page, "working");
 
       // A reload with a response streaming asks no question. The page that comes back did not
@@ -111,6 +114,9 @@ journey(
     try {
       const pane = page.getByTestId("session-pane");
       await instruct(pane, `${KEYWORDS.slow} please`);
+      // The page shows the response working as soon as it sends. Leaving before the server has
+      // taken the instruction would abort that request and start no response.
+      await waitFor("the server to hold the response", () => responding([runId]));
       await waitLine(page, "working");
       await page.getByTestId("account-trigger").click();
       await page.getByTestId("account-sign-out").click();

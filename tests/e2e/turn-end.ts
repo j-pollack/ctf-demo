@@ -13,8 +13,8 @@ export type TurnEnd = { kind: "over" | "reply" | "error"; text: string } | undef
 // `events` are the run's user, agent and error events after the instruction, oldest first. A run
 // that is no longer open is over whatever else holds. Otherwise the turn is over only when no lease
 // is live and the newest event is a reply or an error. An error the server marks `autoContinue` is
-// followed by a continuation turn, the page's or the server's, with no live lease between the two,
-// so it is not an end. A continuation marker user event means a turn is starting.
+// followed by the server's continuation turn, which claims the session within milliseconds of the
+// release, so it is not an end. A continuation marker user event means a turn is starting.
 export function turnEnd(input: {
   status: string;
   leased: boolean;

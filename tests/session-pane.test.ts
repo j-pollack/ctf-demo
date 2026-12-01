@@ -289,7 +289,7 @@ test("the instruction stays editable while unconfirmed but Send waits for a non-
   );
 });
 
-test("M3: during a handoff the timeout is hidden, the session works, Stop shows and Send stays", () => {
+test("M3: while the server is about to continue, the timeout is hidden, the session works, Stop shows and Send stays", () => {
   const events: GameEvent[] = [
     { id: 1, kind: "user", text: "go" },
     { id: 2, kind: "error", text: "Out of time.", resumable: true, autoContinue: true },
@@ -298,13 +298,13 @@ test("M3: during a handoff the timeout is hidden, the session works, Stop shows 
     ...createSessionUIState({ runId: "run-1", id: "a", events }),
     draft: "my own next instruction",
   };
-  const waiting = render(summary("a", 1, 1), view, { handoff: true });
+  const waiting = render(summary("a", 1, 1), { ...view, due: true });
   assert.doesNotMatch(waiting, /Out of time/);
   assert.match(waiting, />Stop<\/button>/);
   assert.match(waiting, /<button class="primary">Send<\/button>/, "the player can still send");
   assert.match(waiting, /Agent working/);
-  // Once the handoff ends the error shows, and the composer is idle.
-  const over = render(summary("a", 1, 1), view, { handoff: false });
+  // Once the session is no longer due the error shows, and the composer is idle.
+  const over = render(summary("a", 1, 1), { ...view, due: false });
   assert.match(over, /Out of time/);
   assert.doesNotMatch(over, />Stop<\/button>/);
 });

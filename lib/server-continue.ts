@@ -1,25 +1,11 @@
-import { setTimeout as delay } from "node:timers/promises";
-import {
-  AUTO_CONTINUE_TEXT,
-  CONTINUE_GRACE_MS,
-  shouldAutoContinue,
-  trailingAutoContinues,
-} from "./auto-continue";
+import { AUTO_CONTINUE_TEXT, shouldAutoContinue, trailingAutoContinues } from "./auto-continue";
 import { db } from "./db";
 import { claimGameSession, OVER_TIME } from "./games";
 import { currentLimits } from "./limits";
 import { GameError } from "./policy";
 import { runGame } from "./runner";
-import type { GameEvent, GameStatus } from "./types";
+import type { GameEvent } from "./types";
 import { wakeContinue } from "./worker-wake";
-
-export { CONTINUE_GRACE_MS };
-
-let graceMs = CONTINUE_GRACE_MS;
-// Test seam: the integration tests shorten the wait. Called with no argument, it restores it.
-export function setContinueGrace(ms = CONTINUE_GRACE_MS) {
-  graceMs = ms;
-}
 
 // Passes every send through and remembers the last event, so the caller can tell after the
 // response whether it ended at its time limit and the session should be continued.
@@ -35,48 +21,63 @@ export function watchForContinuation(forward: (type: string, data: unknown) => v
   };
 }
 
-type Due = { ownerId: string; deadlineMs: number };
+const EXTRA_TURN_EVENTS = 4;
 
-// Whether the session is still waiting for a continuation. Read before the claim, because a claim
-// clears a stop request.
-async function due(gameId: string, sessionId: string): Promise<Due | undefined> {
+export type DueSession = { gameId: string; sessionId: string; ownerId: string; dueSince: Date };
+
+// The sessions waiting for the server to continue them, computed from what is stored so nothing
+// has to be kept in step with a Stop, End run, expiry, a claim or the end of a chain. A session is
+// due when its run is active and not over time, it holds no lease and has no stop mark, its newest
+// user or error event is a timeout the rule continues, and its chain is under the limit. `dueSince`
+// is that timeout's time. With no ids, every active run is read.
+export async function dueSessions(gameIds?: readonly string[]): Promise<DueSession[]> {
+  const { autoContinueTurns } = await currentLimits();
+  // The newest turn events decide it: a chain of N continues is the player's instruction and N
+  // markers, each followed by a timeout, which is 2N+2 events. A few more are read in case another
+  // error was recorded between two of them.
   const { rows } = await db.query<{
+    game_id: string;
+    session_id: string;
     owner_id: string;
-    status: GameStatus;
-    over_time: boolean;
-    leased: boolean;
-    stopped: boolean;
+    id: string;
+    data: Omit<GameEvent, "id">;
+    created_at: Date;
   }>(
-    `SELECT g.owner_id,g.status,${OVER_TIME} AS over_time,coalesce(s.lease_until>now(),false) AS leased,
-       s.stop_requested_at IS NOT NULL AS stopped
-     FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id AND s.id=$2
-     WHERE g.id=$1`,
-    [gameId, sessionId],
+    `SELECT s.game_id,s.id AS session_id,g.owner_id,e.id,e.data,e.created_at
+     FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id
+     CROSS JOIN LATERAL (
+       SELECT id,data,created_at FROM ctf.events e
+       WHERE e.game_id=s.game_id AND e.session_id=s.id AND e.data->>'kind' IN ('user','error')
+       ORDER BY e.id DESC LIMIT $2) e
+     WHERE g.status='active' AND NOT ${OVER_TIME}
+       AND NOT coalesce(s.lease_until>now(),false) AND s.stop_requested_at IS NULL
+       AND ($1::uuid[] IS NULL OR g.id=ANY($1))
+     ORDER BY s.game_id,s.id,e.id`,
+    [gameIds ? [...gameIds] : null, 2 * autoContinueTurns + EXTRA_TURN_EVENTS],
   );
-  const run = rows[0];
-  if (!run || run.over_time || run.leased || run.stopped) return undefined;
-  const { rows: stored } = await db.query<{ id: string; data: Omit<GameEvent, "id"> }>(
-    `SELECT id,data FROM ctf.events
-     WHERE game_id=$1 AND session_id=$2 AND data->>'kind' IN ('user','error') ORDER BY id`,
-    [gameId, sessionId],
-  );
-  const events = stored.map(({ id, data }) => ({ ...data, id: Number(id) }));
-  const limits = await currentLimits();
-  return shouldAutoContinue(
-    { status: run.status, events },
-    trailingAutoContinues(events),
-    limits.autoContinueTurns,
-  )
-    ? { ownerId: run.owner_id, deadlineMs: limits.responseSeconds * 1000 }
-    : undefined;
+  const sessions = Map.groupBy(rows, (row) => `${row.game_id}/${row.session_id}`);
+  return [...sessions.values()].flatMap((turns) => {
+    const events = turns.map(({ id, data }) => ({ ...data, id: Number(id) }));
+    if (
+      !shouldAutoContinue(
+        { status: "active", events },
+        trailingAutoContinues(events),
+        autoContinueTurns,
+      )
+    )
+      return [];
+    const { game_id, session_id, owner_id, created_at } = turns[turns.length - 1];
+    return [{ gameId: game_id, sessionId: session_id, ownerId: owner_id, dueSince: created_at }];
+  });
 }
 
-// Sends the session's next `Continue.` turn unless a page did, or the run, the lease or the limit
-// says there is nothing to do. Those are quiet: another sender won, or the chain is over.
+// Sends the session's next marker turn unless the run, the lease, a stop or the limit says there is
+// nothing to do. Those are quiet: another sender won, or the chain is over.
 export async function continueSession(gameId: string, sessionId: string) {
-  await delay(graceMs);
-  const turn = await due(gameId, sessionId);
+  // Read before the claim, because a claim clears a stop request.
+  const turn = (await dueSessions([gameId])).find((due) => due.sessionId === sessionId);
   if (!turn) return;
+  const { responseSeconds } = await currentLimits();
   let game;
   try {
     game = await claimGameSession(
@@ -93,7 +94,7 @@ export async function continueSession(gameId: string, sessionId: string) {
     if (error instanceof GameError && (error.status === 404 || error.status === 409)) return;
     throw error;
   }
-  const deadline = AbortSignal.timeout(turn.deadlineMs);
+  const deadline = AbortSignal.timeout(responseSeconds * 1000);
   const watch = watchForContinuation(() => {});
   await runGame(game, AUTO_CONTINUE_TEXT, deadline, watch.send, {
     auto: true,

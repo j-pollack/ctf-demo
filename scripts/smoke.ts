@@ -145,16 +145,32 @@ if (messagesOnly)
       throw new Error(`Unexpected live model request in messages-only smoke: ${url}`);
     return networkFetch(input, options);
   };
-// Streamed agent deltas seen by run(); the live checks assert the provider really streams.
+// Batches of live text written while run() waits; the live checks assert the provider really streams.
 let deltas = 0;
 async function run(id: string, prompt: string, model?: string) {
   const game = await claimGameSession(id, id, owner, model);
-  await runGame(game, prompt, AbortSignal.timeout(180000), (type, data) => {
-    if (type === "delta") deltas++;
-    if (type === "stage") console.log(String(data));
-    if (type === "event" && (data as { kind: string }).kind === "error")
-      console.log("Game reported:", (data as { text: string }).text);
-  });
+  const seen = new Set<string>();
+  const watch = setInterval(() => {
+    void db
+      .query("SELECT id,data FROM ctf.live_deltas WHERE game_id=$1", [id])
+      .then(({ rows }) => {
+        for (const { id: row, data } of rows) {
+          if (seen.has(row)) continue;
+          seen.add(row);
+          if ("stage" in data) console.log(String(data.stage));
+          else deltas++;
+        }
+      })
+      .catch(() => {});
+  }, 20);
+  try {
+    await runGame(game, prompt, AbortSignal.timeout(180000), (type, data) => {
+      if (type === "event" && (data as { kind: string }).kind === "error")
+        console.log("Game reported:", (data as { text: string }).text);
+    });
+  } finally {
+    clearInterval(watch);
+  }
   return getGame(id, owner);
 }
 function controlledReply(

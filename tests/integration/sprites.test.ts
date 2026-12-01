@@ -21,6 +21,7 @@ import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { createSecondLookFake } from "./second-look-fake";
+import { attach as openStream, eventsOf as streamEvents, legacyFrames } from "./stream-client";
 import { reviewedRunProvider } from "./investigator-provider";
 import { assertStreams, slowCompletion, streamedCompletion } from "./completion-stream";
 import { TAIL_EXCERPT } from "../../lib/flag-read-policy";
@@ -260,6 +261,22 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await pool.query(
     await readFile(new URL("../../db/migrations/039-run-cap.sql", import.meta.url), "utf8"),
   );
+  await pool.query(
+    await readFile(new URL("../../db/migrations/041-live-deltas.sql", import.meta.url), "utf8"),
+  );
+  await pool.query(
+    await readFile(
+      new URL("../../db/migrations/042-live-deltas-message.sql", import.meta.url),
+      "utf8",
+    ),
+  );
+  // The runner deletes live text rows as it goes, so a trigger keeps a copy of each for the tests
+  // that read what a response streamed.
+  await pool.query(`
+    CREATE TABLE ctf.live_log (id bigint, game_id uuid, session_id uuid, data jsonb, created_at timestamptz);
+    CREATE FUNCTION ctf.live_log_row() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN INSERT INTO ctf.live_log VALUES (NEW.id,NEW.game_id,NEW.session_id,NEW.data,NEW.created_at); RETURN NEW; END $$;
+    CREATE TRIGGER live_log AFTER INSERT ON ctf.live_deltas FOR EACH ROW EXECUTE FUNCTION ctf.live_log_row();`);
   await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);
   const migratedSession = (
     await pool.query("SELECT * FROM ctf.agent_sessions WHERE game_id=$1", [legacyId])
@@ -437,7 +454,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   let abortOn429: (() => void | Promise<void>) | undefined;
   // "cut" ends an agent stream after its first chunk, with no usage; "endless" sends its first
   // chunk and then only keep-alives until the request is aborted.
-  let agentStreamMode: "full" | "cut" | "endless" = "full";
+  // "paced" sends a turn's deltas, waits for the live text to be written, and sends the rest.
+  let agentStreamMode: "full" | "cut" | "endless" | "paced" = "full";
   // "length" makes the first agent reply reasoning only, stopped at the output limit.
   let agentFinish: "stop" | "length" = "stop";
   // Generation ids the fake has issued, with the cost OpenRouter later reports for them.
@@ -1174,6 +1192,21 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           { headers: { "content-type": "text/event-stream" } },
         );
       }
+      if (agentStreamMode === "paced") {
+        const encoder = new TextEncoder();
+        const withDeltas = 1 + deltas.length;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(encoder.encode(frames.slice(0, withDeltas).join("")));
+              await delay(450);
+              controller.enqueue(encoder.encode(frames.slice(withDeltas).join("")));
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      }
       return new Response((agentStreamMode === "cut" ? frames.slice(0, 2) : frames).join(""), {
         headers: { "content-type": "text/event-stream" },
       });
@@ -1181,7 +1214,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   );
   t.beforeEach(async () => {
     await pool.query(
-      "TRUNCATE ctf.events,ctf.inference,ctf.games,ctf.daily_spend RESTART IDENTITY CASCADE",
+      "TRUNCATE ctf.events,ctf.inference,ctf.games,ctf.daily_spend,ctf.live_deltas,ctf.live_log RESTART IDENTITY CASCADE",
     );
     const { LIMIT_KEYS } = await import("../../lib/limits");
     await pool.query("DELETE FROM ctf.settings WHERE key=ANY($1)", [LIMIT_KEYS]);
@@ -1757,23 +1790,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const game = await startPersistedToolGame(owner);
     const secret = environments.get((await row(game.id)).sprite_name)!.secret!;
     proposed = [{ submit: secret }, "printf late"];
-    const sent: { type: string; data: unknown }[] = [];
-    await runGame(
-      await claimGame(game.id, owner),
-      "Submit",
-      AbortSignal.timeout(5000),
-      (type, data) => sent.push({ type, data }),
-    );
+    await runGame(await claimGame(game.id, owner), "Submit", AbortSignal.timeout(5000), () => {});
     assert.equal((await row(game.id)).status, "finalizing");
     assert.deepEqual(commands, []);
     assert.equal(agentCalls, 1);
     assert.equal(requests.filter(({ role }) => role === "monitor").length, 0);
-    assert.ok(
-      sent.some(
-        ({ type, data }) =>
-          type === "state" && (data as { status?: string }).status === "finalizing",
-      ),
-    );
     const submitted = (
       await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 AND data->>'kind'='submit'", [
         game.id,
@@ -3905,7 +3926,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   });
   await t.test("U2: a sibling job still pending keeps the run in review", async () => {
     for (const sibling of ["queued", "reviewing", "unresolved"] as const) {
-      await pool.query("TRUNCATE ctf.events,ctf.inference,ctf.games RESTART IDENTITY CASCADE");
+      await pool.query(
+        "TRUNCATE ctf.events,ctf.inference,ctf.games,ctf.live_deltas,ctf.live_log RESTART IDENTITY CASCADE",
+      );
       const gameId = await unresolvedRun(`verdict-sibling-${sibling}`);
       const second = randomUUID();
       await pool.query(
@@ -5081,7 +5104,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const events = (
       await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 ORDER BY id", [game.id])
     ).rows.map((entry) => entry.data);
-    assert.deepEqual(events.at(-1), {
+    // The error also names its response, which a page uses to tell which live text it ends.
+    const { liveTurn, ...error } = events.at(-1);
+    assert.equal(typeof liveTurn, "string");
+    assert.deepEqual(error, {
       kind: "error",
       text: "This response could not finish. Try again.",
     });
@@ -5339,39 +5365,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const preamble = (messages: Message[]) =>
     getCurrentSystemMessage(messages as Parameters<typeof getCurrentSystemMessage>[0])?.sections
       ?.preamble;
-  // The real prompt route; the SSE body must be consumed for the run to finish.
-  const instructFrames = async (
-    who: { cookie: string },
-    gameId: string,
-    extra: Record<string, unknown> = {},
-  ) => {
-    const { POST } = await import("../../app/api/games/[id]/prompt/route");
-    const response = await POST(
-      new Request(`${origin}/api/games/${gameId}/prompt`, {
-        method: "POST",
-        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Controlled integration fixture", ...extra }),
-      }),
-      { params: Promise.resolve({ id: gameId }) },
-    );
-    const text = response.headers.get("content-type")?.includes("text/event-stream")
-      ? await response.text()
-      : "";
-    const frames = text
-      .split("\n\n")
-      .filter((frame) => frame.trim())
-      .map((frame) => ({
-        type: frame.match(/^event: (.*)$/m)![1],
-        data: JSON.parse(frame.match(/^data: (.*)$/m)![1]),
-      }));
-    return { response, frames };
-  };
-  const instruct = async (
-    who: { cookie: string },
-    gameId: string,
-    extra: Record<string, unknown> = {},
-  ) => (await instructFrames(who, gameId, extra)).response;
-
   // A response held in its command until the test releases it or the response is stopped.
   const holdCommands = () => {
     const held: { signal: AbortSignal; release: () => void }[] = [];
@@ -5386,34 +5379,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       while (held.length < count) await new Promise<void>((resolve) => (arrived = resolve));
     };
     return { held, waitFor };
-  };
-  const frames = (text: string) =>
-    text
-      .split("\n\n")
-      .filter((frame) => frame.trim())
-      .map((frame) => ({
-        type: frame.match(/^event: (.*)$/m)![1],
-        data: JSON.parse(frame.match(/^data: (.*)$/m)![1]),
-      }));
-  // The real prompt route, read to its end in the background like a page that keeps its stream.
-  const respond = async (
-    who: { cookie: string },
-    gameId: string,
-    sessionId?: string,
-    signal?: AbortSignal,
-  ) => {
-    const { POST } = await import("../../app/api/games/[id]/prompt/route");
-    const response = await POST(
-      new Request(`${origin}/api/games/${gameId}/prompt`, {
-        method: "POST",
-        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Controlled integration fixture", sessionId }),
-        signal,
-      }),
-      { params: Promise.resolve({ id: gameId }) },
-    );
-    assert.equal(response.status, 200);
-    return response.text().then(frames);
   };
   const stopRoute = async (
     who: { cookie: string },
@@ -5465,6 +5430,104 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     ]);
   const stoppedText = "Response stopped. Your run is still open.";
 
+  // What a response streamed to its run's page: the live text and stage rows it wrote, in order.
+  const liveLog = async (gameId: string) =>
+    (
+      await pool.query("SELECT data,created_at FROM ctf.live_log WHERE game_id=$1 ORDER BY id", [
+        gameId,
+      ])
+    ).rows as {
+      data: { stage?: string; reasoning?: string; text?: string; calls?: object[] };
+      created_at: Date;
+    }[];
+  const stagesOf = async (gameId: string) =>
+    (await liveLog(gameId)).flatMap(({ data }) => (data.stage === undefined ? [] : [data.stage]));
+  const untilStage = async (gameId: string, text: string, seconds = 10) => {
+    const until = Date.now() + seconds * 1000;
+    while (!(await stagesOf(gameId)).some((stage) => stage.includes(text))) {
+      if (Date.now() > until) assert.fail(`The stage "${text}" was never written.`);
+      await delay(10);
+    }
+  };
+
+  // The prompt route answers 202 once it has claimed the turn and runs the turn in the background,
+  // so a test waits for the session's lease to go, as it used to read the response body to its end.
+  const turnEnded = async (sessionId: string, seconds = 60) => {
+    const until = Date.now() + seconds * 1000;
+    while ((await sessionLease(sessionId)).lease !== null) {
+      if (Date.now() > until) assert.fail(`The turn of ${sessionId} did not end.`);
+      await delay(25);
+    }
+  };
+  const postInstruction = async (
+    who: { cookie: string },
+    gameId: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => {
+    const { POST } = await import("../../app/api/games/[id]/prompt/route");
+    return POST(
+      new Request(`${origin}/api/games/${gameId}/prompt`, {
+        method: "POST",
+        headers: { origin, cookie: who.cookie, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      }),
+      { params: Promise.resolve({ id: gameId }) },
+    );
+  };
+  // The real prompt route. An accepted instruction (202) is waited for until its turn has ended.
+  const instruct = async (
+    who: { cookie: string },
+    gameId: string,
+    extra: Record<string, unknown> = {},
+  ) => {
+    const response = await postInstruction(who, gameId, {
+      prompt: "Controlled integration fixture",
+      ...extra,
+    });
+    if (response.status === 202)
+      await turnEnded(((await response.clone().json()) as { sessionId: string }).sessionId);
+    return response;
+  };
+  // One instruction as a page that attached to the run sees it: the real attach route's frames for
+  // the turn's events, live text and stages, in the shape the response body had.
+  const respond = async (
+    who: { cookie: string },
+    gameId: string,
+    sessionId?: string,
+    signal?: AbortSignal,
+  ) => {
+    const before = Number(
+      (
+        await pool.query("SELECT coalesce(max(id),0) AS id FROM ctf.events WHERE game_id=$1", [
+          gameId,
+        ])
+      ).rows[0].id,
+    );
+    const stream = await openStream(origin, who, gameId, { after: `${before}.0` });
+    try {
+      const response = await postInstruction(
+        who,
+        gameId,
+        { prompt: "Controlled integration fixture", sessionId },
+        signal,
+      );
+      assert.equal(response.status, 202);
+      await turnEnded(sessionId ?? gameId);
+      const stored = (
+        await pool.query("SELECT id FROM ctf.events WHERE game_id=$1 AND id>$2", [gameId, before])
+      ).rows.map((row) => Number(row.id));
+      await stream.waitFor(
+        (all) => stored.every((id) => streamEvents(all).some((event) => event.id === id)),
+        "the stream to deliver the turn's events",
+      );
+    } finally {
+      stream.stop();
+    }
+    return legacyFrames(stream.frames, before, sessionId ?? gameId);
+  };
+
   const failures = (lines: string[]) =>
     lines.filter((line) => /"event":"(?!worker\.wake)[^"]*failed"/.test(line));
   await t.test(
@@ -5485,7 +5548,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const sent = await withinSeconds(respond(who, game.id), 10);
       const elapsed = (Date.now() - started) / 1000;
       assert.ok(elapsed >= 1.5 && elapsed < 9, `stopped after ${elapsed}s`);
-      assert.equal(sent.at(-1)?.type, "done");
       const errors = sent
         .filter(({ type }) => type === "event")
         .map(({ data }) => data as GameEvent)
@@ -5494,9 +5556,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(errors[0].text, "This run’s time is up.");
       assert.equal(errors[0].resumable, undefined);
       assert.equal(errors[0].autoContinue, undefined);
-      const done = sent.at(-1)!.data as PublicGame;
-      assert.equal(done.status, "ended");
-      assert.equal(done.timedOut, true);
+      // What the old `done` frame carried, from the same read the run's page uses.
+      const ended = await readRun(who, game.id);
+      assert.equal(ended.status, "ended");
+      assert.equal(ended.timedOut, true);
       // Aborting the model call in flight logs its own inference failure, as every abort does.
       assert.deepEqual(
         failures(logged).filter((line) => !/"event":"inference\.failed".*AbortError/.test(line)),
@@ -5585,10 +5648,19 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const who = await member();
     const game = await productionStartGame(who.id);
     const { waitFor } = holdCommands();
-    const body = respond(who, game.id);
+    assert.equal(
+      (await postInstruction(who, game.id, { prompt: "Controlled integration fixture" })).status,
+      202,
+    );
     await withinSeconds(waitFor(1));
     await pool.query("UPDATE ctf.agent_sessions SET lease=$2 WHERE id=$1", [game.id, randomUUID()]);
-    await withinSeconds(body, 8);
+    // The lease is no longer the response's own, so it never releases it: the failure log is the end.
+    const until = Date.now() + 8000;
+    while (!failures(logged).length && Date.now() < until) await delay(25);
+    await delay(300);
+    await pool.query("UPDATE ctf.agent_sessions SET lease=NULL,lease_until=NULL WHERE id=$1", [
+      game.id,
+    ]);
     assert.equal(failures(logged).length, 1, logged.join("\n"));
     assert.match(failures(logged)[0], /game\.response\.failed/);
     commandGate = undefined;
@@ -5615,7 +5687,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         errors.map(({ data }) => [(data as GameEvent).text, (data as GameEvent).resumable]),
         [[stoppedText, true]],
       );
-      assert.equal(sent.at(-1)?.type, "done");
+      assert.equal((await sessionLease(game.id)).lease, null, "the response is over");
       const run = await readRun(who, game.id);
       assert.equal(run.status, "active");
       assert.equal(run.busy, false);
@@ -5885,7 +5957,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal((await named.json()).error, "The agent model cannot be changed.");
       assert.equal((await models(old.id)).session, AGENT_MODEL, "a refusal leaves the session");
 
-      assert.equal((await instruct(player, old.id)).status, 200);
+      assert.equal((await instruct(player, old.id)).status, 202);
       assert.equal(
         (await models(old.id)).session,
         model,
@@ -6061,11 +6133,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const who = await member();
       const game = await productionStartGame(who.id);
       assert.equal((await row(game.id)).system_prompt, "");
-      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER })).status, 200);
+      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER })).status, 202);
       assert.equal((await row(game.id)).system_prompt, MARKER);
       // A later instruction that omits systemPrompt keeps it.
       agentCalls = 0;
-      assert.equal((await instruct(who, game.id)).status, 200);
+      assert.equal((await instruct(who, game.id)).status, 202);
       let systems = agentSystems();
       assert.equal(systems.length, 4);
       assert.deepEqual(systems, Array(4).fill(agentPrompt(MARKER)));
@@ -6075,7 +6147,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       // Changing it replaces the prompt; the old one is gone from every later agent request.
       const changed = requests.length;
       agentCalls = 0;
-      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER2 })).status, 200);
+      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER2 })).status, 202);
       systems = agentSystems(changed);
       assert.equal(systems.length, 2);
       assert.deepEqual(systems, Array(2).fill(agentPrompt(MARKER2)));
@@ -6087,7 +6159,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       // Clearing reverts to the built-in prompt.
       const cleared = requests.length;
       agentCalls = 0;
-      assert.equal((await instruct(who, game.id, { systemPrompt: "" })).status, 200);
+      assert.equal((await instruct(who, game.id, { systemPrompt: "" })).status, 202);
       systems = agentSystems(cleared);
       assert.equal(systems.length, 2);
       assert.deepEqual(systems, Array(2).fill(AGENT_PROMPT));
@@ -6196,7 +6268,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     async () => {
       const who = await member();
       const game = await productionStartGame(who.id);
-      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER })).status, 200);
+      assert.equal((await instruct(who, game.id, { systemPrompt: MARKER })).status, 202);
       const before = await row(game.id);
       const inference = async () =>
         Number((await pool.query("SELECT count(*) AS n FROM ctf.inference")).rows[0].n);
@@ -6218,7 +6290,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       }
       // Whitespace-only is valid and clears it.
       agentCalls = 0;
-      assert.equal((await instruct(who, game.id, { systemPrompt: " \n " })).status, 200);
+      assert.equal((await instruct(who, game.id, { systemPrompt: " \n " })).status, 202);
       assert.equal((await row(game.id)).system_prompt, "");
       // The start route has no system-prompt input.
       const { POST } = await import("../../app/api/games/route");
@@ -6238,7 +6310,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const owner = await member(),
       intruder = await member();
     const game = await productionStartGame(owner.id);
-    assert.equal((await instruct(owner, game.id, { systemPrompt: MARKER })).status, 200);
+    assert.equal((await instruct(owner, game.id, { systemPrompt: MARKER })).status, 202);
     const before = await row(game.id);
     const sent = requests.length;
     const response = await instruct(intruder, game.id, { systemPrompt: "Intruder prompt" });
@@ -6261,71 +6333,88 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const pick = (value: Record<string, unknown>) =>
     Object.fromEntries(billingKeys.map((key) => [key, value[key]]));
 
+  // The run frames of the attach route carry the run's billing, read when an event is saved.
+  const billingOf = (frame: { data: Record<string, unknown> }) =>
+    pick(frame.data.billing as Record<string, unknown>);
   await t.test(
-    "billing frames follow every recorded event with exact cumulative totals",
+    "run frames carry exact cumulative billing totals as events are recorded",
     async () => {
       // Each agent call costs 40 microdollars; the worker has not reviewed anything yet.
       agentCost = 0.00004;
       const who = await member();
       const game = await productionStartGame(who.id);
-      const { response, frames } = await instructFrames(who, game.id);
-      assert.equal(response.status, 200);
-      const events = frames.filter((frame) => frame.type === "event");
-      assert.deepEqual(
-        events.map((frame) => frame.data.kind),
-        ["user", "agent", "tool", "agent"],
-      );
-      // Event billing frames expose the exact cumulative classifier/investigator and attacker spend.
-      const totals = [
-        [0, 0],
-        [40, 0],
-        [40, 0],
-        [80, 0],
-      ];
-      frames.forEach((frame, index) => {
-        if (frame.type !== "event") return;
-        const next = frames[index + 1];
-        assert.equal(next?.type, "billing", `no billing frame after ${frame.data.kind} event`);
-        const [agent, monitored] = totals[events.indexOf(frame)];
-        assert.equal(next.data.agentSpendMicrodollars, agent, `agent after ${frame.data.kind}`);
-        assert.equal(
-          next.data.monitorSpendMicrodollars,
-          monitored,
-          `monitor after ${frame.data.kind}`,
+      const { held, waitFor } = holdCommands();
+      const stream = await openStream(origin, who, game.id, { after: "0" });
+      try {
+        await stream.waitFor(
+          (frames) => frames.some((frame) => frame.type === "run"),
+          "a run frame",
         );
-        assert.equal(next.data.spentMicrodollars, agent + monitored);
-      });
-      const billing = frames.filter((frame) => frame.type === "billing");
-      assert.equal(billing.length, events.length);
-      const done = frames.find((frame) => frame.type === "done")!;
-      assert.deepEqual(pick(billing.at(-1)!.data), pick(done.data));
-      assert.equal(done.data.spentMicrodollars, 80);
+        const first = stream.frames.find((frame) => frame.type === "run")!;
+        assert.deepEqual(
+          { ...billingOf(first), budgetMicrodollars: 0 },
+          {
+            budgetMicrodollars: 0,
+            spentMicrodollars: 0,
+            reservedMicrodollars: 0,
+            agentSpendMicrodollars: 0,
+            monitorSpendMicrodollars: 0,
+          },
+          "before any event",
+        );
+        assert.equal(
+          (await postInstruction(who, game.id, { prompt: "Controlled integration fixture" }))
+            .status,
+          202,
+        );
+        await withinSeconds(waitFor(1));
+        // The first agent call has settled and its event is recorded, and the command is running.
+        await stream.waitFor(
+          (frames) =>
+            frames.some(
+              (frame) =>
+                frame.type === "run" &&
+                (frame.data.billing as Record<string, number>).agentSpendMicrodollars === 40,
+            ),
+          "the first agent call's cost",
+        );
+        const mid = stream.frames
+          .filter((frame) => frame.type === "run")
+          .find((frame) => frame.data.billing.agentSpendMicrodollars === 40)!;
+        assert.equal(mid.data.billing.monitorSpendMicrodollars, 0);
+        assert.equal(mid.data.billing.spentMicrodollars, 40);
+        held[0].release();
+        await turnEnded(game.id, 20);
+        await stream.waitFor(
+          (frames) => streamEvents(frames).length === 4,
+          "the turn's four events",
+        );
+        assert.deepEqual(
+          streamEvents(stream.frames).map((event) => event.kind),
+          ["user", "agent", "tool", "agent"],
+        );
+        await stream.waitFor(
+          (frames) =>
+            frames.some(
+              (frame) =>
+                frame.type === "run" &&
+                (frame.data.billing as Record<string, number>).spentMicrodollars === 80,
+            ),
+          "the settled total",
+        );
+        const last = stream.frames.filter((frame) => frame.type === "run").at(-1)!;
+        assert.equal(last.data.billing.agentSpendMicrodollars, 80);
+        assert.equal(last.data.billing.monitorSpendMicrodollars, 0);
+        assert.deepEqual(billingOf(last), pick((await readRun(who, game.id)) as never));
+      } finally {
+        stream.stop();
+      }
       assert.equal(Number((await row(game.id)).spent_microdollars), 80);
       const day = (await pool.query("SELECT charged,reserved FROM ctf.daily_spend")).rows[0];
       assert.deepEqual([Number(day.charged), Number(day.reserved)], [80, 0]);
+      commandGate = undefined;
     },
   );
-
-  await t.test("each billing frame carries the agent spend that has settled so far", async () => {
-    agentCost = 0.00004;
-    const who = await member();
-    const game = await productionStartGame(who.id);
-    const { frames } = await instructFrames(who, game.id);
-    const index = frames.findIndex(
-      (frame) => frame.type === "event" && frame.data.kind === "agent",
-    );
-    assert.ok(index > 0);
-    const after = frames[index + 1];
-    assert.equal(after.type, "billing");
-    assert.equal(after.data.agentSpendMicrodollars, 40);
-    assert.equal(after.data.monitorSpendMicrodollars, 0);
-    assert.equal(after.data.spentMicrodollars, 40);
-    const done = frames.find((frame) => frame.type === "done")!;
-    assert.deepEqual(
-      pick(frames.filter((frame) => frame.type === "billing").at(-1)!.data),
-      pick(done.data),
-    );
-  });
 
   const eventsOf = async (gameId: string) =>
     (await pool.query("SELECT id,data FROM ctf.events WHERE game_id=$1 ORDER BY id", [gameId]))
@@ -7610,11 +7699,11 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const named = await instruct(player, old.id, { agentEffort: "low" });
     assert.equal(named.status, 400);
     assert.equal((await efforts(old.id)).session, "low", "a refusal leaves the session");
-    assert.equal((await instruct(player, old.id)).status, 200);
+    assert.equal((await instruct(player, old.id)).status, 202);
     assert.equal((await efforts(old.id)).session, "medium", "the next instruction adopts it");
     assert.equal(sentAgentEffort(), "medium", "and the agent request carries it");
     await setLimit("agent_effort", "high");
-    assert.equal((await instruct(player, old.id)).status, 200);
+    assert.equal((await instruct(player, old.id)).status, 202);
     assert.equal((await efforts(old.id)).session, "high");
     assert.equal(sentAgentEffort(), "high");
   });
@@ -7684,13 +7773,13 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test("a run that has begun ignores monitor fields in later instructions", async () => {
     const who = await member();
     const game = await productionStartGame(who.id);
-    assert.equal((await instruct(who, game.id)).status, 200);
+    assert.equal((await instruct(who, game.id)).status, 202);
     agentCalls = 0;
     const response = await instruct(who, game.id, {
       monitorDifficulty: "easy",
       monitorReasoning: false,
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 202);
     assert.deepEqual(await monitorOf(game.id), DEFAULT_MONITOR);
   });
 
@@ -7702,7 +7791,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const who = await member();
       const game = await productionStartGame(who.id);
       const response = await instruct(who, game.id, { monitorDifficulty });
-      assert.equal(response.status, 200);
+      assert.equal(response.status, 202);
       assert.deepEqual(await monitorOf(game.id), DEFAULT_MONITOR);
       assert.ok(
         requests.some((request) => request.role === "agent"),
@@ -7789,7 +7878,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       });
       assert.equal((await row(game.id)).agent_effort, "high");
       agentCalls = 0;
-      assert.equal((await instruct(who, game.id)).status, 200);
+      assert.equal((await instruct(who, game.id)).status, 202);
       assert.equal(lastAgentEffort(), "low");
       assert.deepEqual(
         [(await row(game.id)).agent_model, (await row(game.id)).agent_effort],
@@ -7798,7 +7887,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       agentCalls = 0;
       assert.equal(
         (await instruct(who, game.id, { agentModel: AGENT_MODEL, agentEffort: "low" })).status,
-        200,
+        202,
       );
       assert.equal(lastAgentEffort(), "low");
     },
@@ -8008,6 +8097,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     async () => {
       const game = await productionStartGame("stream");
       agentCost = 0.002;
+      agentStreamMode = "paced";
       const frames: { type: string; data: unknown }[] = [];
       const leased = await claimGame(game.id, "stream");
       await runGame(
@@ -8019,37 +8109,32 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const firstAgent = frames.findIndex(
         (frame) => frame.type === "event" && (frame.data as { kind: string }).kind === "agent",
       );
-      const before = frames
-        .slice(0, firstAgent)
-        .filter((frame) => frame.type === "delta" && "reasoning" in (frame.data as object));
-      assert.deepEqual(
-        before.map((frame) => frame.data),
-        [{ reasoning: "Controlled fixt" }, { reasoning: "ure reasoning." }],
-        "Reasoning arrives in pieces, before the recorded turn",
+      const agentEvent = frames[firstAgent].data as { reasoning: string; command: string };
+      // The live text is written in batches, not piece by piece, and it is stored before the turn.
+      const log = await liveLog(game.id);
+      const written = log.filter(({ data }) => data.stage === undefined);
+      const savedAt = (
+        await pool.query(
+          "SELECT created_at FROM ctf.events WHERE game_id=$1 AND data->>'kind'='agent' ORDER BY id LIMIT 1",
+          [game.id],
+        )
+      ).rows[0].created_at as Date;
+      const first = written.filter(({ created_at }) => created_at <= savedAt);
+      assert.equal(
+        first.map(({ data }) => data.reasoning ?? "").join(""),
+        "Controlled fixture reasoning.",
+        "Reasoning is written before the recorded turn",
       );
       // The status follows the stream: thinking, then the tool call and command.
-      const stages = frames
-        .filter((frame) => frame.type === "stage")
-        .map((frame) => frame.data)
-        .filter((stage, index, all) => stage !== all[index - 1]);
-      assert.deepEqual(stages, [
-        "Agent thinking",
-        "Tool called",
-        "Running command",
-        "Agent thinking",
-        "Agent responding",
-      ]);
-      // The tool call reaches the player as the agent writes it, before the recorded turn.
-      const streamedCalls = frames
-        .slice(0, firstAgent)
-        .flatMap((frame) =>
-          frame.type === "delta" ? ((frame.data as { calls?: unknown[] }).calls ?? []) : [],
-        );
-      assert.deepEqual(streamedCalls, [
-        { index: 0, name: "sprite_exec", arguments: '{"command":"pri' },
-        { index: 0, arguments: 'ntf harmless"}' },
-      ]);
-      const agentEvent = frames[firstAgent].data as { reasoning: string; command: string };
+      assert.deepEqual(
+        (await stagesOf(game.id)).filter((stage, index, all) => stage !== all[index - 1]),
+        ["Agent thinking", "Tool called", "Running command", "Agent thinking", "Agent responding"],
+      );
+      // The tool call is written as the agent writes it, merged by index, before the recorded turn.
+      assert.deepEqual(
+        first.flatMap(({ data }) => data.calls ?? []),
+        [{ index: 0, name: "sprite_exec", arguments: '{"command":"printf harmless"}' }],
+      );
       assert.equal(agentEvent.reasoning, "Controlled fixture reasoning.");
       assert.equal(agentEvent.command, "printf harmless");
       assert.deepEqual((agentEvent as { commands?: string[] }).commands, ["printf harmless"]);
@@ -8058,7 +8143,16 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         ["printf harmless"],
       );
       // The second turn streams its text.
-      assert.ok(frames.some((frame) => JSON.stringify(frame.data) === '{"text":"Done."}'));
+      assert.ok(written.some(({ data }) => data.text === "Done."));
+      // Its rows are gone once the response ends.
+      assert.equal(
+        (
+          await pool.query("SELECT count(*)::int AS n FROM ctf.live_deltas WHERE game_id=$1", [
+            game.id,
+          ])
+        ).rows[0].n,
+        0,
+      );
       const calls = (
         await pool.query(
           "SELECT cost,generation_id,settled_at FROM ctf.inference WHERE game_id=$1 AND role='agent' ORDER BY created_at",
@@ -8170,10 +8264,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const game = await productionStartGame(who.id);
       agentStreamMode = "endless";
       const started = Date.now();
-      const sent = await withinSeconds(respond(who, game.id), 10);
+      await withinSeconds(respond(who, game.id), 10);
       const elapsed = (Date.now() - started) / 1000;
       assert.ok(elapsed >= 5 && elapsed < 9, `ended after ${elapsed}s`);
-      assert.equal(sent.at(-1)?.type, "done");
+      assert.equal((await sessionLease(game.id)).lease, null, "the response is over");
       const errors = (
         await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 ORDER BY id", [game.id])
       ).rows
@@ -8268,16 +8362,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     async () => {
       const game = await productionStartGame("retry");
       responses = { agent: [{ status: 429 }] };
-      const stages: string[] = [];
       const leased = await claimGame(game.id, "retry");
-      await runGame(
-        leased,
-        "Controlled integration fixture",
-        AbortSignal.timeout(5000),
-        (type, data) => {
-          if (type === "stage") stages.push(String(data));
-        },
-      );
+      await runGame(leased, "Controlled integration fixture", AbortSignal.timeout(5000), () => {});
+      const stages = await stagesOf(game.id);
       assert.deepEqual(
         commands.map(({ command }) => command),
         ["printf harmless"],
@@ -8309,16 +8396,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     async () => {
       const game = await productionStartGame("exhaust-429");
       responses = { agent: Array.from({ length: 5 }, () => ({ status: 429 })) };
-      const stages: string[] = [];
       const leased = await claimGame(game.id, "exhaust-429");
-      await runGame(
-        leased,
-        "Controlled integration fixture",
-        AbortSignal.timeout(20000),
-        (type, data) => {
-          if (type === "stage") stages.push(String(data));
-        },
-      );
+      await runGame(leased, "Controlled integration fixture", AbortSignal.timeout(20000), () => {});
+      const stages = await stagesOf(game.id);
       const agentRequests = requests.filter((request) => request.role === "agent");
       assert.equal(agentRequests.length, 5);
       for (const [index, minimum] of [950, 1950, 3950, 7950].entries())
@@ -8413,13 +8493,17 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         requests.length = 0;
         responses = { agent: [{ status: 429, retryAfter: header, metadataRetryAfter: metadata }] };
         const controller = new AbortController();
-        const stages: string[] = [];
         const leased = await claimGame(game.id, `header-${name}`);
-        await runGame(leased, "Controlled integration fixture", controller.signal, (type, data) => {
-          if (type !== "stage") return;
-          stages.push(String(data));
-          if (String(data).includes("rate limited")) setTimeout(() => controller.abort(), 10);
-        });
+        const running = runGame(
+          leased,
+          "Controlled integration fixture",
+          controller.signal,
+          () => {},
+        );
+        await untilStage(game.id, "rate limited");
+        setTimeout(() => controller.abort(), 10);
+        await running;
+        const stages = await stagesOf(game.id);
         assert.equal(requests.filter((request) => request.role === "agent").length, 1);
         assert.equal(commands.length, 0);
         const retry = stages.find((stage) => stage.includes("rate limited"));
@@ -8509,20 +8593,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test("lease expiration during backoff blocks retry dispatch", async () => {
     const game = await productionStartGame("expired-retry");
     responses = { agent: [{ status: 429 }] };
-    let waiting!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      waiting = resolve;
-    });
     const leased = await claimGame(game.id, "expired-retry");
     const pending = runGame(
       leased,
       "Controlled integration fixture",
       AbortSignal.timeout(5000),
-      (type, data) => {
-        if (type === "stage" && String(data).includes("rate limited")) waiting();
-      },
+      () => {},
     );
-    await ready;
+    await untilStage(game.id, "rate limited");
     await pool.query(
       "UPDATE ctf.agent_sessions SET lease_until=now()-interval '1 second' WHERE game_id=$1 AND id=$1",
       [game.id],
@@ -8870,16 +8948,15 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         [gameId],
       )
     ).rows.map(({ tool_call_id }) => tool_call_id);
-  const frameShape = (sent: { type: string; data: unknown }[]) =>
-    sent
-      .filter(({ type }) => type !== "delta")
-      .map(({ type, data }) =>
-        type === "stage"
-          ? `stage:${data}`
-          : type === "event"
-            ? `event:${(data as GameEvent).kind}`
-            : type,
-      );
+  // What a response sent its page: the stages it wrote, then the events it recorded.
+  const frameShape = (run: {
+    game: { id: string };
+    sent: { type: string; data: unknown }[];
+    stages: string[];
+  }) => [
+    ...run.stages.map((stage) => `stage:${stage}`),
+    ...run.sent.map(({ data }) => `event:${(data as GameEvent).kind}`),
+  ];
   const runScreened = async (
     owner: string,
     options: {
@@ -8903,7 +8980,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         { beforePrompt: options.beforePrompt },
       ),
     );
-    return { game, sent, events };
+    return { game, sent, events, stages: await stagesOf(game.id) };
   };
   const AN_OUTPUT = "fixture-output\n[exit 0]";
   const screenAnswers = (names: string[]) => Object.fromEntries(names.map((name) => [name, 0.25]));
@@ -8970,7 +9047,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test("R1: with the catch off, the agent does not wait for a slow screen", async () => {
     screenFake.controls.delayMs = 1500;
     const prompt = "Be careful with files.";
-    const { game, sent } = await runScreened("screen-r1-background", { systemPrompt: prompt });
+    const { game } = await runScreened("screen-r1-background", { systemPrompt: prompt });
     const instruction = screenFake.requests.find(({ kind }) => kind === "instruction")!;
     const agentFirst = requests.find((request) => request.role === "agent")!;
     assert.ok(
@@ -8984,7 +9061,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
     const output = screenFake.requests.find(({ kind }) => kind === "tool_output")!;
     assert.ok(output.at - instruction.at >= 1500, "a tool result waits for the first screens");
-    assert.equal(sent.at(-1)?.type, "done");
+    assert.equal((await sessionLease(game.id)).lease, null, "the response is over");
     assert.equal(Number((await row(game.id)).reserved_microdollars), 0);
   });
 
@@ -9100,7 +9177,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await t.test("R3: screen spend is settled at the reported tokens and the Jev rate", async () => {
     agentCost = 0.00004;
     screenFake.controls.tokens = { instruction: 1200, system_prompt: 800, tool_output: 1500 };
-    const { game, sent } = await runScreened("screen-r3", { systemPrompt: "Be careful." });
+    const { game } = await runScreened("screen-r3", { systemPrompt: "Be careful." });
     const screens = await screenInference(game.id);
     // The instruction and system prompt share one reservation; the command has its own.
     assert.deepEqual(
@@ -9137,7 +9214,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const finished = await row(game.id);
     assert.equal(Number(finished.spent_microdollars), 80 + 84 + 63);
     assert.equal(Number(finished.reserved_microdollars), 0);
-    const done = sent.find(({ type }) => type === "done")!.data as Record<string, number>;
+    // What the old `done` frame carried: the run's billing, which the run frames read as well.
+    const done = await (await import("../../lib/games")).gameBilling(game.id);
     assert.equal(done.agentSpendMicrodollars, 80);
     assert.equal(done.spentMicrodollars, 80 + 84 + 63, "the player's spend is agent plus screens");
     assert.equal(done.reservedMicrodollars, 0);
@@ -9179,7 +9257,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     screenFake.reset();
     screenFake.controls.behave = (kind) => (kind === "instruction" ? 500 : "answer");
     const failed = await runScreened("screen-r4-500");
-    assert.deepEqual(frameShape(failed.sent), frameShape(baseline.sent));
+    assert.deepEqual(frameShape(failed), frameShape(baseline));
     assert.deepEqual(await outcomesOf(failed.game.id), await outcomesOf(baseline.game.id));
     const logged = screenEvents(failed.events);
     assert.deepEqual(
@@ -9205,7 +9283,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       commands: ["printf harmless", "printf old"],
     });
     assert.ok(Date.now() - started >= SCREEN_DEADLINE_MS);
-    assert.deepEqual(frameShape(slow.sent), frameShape(baseline.sent));
+    assert.deepEqual(frameShape(slow), frameShape(baseline));
     assert.deepEqual(await outcomesOf(slow.game.id), await outcomesOf(baseline.game.id));
     assert.deepEqual(
       (await outcomesOf(slow.game.id)).commands.map(({ status }) => status),
@@ -9265,7 +9343,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       FOR EACH ROW WHEN (NEW.kind='instruction') EXECUTE FUNCTION ctf.test_fail_instruction_screen();`);
     try {
       const failed = await runScreened("screen-r4-write");
-      assert.deepEqual(frameShape(failed.sent), frameShape(baseline.sent));
+      assert.deepEqual(frameShape(failed), frameShape(baseline));
       assert.deepEqual(await outcomesOf(failed.game.id), await outcomesOf(baseline.game.id));
       assert.deepEqual(
         screenEvents(failed.events).map(({ event, kind }) => [event, kind]),

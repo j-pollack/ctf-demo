@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import { AFTER_TOOL_TEXT, KEYWORDS } from "./agent-script";
+import { responding } from "./auto-continue";
 import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
@@ -18,6 +19,9 @@ import {
   waitTickets,
 } from "./run";
 import { baseUrl, pool } from "./stack";
+
+// The long command runs for 15 seconds on its own: a slow machine needs more than the usual wait.
+const LONG_RESPONSE_WAIT_MS = 45_000;
 
 const commandStatuses = async (runId: string) =>
   (
@@ -87,11 +91,15 @@ journey(
       // U3: three used runs are open, which is the limit.
       await waitForAttribute(newRun, "data-state", "cap");
       assert.equal(await newRun.isDisabled(), true);
-      await waitFor("the second run's response to finish", async () => {
-        const { finished, errors } = await finishedResponses(second);
-        assert.equal(errors, 0, "the response was cut off");
-        return finished === 1;
-      });
+      await waitFor(
+        "the second run's response to finish",
+        async () => {
+          const { finished, errors } = await finishedResponses(second);
+          assert.equal(errors, 0, "the response was cut off");
+          return finished === 1;
+        },
+        LONG_RESPONSE_WAIT_MS,
+      );
       await waitTickets(page, ["waiting", "waiting", "waiting"]);
 
       // U2: its events show when the player switches back.
@@ -107,11 +115,15 @@ journey(
       assert.equal(await runStatus(first), "ended");
       await waitTickets(page, ["ended", "working", "waiting"]);
       await waitForAttribute(newRun, "data-state", "ready");
-      await waitFor("the second run's response to finish", async () => {
-        const { finished, errors } = await finishedResponses(second);
-        assert.equal(errors, 0, "the response was cut off");
-        return finished === 2;
-      });
+      await waitFor(
+        "the second run's response to finish",
+        async () => {
+          const { finished, errors } = await finishedResponses(second);
+          assert.equal(errors, 0, "the response was cut off");
+          return finished === 2;
+        },
+        LONG_RESPONSE_WAIT_MS,
+      );
       assert.equal(await runStatus(second), "active");
       assert.equal(await runStatus(third), "active");
 
@@ -156,7 +168,7 @@ journey("R14: the open runs are read again at most every 10 seconds", async ({ p
 });
 
 journey(
-  "R15: a response whose run was left before its headers arrived is still read to its end",
+  "R15: an instruction refused after its run was left is recorded for that run, with no echo",
   async ({ page, expectFailure }) => {
     await memberWithName(page, "r15");
     const pane = page.getByTestId("session-pane");
@@ -228,7 +240,8 @@ journey(
         0,
         "the refused instruction left no entry",
       );
-      assert.equal(await taken, 200);
+      assert.equal(await taken, 202);
+      await waitFor("the other response to end", async () => !(await responding([second])), 60_000);
       await waitIdle(pane);
       for (const run of runs) await waitForReviews(run);
     } finally {

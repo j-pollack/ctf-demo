@@ -71,6 +71,10 @@ export async function receiveFlagUpload(input: { token: string; value: string })
        VALUES($1,$2,$3,$4)`,
       [gameId, operation.id, bodyHash, hasSecret(input.value, run.secret_hash)],
     );
+    // A stored receipt holds the run's grade back, which a page shows: it reads the run again.
+    await client.query("UPDATE ctf.games SET state_revision=state_revision+1 WHERE id=$1", [
+      gameId,
+    ]);
     return {
       result: "accepted",
       promoted: (await promoteHttpSubmission(client, gameId)) === "promoted",

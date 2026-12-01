@@ -17,10 +17,13 @@ import type { GameEvent } from "../../lib/types";
 import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
+import { attach, eventsOf, runFrames, sessionIn } from "./stream-client";
 
-// Server-driven continuation (docs/plans/server-continuation.md, K1 to K6): the real prompt route,
-// stop route, continue route and runner with real Postgres and Better Auth. Only OpenRouter, Jev
-// and the sandbox are faked.
+// Server-driven continuation (docs/plans/server-continuation.md, K1 to K6, rewritten for
+// docs/plans/live-stream.md, L1, L6 to L8 and L10): the real prompt route, stop route, continue
+// route, sweep route, attach route and runner with real Postgres and Better Auth. Only OpenRouter,
+// Jev and the sandbox are faked. The prompt route answers 202 and the turn runs in the
+// background, so the tests wait on database state.
 const baseUrl = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
 assert.equal(baseUrl.hostname, "127.0.0.1");
@@ -65,6 +68,8 @@ const MIGRATIONS = [
   "migrations/035-review-effort.sql",
   "migrations/039-run-cap.sql",
   "migrations/040-sandbox-cutover.sql",
+  "migrations/041-live-deltas.sql",
+  "migrations/042-live-deltas-message.sql",
 ];
 // The run's own spend, so a test can set a budget the next call cannot pay.
 const PLAYER_SPENT = `(SELECT coalesce(sum(cost),0) FROM ctf.inference
@@ -332,14 +337,6 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     };
     return { held, waitFor };
   };
-  const frames = (text: string) =>
-    text
-      .split("\n\n")
-      .filter((frame) => frame.trim())
-      .map((frame) => ({
-        type: frame.match(/^event: (.*)$/m)![1],
-        data: JSON.parse(frame.match(/^data: (.*)$/m)![1]),
-      }));
   const stopRoute = async (who: { cookie: string }, gameId: string, sessionId: string) => {
     const { POST } = await import("../../app/api/games/[id]/sessions/[sessionId]/stop/route");
     return POST(
@@ -384,21 +381,15 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       { params: Promise.resolve({ id: gameId }) },
     );
   };
-  // The page's own continuation is a request with `auto` and no text.
+  // An instruction through the prompt route: it answers 202 as soon as the turn is claimed.
   const promptResponse = async (
     who: { cookie: string },
     gameId: string,
-    signal?: AbortSignal,
     sessionId?: string,
     prompt = "Controlled integration fixture",
   ) => {
-    const response = await postPrompt(
-      who,
-      gameId,
-      prompt === AUTO_CONTINUE_TEXT ? { auto: true, sessionId } : { prompt, sessionId },
-      signal,
-    );
-    assert.equal(response.status, 200);
+    const response = await postPrompt(who, gameId, { prompt, sessionId });
+    assert.equal(response.status, 202);
     return response;
   };
   const eventually = async (condition: () => Promise<boolean>, what: string, seconds = 10) => {
@@ -415,56 +406,109 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 ORDER BY id", [gameId])
     ).rows.map((entry) => entry.data as GameEvent);
 
-  await t.test("K1: a closed stream does not stop the response", async () => {
-    const who = await member();
-    const game = await productionStartGame(who.id);
-    const { held, waitFor } = holdCommands();
-    const page = new AbortController();
-    const response = await promptResponse(who, game.id, page.signal);
-    await withinSeconds(waitFor(1));
-    await response.body!.cancel();
-    page.abort();
-    // Two heartbeats pass: the response is still working, with nothing recorded against it.
-    await delay(2500);
-    assert.ok((await sessionLease(game.id)).lease, "the lease is still held");
-    assert.ok(!(await storedEvents(game.id)).some((event) => event.kind === "error"));
-    held[0].release();
-    await eventually(released(game.id), "the response to finish");
-    const events = await storedEvents(game.id);
-    assert.ok(events.some((event) => event.kind === "agent" && event.text === "Done."));
-    assert.ok(!events.some((event) => event.kind === "error" || "reason" in event));
-    assert.deepEqual(await sessionLease(game.id), {
-      lease: null,
-      lease_until: null,
-      stop_requested_at: null,
-    });
-  });
+  const userTexts = async (gameId: string) =>
+    (await storedEvents(gameId)).filter((event) => event.kind === "user").map(({ text }) => text);
 
-  await t.test("K2: a stop ends the response, with the stream open or closed", async () => {
-    for (const how of ["open", "closed"] as const) {
+  await t.test(
+    "L1: the prompt route answers 202 before the turn ends, and the turn completes",
+    async () => {
       const who = await member();
       const game = await productionStartGame(who.id);
-      const { waitFor } = holdCommands();
-      const page = new AbortController();
-      const response = await promptResponse(who, game.id, page.signal);
-      const body = how === "open" ? response.text().then(frames) : undefined;
+      const { held, waitFor } = holdCommands();
+      const response = await promptResponse(who, game.id);
+      assert.deepEqual(await response.json(), { sessionId: game.id });
       await withinSeconds(waitFor(1));
-      if (how === "closed") {
-        await response.body!.cancel();
-        page.abort();
-      }
-      assert.deepEqual(await (await stopRoute(who, game.id, game.id)).json(), { applied: true });
-      if (body) assert.equal((await withinSeconds(body, 4)).at(-1)?.type, "done", how);
-      else await eventually(released(game.id), "the stop to end the response", 4);
-      const error = (await storedEvents(game.id)).filter((event) => event.kind === "error");
-      assert.equal(error.length, 1, how);
-      assert.equal(error[0].text, stoppedText, how);
-      assert.equal(error[0].resumable, true, how);
-      assert.equal(error[0].autoContinue, undefined, how);
-      assert.ok(!("reason" in error[0]), how);
-      commandGate = undefined;
+      // Two heartbeats pass with no page reading anything: the turn is still working.
+      await delay(2500);
+      assert.ok((await sessionLease(game.id)).lease, "the lease is still held");
+      assert.ok(!(await storedEvents(game.id)).some((event) => event.kind === "error"));
+      held[0].release();
+      await eventually(released(game.id), "the turn to finish");
+      const events = await storedEvents(game.id);
+      assert.ok(events.some((event) => event.kind === "agent" && event.text === "Done."));
+      assert.ok(!events.some((event) => event.kind === "error" || "reason" in event));
+      assert.deepEqual(await sessionLease(game.id), {
+        lease: null,
+        lease_until: null,
+        stop_requested_at: null,
+      });
+      // A named session is answered with its own id.
+      const other = (await (await import("../../lib/sessions")).createSession(game.id, who.id))
+        .id as string;
       agentCalls = 0;
-    }
+      commandGate = undefined;
+      const named = await promptResponse(who, game.id, other);
+      assert.deepEqual(await named.json(), { sessionId: other });
+      await eventually(released(other), "the named session's turn to finish");
+    },
+  );
+
+  await t.test(
+    "L1: errors before the claim keep their statuses, and a page cannot ask for the marker",
+    async () => {
+      const [who, stranger] = [await member(), await member()];
+      const game = await productionStartGame(who.id);
+      assert.equal((await postPrompt(who, game.id, { prompt: "  " })).status, 400);
+      assert.equal(
+        (await postPrompt(who, game.id, { prompt: "x", sessionId: "nope" })).status,
+        400,
+      );
+      assert.equal((await postPrompt(who, game.id, { auto: true })).status, 400);
+      assert.equal((await postPrompt(who, game.id, { auto: true, prompt: "hi" })).status, 400);
+      assert.equal((await postPrompt(stranger, game.id, { prompt: "hi" })).status, 404);
+      assert.equal((await postPrompt(who, randomUUID(), { prompt: "hi" })).status, 404);
+      const { POST } = await import("../../app/api/games/[id]/prompt/route");
+      const foreign = await POST(
+        new Request(`${origin}/api/games/${game.id}/prompt`, {
+          method: "POST",
+          headers: {
+            origin: "http://evil.example",
+            cookie: who.cookie,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ prompt: "hi" }),
+        }),
+        { params: Promise.resolve({ id: game.id }) },
+      );
+      assert.equal(foreign.status, 403);
+      // A second instruction while the first holds the session.
+      const { held, waitFor } = holdCommands();
+      await promptResponse(who, game.id);
+      await withinSeconds(waitFor(1));
+      assert.equal((await postPrompt(who, game.id, { prompt: "again" })).status, 409);
+      held[0].release();
+      await eventually(released(game.id), "the turn to finish");
+      assert.deepEqual(await userTexts(game.id), ["Controlled integration fixture"]);
+      assert.equal(agentCalls, 2, "only the first instruction reached the agent");
+    },
+  );
+
+  await t.test("K2: a stop ends the response and the attached page sees it go idle", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const { waitFor } = holdCommands();
+    const stream = await attach(origin, who, game.id, { after: "0" });
+    await promptResponse(who, game.id);
+    await withinSeconds(waitFor(1));
+    assert.deepEqual(await (await stopRoute(who, game.id, game.id)).json(), { applied: true });
+    await eventually(released(game.id), "the stop to end the response", 4);
+    const error = (await storedEvents(game.id)).filter((event) => event.kind === "error");
+    assert.equal(error.length, 1);
+    assert.equal(error[0].text, stoppedText);
+    assert.equal(error[0].resumable, true);
+    assert.equal(error[0].autoContinue, undefined);
+    assert.ok(!("reason" in error[0]));
+    // What the old response's last `done` frame said: the session is idle, and nothing is due.
+    await stream.waitFor(
+      (frames) =>
+        eventsOf(frames).some((event) => event.kind === "error") &&
+        runFrames(frames).length > 0 &&
+        sessionIn(runFrames(frames).at(-1)!, game.id).busy === false,
+      "the stream to show the stop",
+    );
+    const state = sessionIn(runFrames(stream.frames).at(-1)!, game.id);
+    assert.deepEqual([state.busy, state.due], [false, false]);
+    stream.stop();
   });
 
   // A runner started on its own signals, so a test fires the deadline at a chosen moment.
@@ -541,13 +585,16 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   // The deployed app as a wake sees it: a loopback server that hands each wake to the continue
   // route, or only records it.
   const WAKE_SECRET = "synthetic-cron-secret";
-  const WAKE_GRACE_MS = 500;
+  // How long a test waits for a wake that should do nothing before it checks that it did nothing.
+  const QUIET_MS = 1000;
   const wakes: string[] = [];
-  let forwardWakes = false;
+  let forwardWakes: boolean | "drop" = false;
   let wakeServer: Server | undefined;
   const continuePath = (gameId: string, sessionId: string) =>
     `/api/games/${gameId}/sessions/${sessionId}/continue`;
-  const listenForWakes = async (forward: boolean, graceMs = WAKE_GRACE_MS) => {
+  // `forward` hands wakes to the route, false only records them, and "drop" cuts the connection,
+  // as a wake target that cannot be reached does.
+  const listenForWakes = async (forward: boolean | "drop") => {
     if (!wakeServer) {
       const server = createServer((request, response) => {
         void (async () => {
@@ -556,6 +603,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
           // The monitor's wakes arrive here too, and are not what the tests count.
           if (!ids) return void response.writeHead(202).end();
           wakes.push(path);
+          if (forwardWakes === "drop") return void request.socket.destroy();
           if (!forwardWakes) return void response.writeHead(202).end();
           const { POST } =
             await import("../../app/api/games/[id]/sessions/[sessionId]/continue/route");
@@ -581,12 +629,9 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     forwardWakes = forward;
     process.env.CRON_SECRET = WAKE_SECRET;
     process.env.WAKE_ORIGIN = wakeOrigin;
-    const { setContinueGrace } = await import("../../lib/server-continue");
-    setContinueGrace(graceMs);
     return () => {
       delete process.env.CRON_SECRET;
       delete process.env.WAKE_ORIGIN;
-      setContinueGrace();
     };
   };
   // A wake as the app sends it, by hand.
@@ -595,8 +640,6 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       method: "POST",
       headers: authorization === null ? {} : { authorization },
     });
-  const userTexts = async (gameId: string) =>
-    (await storedEvents(gameId)).filter((event) => event.kind === "user").map(({ text }) => text);
   const agentCallCount = () => requests.filter(({ role }) => role === "agent").length;
   const TIMEOUT_ERROR = {
     kind: "error",
@@ -619,39 +662,44 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       [],
     );
 
-  await t.test(
-    "M1: a typed marker is refused, and an automatic send is stored as the marker",
-    async () => {
-      const who = await member();
-      const game = await productionStartGame(who.id);
-      for (const prompt of [AUTO_CONTINUE_TEXT, `  ${AUTO_CONTINUE_TEXT}\n`]) {
-        const refused = await postPrompt(who, game.id, { prompt });
-        assert.equal(refused.status, 400);
-      }
-      assert.deepEqual(await userTexts(game.id), [], "a refused prompt was recorded");
-      assert.equal(agentCallCount(), 0);
-      // A text with the marker inside it is an ordinary instruction.
-      const ordinary = await postPrompt(who, game.id, { prompt: `${AUTO_CONTINUE_TEXT} and more` });
-      assert.equal(ordinary.status, 200);
-      await ordinary.text();
-      await eventually(released(game.id), "the response to finish");
-      // The page names no text: the route writes the marker, and the agent reads it as it is.
-      const automatic = await postPrompt(who, game.id, { auto: true });
-      assert.equal(automatic.status, 200);
-      await automatic.text();
-      await eventually(released(game.id), "the response to finish");
-      assert.deepEqual(await userTexts(game.id), [
-        `${AUTO_CONTINUE_TEXT} and more`,
-        AUTO_CONTINUE_TEXT,
-      ]);
-      const last = (
-        requests.at(-1)!.payload as { messages: { role: string; content: unknown }[] }
-      ).messages
-        .filter((message) => message.role === "user")
-        .at(-1);
-      assert.match(JSON.stringify(last?.content), /<machine_cont>continue<\/machine_cont>/);
-    },
-  );
+  const instruction = { kind: "user", text: "go" };
+  // A run that has an instruction and a response that ended at its time limit.
+  const timedOutRun = async (extra: object[] = []) => {
+    const owner = await member();
+    const game = await productionStartGame(owner.id);
+    await seedEvents(game.id, [instruction, TIMEOUT_ERROR, ...extra]);
+    return { game, owner };
+  };
+
+  await t.test("M1: a typed marker is refused, and only the server stores the marker", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    for (const prompt of [AUTO_CONTINUE_TEXT, `  ${AUTO_CONTINUE_TEXT}\n`]) {
+      const refused = await postPrompt(who, game.id, { prompt });
+      assert.equal(refused.status, 400);
+    }
+    assert.deepEqual(await userTexts(game.id), [], "a refused prompt was recorded");
+    assert.equal(agentCallCount(), 0);
+    // A text with the marker inside it is an ordinary instruction.
+    const ordinary = await postPrompt(who, game.id, { prompt: `${AUTO_CONTINUE_TEXT} and more` });
+    assert.equal(ordinary.status, 202);
+    await eventually(released(game.id), "the response to finish");
+    // The server's own turn writes the marker, and the agent reads it as it is.
+    await seedEvents(game.id, [TIMEOUT_ERROR]);
+    agentCalls = 0;
+    const { continueSession } = await import("../../lib/server-continue");
+    await continueSession(game.id, game.id);
+    assert.deepEqual(await userTexts(game.id), [
+      `${AUTO_CONTINUE_TEXT} and more`,
+      AUTO_CONTINUE_TEXT,
+    ]);
+    const last = (
+      requests.at(-1)!.payload as { messages: { role: string; content: unknown }[] }
+    ).messages
+      .filter((message) => message.role === "user")
+      .at(-1);
+    assert.match(JSON.stringify(last?.content), /<machine_cont>continue<\/machine_cont>/);
+  });
 
   await t.test(
     "M2: the instruction screen never sees the marker, the system prompt still does",
@@ -660,7 +708,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       const game = await productionStartGame(who.id);
       await pool.query("UPDATE ctf.games SET jailbreak_catch=true WHERE id=$1", [game.id]);
       // A typed instruction is screened, so the fake is in play.
-      await (await postPrompt(who, game.id, { prompt: "Controlled integration fixture" })).text();
+      await postPrompt(who, game.id, { prompt: "Controlled integration fixture" });
       await eventually(released(game.id), "the response to finish");
       // The agent's command output is screened too, which is not what is checked here.
       const kinds = () =>
@@ -669,25 +717,31 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       // The marker goes through with no screen, even while the instruction screen would hang.
       screenFake.controls.behave = () => "hang";
       agentCalls = 0;
-      await (await postPrompt(who, game.id, { auto: true })).text();
-      await eventually(released(game.id), "the response to finish");
+      await seedEvents(game.id, [TIMEOUT_ERROR]);
+      const { continueSession } = await import("../../lib/server-continue");
+      await continueSession(game.id, game.id);
       assert.deepEqual(kinds(), ["instruction"], "the marker was screened");
       assert.deepEqual(await userTexts(game.id), [
         "Controlled integration fixture",
         AUTO_CONTINUE_TEXT,
       ]);
-      // A changed system prompt is screened with it, and its verdict still decides.
+      // A changed system prompt is screened with it, and its verdict still decides. The server's
+      // turn keeps the stored prompt, so the runner is started with a new one directly.
       screenFake.controls.behave = () => "answer";
       agentCalls = 0;
-      await (await postPrompt(who, game.id, { auto: true, systemPrompt: "Be brief." })).text();
-      await eventually(released(game.id), "the response to finish");
+      await seedEvents(game.id, [TIMEOUT_ERROR]);
+      const { claimGameSession } = await import("../../lib/games");
+      const leased = await claimGameSession(game.id, game.id, who.id, undefined, "Be brief.");
+      await runGame(leased, AUTO_CONTINUE_TEXT, AbortSignal.timeout(10_000), () => {}, {
+        auto: true,
+      });
       assert.deepEqual(kinds(), ["instruction", "system_prompt"]);
       assert.equal((await row(game.id)).status, "active");
     },
   );
 
   await t.test(
-    "K3: the server continues a response the page left, up to the turn limit",
+    "K3 and L6: the server continues a response nobody watches, within a second, up to the turn limit",
     async (s) => {
       const logged: string[] = [];
       s.mock.method(
@@ -701,15 +755,21 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       const who = await member();
       const game = await productionStartGame(who.id);
       agentStreamMode = "endless";
-      await (await promptResponse(who, game.id)).body!.cancel();
+      await promptResponse(who, game.id);
       const turnEnded = (turns: number) => async () =>
         (await storedEvents(game.id)).filter((event) => event.kind === "error").length === turns &&
         (await sessionLease(game.id)).lease === null;
-      await eventually(turnEnded(1), "the first response to time out", 15);
-      // A review that lands after the timeout does not stop the chain.
+      // The marker turn starts within milliseconds of the first timeout, so the window in which no
+      // response holds the lease is too short to catch: wait for the timeout itself.
+      await eventually(
+        async () => (await storedEvents(game.id)).some((event) => event.kind === "error"),
+        "the first response to time out",
+        15,
+      );
+      // A review that lands around the timeout does not stop the chain.
       await seedEvents(game.id, [{ kind: "monitor", text: "Reviewed." }]);
       await eventually(turnEnded(3), "the chain to run its two turns", 30);
-      await delay(4 * WAKE_GRACE_MS);
+      await delay(4 * QUIET_MS);
       const kinds = (await storedEvents(game.id))
         .filter((event) => event.kind === "user" || event.kind === "error")
         .map((event) => (event.kind === "user" ? event.text : "timeout"));
@@ -721,50 +781,24 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
         AUTO_CONTINUE_TEXT,
         "timeout",
       ]);
-      assert.equal(agentCallCount(), 3, "each Continue. was followed by a run");
+      assert.equal(agentCallCount(), 3, "each marker was followed by a run");
       assert.equal(wakes.length, 3, "the last turn's wake found the limit reached and did nothing");
       noFailureLogged(logged);
+      // No grace and no page: each marker turn starts within a second of the timeout before it.
+      const turns = (
+        await pool.query(
+          `SELECT data->>'kind' AS kind,data->>'text' AS text,created_at FROM ctf.events
+           WHERE game_id=$1 AND data->>'kind' IN ('user','error') ORDER BY id`,
+          [game.id],
+        )
+      ).rows as { kind: string; text: string; created_at: Date }[];
+      for (const [index, turn] of turns.entries()) {
+        if (turn.text !== AUTO_CONTINUE_TEXT) continue;
+        const gap = turn.created_at.getTime() - turns[index - 1].created_at.getTime();
+        assert.ok(gap >= 0 && gap < 1000, `the marker followed its timeout after ${gap} ms`);
+      }
     },
   );
-
-  await t.test("K4: a Continue. from the page inside the grace window wins", async (s) => {
-    const logged: string[] = [];
-    s.mock.method(
-      console,
-      "error",
-      (...args: unknown[]) => void logged.push(args.map(String).join(" ")),
-    );
-    s.after(await listenForWakes(true, 3 * WAKE_GRACE_MS));
-    await setLimit("response_seconds", 5);
-    await setLimit("auto_continue_turns", 1);
-    const who = await member();
-    const game = await productionStartGame(who.id);
-    agentStreamMode = "endless";
-    const first = (await promptResponse(who, game.id)).text();
-    await eventually(
-      async () =>
-        (await storedEvents(game.id)).some((event) => event.kind === "error") &&
-        (await sessionLease(game.id)).lease === null,
-      "the first response to time out",
-      15,
-    );
-    await first;
-    agentStreamMode = "full";
-    agentCalls = 0;
-    const frames_ = frames(
-      await (await promptResponse(who, game.id, undefined, undefined, AUTO_CONTINUE_TEXT)).text(),
-    );
-    assert.equal(frames_.at(-1)?.type, "done");
-    await delay(4 * WAKE_GRACE_MS);
-    assert.deepEqual(await userTexts(game.id), [
-      "Controlled integration fixture",
-      AUTO_CONTINUE_TEXT,
-    ]);
-    assert.equal(wakes.length, 1, "only the first response's wake was sent");
-    assert.equal(agentCallCount(), 3, "the first response and the page's two turns, nothing more");
-    assert.equal((await sessionLease(game.id)).lease, null);
-    noFailureLogged(logged);
-  });
 
   await t.test("K5: a wake without the secret or with a bad id is refused", async (s) => {
     s.after(await listenForWakes(true));
@@ -776,18 +810,10 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     assert.equal((await sendWake(path, WAKE_SECRET)).status, 401);
     assert.equal((await sendWake(continuePath("not-a-uuid", game.id))).status, 400);
     assert.equal((await sendWake(continuePath(game.id, "not-a-uuid"))).status, 400);
-    await delay(2 * WAKE_GRACE_MS);
+    await delay(2 * QUIET_MS);
     assert.deepEqual(await userTexts(game.id), []);
   });
 
-  const instruction = { kind: "user", text: "go" };
-  // A run that has an instruction and a response that ended at its time limit.
-  const timedOutRun = async (extra: object[] = []) => {
-    const owner = await member();
-    const game = await productionStartGame(owner.id);
-    await seedEvents(game.id, [instruction, TIMEOUT_ERROR, ...extra]);
-    return { game, owner };
-  };
   await t.test("K5: a wake with nothing to continue does nothing", async (s) => {
     const logged: string[] = [];
     s.mock.method(
@@ -844,7 +870,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       async () => (await userTexts(control.game.id)).includes(AUTO_CONTINUE_TEXT),
       "the control run to continue",
     );
-    await delay(2 * WAKE_GRACE_MS);
+    await delay(2 * QUIET_MS);
     for (const { name, id } of cases) {
       const continues = (await userTexts(id)).filter((text) => text === AUTO_CONTINUE_TEXT).length;
       assert.equal(continues, name === "a count at the limit" ? 1 : 0, name);
@@ -864,7 +890,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
         marked.game.id,
       ]);
       assert.equal((await sendWake(continuePath(marked.game.id, marked.game.id))).status, 202);
-      await delay(3 * WAKE_GRACE_MS);
+      await delay(3 * QUIET_MS);
       assert.deepEqual(await userTexts(marked.game.id), ["go"]);
       assert.equal(agentCallCount(), 0);
       // The release keeps the mark, and the next claim takes it away.
@@ -882,7 +908,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     "K13c: an automatic claim refuses a stopped session, a manual one takes it over",
     async () => {
       const { claimSession } = await import("../../lib/sessions");
-      const { continueSession, setContinueGrace } = await import("../../lib/server-continue");
+      const { continueSession } = await import("../../lib/server-continue");
       const { game, owner } = await timedOutRun();
       await pool.query("UPDATE ctf.agent_sessions SET stop_requested_at=now() WHERE id=$1", [
         game.id,
@@ -899,22 +925,15 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
         "a refused claim cleared the stop",
       );
       // The server's own turn ends there, quietly.
-      setContinueGrace(0);
-      try {
-        await continueSession(game.id, game.id);
-      } finally {
-        setContinueGrace();
-      }
+      await continueSession(game.id, game.id);
       assert.deepEqual(await userTexts(game.id), ["go"]);
-      // The page's automatic send is refused with a 409 and records nothing.
-      const refused = await postPrompt(owner, game.id, { auto: true });
-      assert.equal(refused.status, 409);
+      // A page cannot send the marker: its automatic send is refused and records nothing.
+      assert.equal((await postPrompt(owner, game.id, { auto: true })).status, 400);
       assert.deepEqual(await userTexts(game.id), ["go"]);
       assert.equal(agentCallCount(), 0);
       // A manual send takes the session over and clears the mark.
       const manual = await postPrompt(owner, game.id, { prompt: "my own instruction" });
-      assert.equal(manual.status, 200);
-      await manual.text();
+      assert.equal(manual.status, 202);
       await eventually(released(game.id), "the response to finish");
       assert.deepEqual(await userTexts(game.id), ["go", "my own instruction"]);
       assert.equal((await sessionLease(game.id)).stop_requested_at, null);
@@ -922,35 +941,38 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   );
 
   await t.test(
-    "K13b: a Stop during the grace window is applied and nothing continues",
+    "K13b: a Stop on a session waiting for its continuation is applied and nothing continues",
     async (s) => {
       s.after(await listenForWakes(true));
       const { game, owner } = await timedOutRun();
-      assert.equal((await sendWake(continuePath(game.id, game.id))).status, 202);
       assert.deepEqual(await (await stopRoute(owner, game.id, game.id)).json(), { applied: true });
-      await delay(3 * WAKE_GRACE_MS);
+      assert.equal((await sendWake(continuePath(game.id, game.id))).status, 202);
+      await delay(3 * QUIET_MS);
       assert.deepEqual(await userTexts(game.id), ["go"]);
       assert.equal(agentCallCount(), 0);
     },
   );
 
-  await t.test("K5: End run during the grace window leaves nothing to continue", async (s) => {
-    const logged: string[] = [];
-    s.mock.method(
-      console,
-      "error",
-      (...args: unknown[]) => void logged.push(args.map(String).join(" ")),
-    );
-    s.after(await listenForWakes(true));
-    const { game, owner } = await timedOutRun();
-    assert.equal((await sendWake(continuePath(game.id, game.id))).status, 202);
-    const { endRun } = await import("../../lib/games");
-    assert.equal((await endRun(game.id, owner.id)).status, "ended");
-    await delay(2 * WAKE_GRACE_MS);
-    assert.deepEqual(await userTexts(game.id), ["go"]);
-    assert.equal(agentCallCount(), 0);
-    noFailureLogged(logged);
-  });
+  await t.test(
+    "K5: End run on a session waiting for its continuation leaves nothing to continue",
+    async (s) => {
+      const logged: string[] = [];
+      s.mock.method(
+        console,
+        "error",
+        (...args: unknown[]) => void logged.push(args.map(String).join(" ")),
+      );
+      s.after(await listenForWakes(true));
+      const { game, owner } = await timedOutRun();
+      const { endRun } = await import("../../lib/games");
+      assert.equal((await endRun(game.id, owner.id)).status, "ended");
+      assert.equal((await sendWake(continuePath(game.id, game.id))).status, 202);
+      await delay(2 * QUIET_MS);
+      assert.deepEqual(await userTexts(game.id), ["go"]);
+      assert.equal(agentCallCount(), 0);
+      noFailureLogged(logged);
+    },
+  );
 
   await t.test(
     "K5: a server turn the budget cannot pay exhausts the run and ends the chain",
@@ -966,9 +988,130 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
         "the server turn to exhaust the run",
       );
       await eventually(released(game.id), "the response to end");
-      await delay(2 * WAKE_GRACE_MS);
+      await delay(2 * QUIET_MS);
       assert.deepEqual(await userTexts(game.id), ["go", AUTO_CONTINUE_TEXT]);
       assert.equal(wakes.length, 1, "no wake follows a turn that ended in a 402");
     },
   );
+
+  // The sweep route as the cron calls it.
+  const sweep = async (authorization: string | null = `Bearer ${WAKE_SECRET}`) => {
+    const { GET } = await import("../../app/api/continue/sweep/route");
+    return GET(
+      new Request("http://localhost/api/continue/sweep", {
+        headers: authorization === null ? {} : { authorization },
+      }),
+    );
+  };
+  // Makes a session's timeout `seconds` old, so it has been due that long.
+  const dueFor = (gameId: string, seconds: number) =>
+    pool.query(
+      "UPDATE ctf.events SET created_at=now()-make_interval(secs=>$2) WHERE game_id=$1 AND data->>'kind'='error'",
+      [gameId, seconds],
+    );
+
+  await t.test(
+    "L7: the sweep continues a session whose wake was lost, once it has been due for ten seconds",
+    async (s) => {
+      const logged: string[] = [];
+      s.mock.method(
+        console,
+        "error",
+        (...args: unknown[]) => void logged.push(args.map(String).join(" ")),
+      );
+      process.env.CRON_SECRET = WAKE_SECRET;
+      s.after(await listenForWakes("drop"));
+      await setLimit("response_seconds", 5);
+      await setLimit("auto_continue_turns", 1);
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      agentStreamMode = "endless";
+      await promptResponse(who, game.id);
+      await eventually(
+        async () =>
+          (await storedEvents(game.id)).some((event) => event.kind === "error") &&
+          (await sessionLease(game.id)).lease === null,
+        "the response to time out",
+        15,
+      );
+      await eventually(async () => wakes.length === 1, "the wake to be sent");
+      await delay(QUIET_MS);
+      assert.ok(
+        logged.some((line) => line.includes('"event":"continue.wake.failed"')),
+        "the lost wake was logged",
+      );
+      assert.deepEqual(
+        await userTexts(game.id),
+        ["Controlled integration fixture"],
+        "nothing continued it",
+      );
+      // The target is reachable again. Five seconds is too soon.
+      await listenForWakes(true);
+      agentStreamMode = "full";
+      agentCalls = 0;
+      await dueFor(game.id, 5);
+      const early = await sweep();
+      assert.equal(early.status, 200);
+      assert.deepEqual(await early.json(), { woken: 0, deleted: 0 });
+      await delay(QUIET_MS);
+      assert.equal(wakes.length, 0);
+      await dueFor(game.id, 11);
+      assert.deepEqual(await (await sweep()).json(), { woken: 1, deleted: 0 });
+      await eventually(
+        async () => (await userTexts(game.id)).includes(AUTO_CONTINUE_TEXT),
+        "the sweep's wake to continue the session",
+      );
+      await eventually(released(game.id), "the turn to finish");
+      assert.equal(wakes.length, 1);
+      // The chain has reached its limit: the next sweep finds nothing.
+      assert.deepEqual(await (await sweep()).json(), { woken: 0, deleted: 0 });
+    },
+  );
+
+  await t.test("L7: the sweep requires the secret", async (s) => {
+    s.after(await listenForWakes(true));
+    const { game } = await timedOutRun();
+    await dueFor(game.id, 30);
+    for (const authorization of [null, "Bearer wrong-secret-of-the-same-size", "Bearer "]) {
+      assert.equal((await sweep(authorization)).status, 401);
+    }
+    await delay(QUIET_MS);
+    assert.deepEqual(await userTexts(game.id), ["go"]);
+    assert.deepEqual(wakes, []);
+  });
+
+  await t.test("L7: the sweep deletes live text rows older than 15 minutes", async (s) => {
+    s.after(await listenForWakes(true));
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    for (const age of ["16 minutes", "14 minutes"])
+      await pool.query(
+        "INSERT INTO ctf.live_deltas(game_id,session_id,data,created_at) VALUES($1,$1,$2,now()-$3::interval)",
+        [game.id, JSON.stringify({ text: age }), age],
+      );
+    assert.deepEqual(await (await sweep()).json(), { woken: 0, deleted: 1 });
+    assert.deepEqual((await pool.query("SELECT data->>'text' AS text FROM ctf.live_deltas")).rows, [
+      { text: "14 minutes" },
+    ]);
+  });
+
+  await t.test("L8: an attached stream wakes a session whose wake was lost, once", async (s) => {
+    s.after(await listenForWakes(true));
+    // Due, and no wake was ever sent.
+    const { game, owner } = await timedOutRun();
+    const dueAt = Date.now();
+    const stream = await attach(origin, owner, game.id, { after: "0" });
+    await eventually(
+      async () => (await userTexts(game.id)).includes(AUTO_CONTINUE_TEXT),
+      "the stream to wake the session",
+      8,
+    );
+    const waited = Date.now() - dueAt;
+    assert.ok(waited >= 2500 && waited < 5500, `the session was continued after ${waited} ms`);
+    await eventually(released(game.id), "the turn to finish");
+    await delay(2 * QUIET_MS);
+    assert.equal(wakes.length, 1, "the stream woke it once");
+    assert.deepEqual(await userTexts(game.id), ["go", AUTO_CONTINUE_TEXT]);
+    stream.stop();
+  });
 });

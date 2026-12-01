@@ -275,6 +275,14 @@ export async function endRun(runId: string) {
   await cleanup();
 }
 
+// A response that timed out part way through a streamed reply keeps its hold for a reconciliation
+// that the faked OpenRouter has no endpoint for. The story that made it settles it in its teardown.
+export const settleHolds = (runId: string) =>
+  pool().query(
+    `UPDATE ctf.inference SET settled_at=now() WHERE game_id=$1 AND settled_at IS NULL`,
+    [runId],
+  );
+
 export async function cleanup() {
   const response = await fetch(`${baseUrl}/api/cleanup`, {
     headers: { authorization: `Bearer ${required("CRON_SECRET")}` },

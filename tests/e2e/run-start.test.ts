@@ -19,9 +19,13 @@ journey(
   "R1: a member starts a run, instructs it and sees text, a tool call and its output",
   async ({ page }) => {
     await memberWithName(page, "r1");
+    const streams: URL[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "eventsource") streams.push(new URL(request.url()));
+    });
     const runId = await startRun(page);
-    // The page re-reads the run when a response ends and every few seconds. Holding those reads
-    // means every entry below can only have arrived through the response's event stream.
+    // The page re-reads the run when the monitor or a response changes it. Holding those reads
+    // means every entry below can only have arrived through the run's stream.
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const isRead = (url: URL) => url.pathname === `/api/games/${runId}`;
@@ -37,9 +41,14 @@ journey(
         response.url().endsWith(`/api/games/${runId}/prompt`),
       );
       await instruct(pane, `${KEYWORDS.list} please`);
+      // The instruction is accepted at once and carries no entries: they come through the stream.
       const response = await prompt;
-      assert.equal(response.status(), 200);
-      assert.match(response.headers()["content-type"] ?? "", /^text\/event-stream/);
+      assert.equal(response.status(), 202);
+      assert.deepEqual(await response.json(), { sessionId: runId });
+      assert.ok(
+        streams.some((url) => url.pathname === `/api/games/${runId}/stream`),
+        "the page opened the run's stream",
+      );
       await pane.getByTestId("transcript-entry").filter({ hasText: LIST.text }).first().waitFor();
       await pane.getByTestId("entry-command").filter({ hasText: LIST.command! }).waitFor();
       const output = pane.getByTestId("transcript-entry").filter({ hasText: "notes.txt" });

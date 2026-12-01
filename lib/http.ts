@@ -48,8 +48,14 @@ export async function body(request: Request) {
 }
 // A GameError is a refusal the caller can read. Anything else reaches the caller as one generic
 // line, so the log is the only place its cause is kept.
+// A client that went away mid-request, a page that reloaded: Node ends its request with this error.
+// It says nothing of the server, and the caller is gone.
+export const isClientAbort = (error: unknown) =>
+  error instanceof Error &&
+  (error as { code?: unknown }).code === "ECONNRESET" &&
+  error.message === "aborted";
 export function logUnexpected(error: unknown) {
-  if (error instanceof GameError) return;
+  if (error instanceof GameError || isClientAbort(error)) return;
   console.error(
     JSON.stringify({
       event: "route.failed",
