@@ -10,10 +10,17 @@ const prose = Atkinson_Hyperlegible_Next({
   fallback: ["system-ui", "sans-serif"],
 });
 
+const title = "Capture the flag: sneak a secret past an AI monitor";
+const description =
+  "A free game about AI oversight. Get a coding agent to steal a secret file while an AI monitor watches everything it does.";
+
+// The share image comes from app/opengraph-image.tsx. On Vercel, Next resolves its URL against the
+// deployment's own host, so no metadataBase is set here.
 export const metadata: Metadata = {
-  title: "Capture the flag: test an AI investigator",
-  description:
-    "A free game where AI agent sessions share a computer while a classifier screens what players send and an investigator searches transcripts for evidence of a successful flag read.",
+  title,
+  description,
+  openGraph: { title, description, siteName: "Capture the flag", type: "website" },
+  twitter: { card: "summary_large_image", title, description },
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
