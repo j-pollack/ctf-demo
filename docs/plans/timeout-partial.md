@@ -38,7 +38,7 @@ The plan verifier found that a lost lease cannot save a partial, because another
   - the event carries `partial: true` in data, for the monitor and admin views. The stored message carries no extra field, because `stopReason: "aborted"` already marks it and a custom field may not survive Pi's session manager. The player's transcript shows no note.
   - This applies to a deadline or a player's Stop while the run is active. Nothing is saved when the lease is lost or the run has already ended, because `persistReviewedSessionMessages` checks the run status and generation. Those cases save nothing, as today.
 - **Keep it on load.** `repairMessages` keeps an `aborted` assistant message that has text or reasoning. It still drops `error` messages and empty `aborted` ones. The transcript evidence therefore stays append-only across the next turn, with no new review epoch.
-- **Send it.** `providerTranscript` sends a partial with text as an ordinary assistant message, with its reasoning handled like a completed message's plain reasoning. It leaves out a partial with no text. That is today's request shape, two user messages in a row, which every provider in `AGENT_PROVIDERS` already accepts. A reasoning-only partial is still stored and emitted for the transcript and the monitor.
+- **Send it.** `providerTranscript` sends a partial as an assistant message holding its text alone, with no reasoning, so no new request shape reaches a provider. It leaves out a partial whose text is empty or only whitespace. That is today's request shape, two user messages in a row, which every provider in `AGENT_PROVIDERS` already accepts. A reasoning-only partial is still stored and emitted for the transcript and the monitor.
 - **Unchanged:**
   - the error event, `autoContinue` and the chain rules (`dueSessions` counts user and error events only);
   - billing, which is already settled from OpenRouter's generation record or the ceiling;
@@ -96,4 +96,19 @@ Release:
 
 ## Status
 
-Approved by the plan verifier, 2026-11-30. Implementation in progress.
+Implemented. Checkpoints `b6ee6eb` (feature) and `9c99676` (review fixes).
+
+Evidence on `9c99676`, run by the lead:
+
+- `npm run check`: 902 of 902 unit tests pass, with lint, format and typecheck.
+- `npm run test:integration`: 817 of 817 pass. T1 to T9, T12 are in `tests/integration/live-stream.test.ts`, with L9, S7, L3 and the K3/L6 chain updated on purpose. T6, T13 and the request shape are unit tests in `tests/game.test.ts` and `tests/inference.test.ts`.
+- `npm run test:e2e`: 66 of 66 pass, including R12 (T10). The e2e OpenRouter fake continues a slow reply from the text sent back before the marker.
+- Review: two P2 findings (reasoning replayed with a partial, blank text counted as text) fixed in `9c99676`. Re-review approved with no P0 to P2.
+
+Known and left alone:
+
+- The integration test "P2-2: no live text of a message arrives after its saved event" fails about 1 run in 6, on `main`'s code as well.
+- A stall (T13) is proven at unit level only, because the real idle limit is 45 s.
+- Each timed-out partial is a saved agent turn, so a chain may cost one more monitor review per timeout.
+
+Still to run: P1 on the preview and the real gate.
