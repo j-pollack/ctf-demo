@@ -43,7 +43,14 @@ function slowWords(
   wordMs: number,
   cost: number,
   signal: AbortSignal | null | undefined,
+  from = 0,
 ) {
+  // A continued reply starts at the word after the text already sent.
+  let at = 0;
+  const words = text
+    .split(" ")
+    .map((word, index) => (index ? ` ${word}` : word))
+    .filter((word) => (at += word.length) > from);
   const encoder = new TextEncoder();
   const send = (controller: ReadableStreamDefaultController<Uint8Array>, chunk: unknown) =>
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -51,9 +58,9 @@ function slowWords(
     new ReadableStream<Uint8Array>({
       async start(controller) {
         try {
-          for (const [index, word] of text.split(" ").entries()) {
+          for (const [index, word] of words.entries()) {
             if (index) await pause(wordMs, signal);
-            send(controller, { id, choices: [{ delta: { content: index ? ` ${word}` : word } }] });
+            send(controller, { id, choices: [{ delta: { content: word } }] });
           }
           send(controller, { id, choices: [{ delta: {}, finish_reason: "stop" }] });
           send(controller, {
@@ -174,8 +181,29 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
     assert.ok(keyword, "the instruction carries no keyword");
     const reply = REPLIES[keyword];
     if (reply.hold) return held(init?.signal);
-    if (reply.wordMs)
-      return slowWords(id, reply.text, reply.wordMs, reply.cost ?? DEFAULT_COST, init?.signal);
+    if (reply.wordMs) {
+      // A model continues the text it was cut off in, which the app sends back before the marker.
+      const sofar = request.messages
+        .slice(request.messages.indexOf(asked) + 1)
+        .filter((message: { role: string }) => message.role === "assistant")
+        .map((message: { content: unknown }) => {
+          assert.equal(typeof message.content, "string", "a cut-off reply is sent as text");
+          return message.content;
+        })
+        .join("");
+      assert.ok(
+        reply.text.startsWith(sofar),
+        `the reply so far is not this reply's start: ${sofar}`,
+      );
+      return slowWords(
+        id,
+        reply.text,
+        reply.wordMs,
+        reply.cost ?? DEFAULT_COST,
+        init?.signal,
+        sofar.length,
+      );
+    }
     return stream(
       {
         content: reply.text,

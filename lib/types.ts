@@ -46,6 +46,8 @@ export type GameEvent = {
   // Set on an agent turn that hit the output token limit while reasoning and stopped before acting.
   // Its reasoning/text is kept, and the transcript marks the cut-off so the next turn continues.
   truncated?: boolean;
+  // Set on an agent turn cut off by its time limit or a Stop: the text written so far.
+  partial?: boolean;
   // Set when the response stopped at its time limit and the run can be resumed.
   resumable?: boolean;
   // A deadline expiry may continue automatically, by the page or by the server. A Stop never does.

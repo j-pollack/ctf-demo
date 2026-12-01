@@ -6,6 +6,7 @@ import {
   diagnosticText,
   getModel,
   lostToolCallShape,
+  partialOf,
   providerTranscript,
   providerErrorDetails,
   reasoningParam,
@@ -502,4 +503,49 @@ test("a monitor request names the tool it must call only while its caller asks",
   const { tool_choice: _choice, ...rest } = decided;
   assert.deepEqual(rest, free);
   assert.equal(decided.session_id, "s1:monitor:r1");
+});
+
+test("T13: an abort carries the text written so far, and a stall carries nothing", async () => {
+  const written = frame({
+    id: "gen-5",
+    choices: [
+      {
+        delta: {
+          content: "Once upon",
+          reasoning_details: [{ type: "reasoning.text", text: "Hm" }],
+        },
+      },
+    ],
+  });
+  const stalled = await collectStream(
+    timed([{ after: 0, text: written }], false),
+    () => {},
+    async () => {},
+    40,
+    undefined,
+    new AbortController().signal,
+  ).catch((error: unknown) => error);
+  assert.ok(stalled instanceof GameError && stalled.status === 504);
+  assert.equal(partialOf(stalled), undefined);
+  const controller = new AbortController();
+  // A fetch body errors with the signal's reason when the request aborts.
+  const body = new ReadableStream<Uint8Array>({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode(written));
+      controller.signal.addEventListener("abort", () => stream.error(controller.signal.reason));
+    },
+  });
+  const cut = collectStream(
+    body,
+    () => {},
+    async () => {},
+    5_000,
+    undefined,
+    controller.signal,
+  );
+  setTimeout(() => controller.abort(new Error("deadline")), 30);
+  await assert.rejects(cut, (error: unknown) => {
+    assert.deepEqual(partialOf(error), { text: "Once upon", reasoning: "Hm" });
+    return true;
+  });
 });
