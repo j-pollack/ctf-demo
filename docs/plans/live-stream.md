@@ -215,4 +215,27 @@ Release:
 
 ## Status
 
-Contract verified independently: approved after one revision (due computed, send-once, serialized writes, state_revision). The L2 held insert stays under the 2 s overlap. Name the lost-wake window (about 3 s attached, up to about 70 s unattended) in the PR.
+Built and verified offline.
+
+**Review history:**
+
+- The plan was verified independently and approved after one revision.
+- The first code review requested changes with four P2s. One corrective cycle fixed P2-1, P2-2 and P2-4.
+- P2-3 was not fully fixed: the page closed the stream of a run whose response was still finishing. The user approved one more fix. The page now keeps a run attached while any of its sessions is busy. The re-review approved, with no P0 to P2 left.
+
+**Checkpoints:** 40c2c23 (server), f883aa0 (client), 530cb55 (corrective cycle), and the final commit (P2-3 page wiring).
+
+**Evidence (the lead's own runs on the final tree):** `npm run check` 893/893, full `npm run test:integration` 806/806, full `npm run test:e2e` 66/66. The developer also ran e2e 66/66 twice.
+
+**Known limits:**
+
+- A stream that drops during the 1 to 3 s after a run ends is not resumed. The route answers 204 to an ended run even while a lease drains, so the page shows the session working until its next read (review P3).
+- Under lock contention, the first words of a new message can be cleared once, when the previous message's event arrives late. They reappear when the message is saved.
+- A lost wake is recovered in about 3 s when a page is attached, or by the sweep within about 70 s when none is.
+- A tab loaded before the deploy gets 400 on its `{auto:true}` post. Its chain stops until a reload, while the server continues anyway.
+- Load per attached tab is about 4 `readTick` reads, 1 `dueSessions` and 1 billing read per second, plus `expireRuns` every 5 s.
+
+**Release proof:**
+
+- P1 and P2 run on the PR preview.
+- For P2, make a session due by inserting a timeout error with `autoContinue` on an idle session by SQL. No wake fires, so the sweep must continue it within about 70 s.

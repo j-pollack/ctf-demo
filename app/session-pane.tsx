@@ -303,7 +303,7 @@ function ThreadBody({
       )}
       {view.live && <LiveEntry live={view.live} />}
       {stage && (
-        <div role="status" className="stage">
+        <div role="status" className="stage" data-testid="session-stage">
           <i aria-hidden="true" />
           {stage}…
         </div>

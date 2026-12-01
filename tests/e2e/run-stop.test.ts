@@ -9,6 +9,7 @@ import {
   endShownRun,
   instruct,
   memberWithName,
+  runStatus,
   startRun,
   waitFor,
   waitForReviews,
@@ -159,3 +160,37 @@ journey("L14: ending a run closes its stream", async ({ page }) => {
     await endRun(runId);
   }
 });
+
+journey(
+  "L14: a run that ends while its response is working still shows the response's stop, with no reload",
+  async ({ page, expectServerFailure }) => {
+    // The held response is aborted when its run ends, which logs its aborted call once.
+    expectServerFailure("inference.failed");
+    await memberWithName(page, "l14t");
+    const runId = await startRun(page);
+    try {
+      const pane = page.getByTestId("session-pane");
+      await instruct(pane, `${KEYWORDS.hold} please`);
+      await waitFor("the held response to start", () => responding([runId]));
+      // The run's time is up while the response holds the session. The page is not reloaded.
+      await pool().query(`UPDATE ctf.games SET ends_at=now()-interval '1 minute' WHERE id=$1`, [
+        runId,
+      ]);
+      await waitStatus(page, "ended");
+      // The response records its stop after the run ended, and that reaches the page through the
+      // stream the server kept open for it.
+      await waitForAttribute(pane.getByTestId("transcript-entry").last(), "data-state", "error");
+      // The response is over for the page too: no working stage is left, and no live text. An
+      // ended run has no composer to read.
+      await waitFor(
+        "the working stage to go",
+        async () => (await pane.getByTestId("session-stage").count()) === 0,
+      );
+      assert.equal(await pane.getByTestId("transcript-live").count(), 0);
+      await released(runId);
+      assert.equal(await runStatus(runId), "ended");
+    } finally {
+      await endRun(runId);
+    }
+  },
+);

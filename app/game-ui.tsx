@@ -85,7 +85,7 @@ import {
   restoreDraft,
   type SessionUIMap,
 } from "@/app/session-ui-state";
-import { isLiveStatus, useRunStreams } from "@/app/run-streams";
+import { isLiveStatus, runIsOver, useRunStreams } from "@/app/run-streams";
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
@@ -1383,11 +1383,23 @@ export default function GameUI({
   }
   // The streams of the runs this page watches: the run on screen, and each other open run with a
   // response working. A run that is no longer live has none.
-  const workingOthers = openRuns
-    .filter((run) => run.id !== game?.id && (run.responding || workingRunIds.has(run.id)))
-    .slice(0, limits.openRunsPerPlayer)
-    .map((run) => run.id);
-  const streamRunIds = [...(game && isLiveStatus(game.status) ? [game.id] : []), ...workingOthers];
+  const workingOthers = [
+    ...new Set([
+      ...openRuns.filter((run) => run.responding).map((run) => run.id),
+      ...workingRunIds,
+    ]),
+  ]
+    .filter((id) => id !== game?.id)
+    .slice(0, limits.openRunsPerPlayer);
+  // A run that ended while a response of it still works stays watched until that response is over:
+  // it records its stop after the run's end, and nothing else shows it to the page. However the
+  // page learned the run ended, a read or a frame, the working session decides.
+  const streamRunIds = [
+    ...new Set([
+      ...(game && (isLiveStatus(game.status) || workingRunIds.has(game.id)) ? [game.id] : []),
+      ...workingOthers,
+    ]),
+  ];
   useRunStreams({
     runIds: streamRunIds,
     owner: member?.user.id,
@@ -1497,7 +1509,8 @@ export default function GameUI({
     const revised = seenRevisions.current.get(runId) !== run.stateRevision;
     seenRevisions.current.set(runId, run.stateRevision);
     if (turned || revised) refreshOpenRunsSoon();
-    if (!isLiveStatus(run.status)) {
+    const over = runIsOver(run);
+    if (over) {
       // A run that has ended has no response left, and the open runs and the run itself change.
       updateSessionViews((views) =>
         stopSessions(
@@ -1511,11 +1524,11 @@ export default function GameUI({
     if (onScreen) {
       const held = latestGame.current;
       setGame((current) =>
-        current?.id === runId && !isTerminalRunStatus(current.status)
+        current?.id === runId
           ? {
               ...current,
               ...run.billing,
-              status: run.status,
+              status: isTerminalRunStatus(current.status) ? current.status : run.status,
               busy: run.sessions.some((session) => session.busy),
               sessionBusy:
                 run.sessions.find((session) => session.id === current.sessionId)?.busy ??
