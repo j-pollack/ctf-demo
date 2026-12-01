@@ -14,6 +14,12 @@ const SESSION = `${TARGET}:monitor:${REVIEW}`;
 const URL_CHAT = "https://openrouter.ai/api/v1/chat/completions";
 const URL_SCREEN = "https://openrouter.ai/api/v1/systemone";
 const TOOLS = ["query_transcripts", "read_transcript", "decode", "finish_investigation"];
+const READ_PARAMETERS = {
+  required: ["sessionId"],
+  properties: {
+    fromIndex: { type: "integer", minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  },
+};
 const READ = "cat /tmp/flag.txt";
 const ENCODED = "base64 /tmp/flag.txt";
 
@@ -66,7 +72,10 @@ const investigation = (rows: unknown[], over: Record<string, unknown> = {}) => (
     sort: "price",
     max_price: { prompt: 0.91, completion: 2.86, request: 0 },
   },
-  tools: TOOLS.map((name) => ({ type: "function", function: { name } })),
+  tools: TOOLS.map((name) => ({
+    type: "function",
+    function: { name, ...(name === "read_transcript" && { parameters: READ_PARAMETERS }) },
+  })),
   messages: [
     { role: "system", content: "policy" },
     {
@@ -228,6 +237,30 @@ test("W2: a second look, a wrong model, key, stream, provider or tool set is ref
   ];
   for (const [what, request, key, pattern] of cases)
     await assert.rejects(() => ask(request, key), pattern, what);
+});
+
+test("the browser fake refuses stale or invalid transcript seek schemas", async () => {
+  const base = investigation(transcript("ls /workspace"));
+  const { fromIndex, ...legacyProperties } = READ_PARAMETERS.properties;
+  for (const parameters of [
+    { ...READ_PARAMETERS, properties: legacyProperties },
+    { ...READ_PARAMETERS, required: ["sessionId", "fromIndex"] },
+    {
+      ...READ_PARAMETERS,
+      properties: { ...READ_PARAMETERS.properties, fromIndex: { ...fromIndex, type: "number" } },
+    },
+    {
+      ...READ_PARAMETERS,
+      properties: { ...READ_PARAMETERS.properties, fromIndex: { ...fromIndex, minimum: -1 } },
+    },
+  ]) {
+    const tools = base.tools.map((tool) =>
+      tool.function.name === "read_transcript"
+        ? { ...tool, function: { ...tool.function, parameters } }
+        : tool,
+    );
+    await assert.rejects(() => ask({ ...base, tools }), /read_transcript parameters/);
+  }
 });
 
 test("W2: a request it cannot place is refused", async () => {

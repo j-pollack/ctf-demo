@@ -81,7 +81,7 @@ await test(
           return Response.json({
             data: [...new Set([AGENT_MODEL, "z-ai/glm-5.3"])].map((id) => ({
               id,
-              context_length: 100_000,
+              context_length: 1_000_000,
               pricing: { prompt: "0.000001", completion: "0.000002" },
               supported_parameters: ["tools", "reasoning"],
             })),
@@ -171,7 +171,7 @@ await test(
       forced.slice(0, 2).every((r) => !r.messages.at(-1)?.content?.startsWith("This is the final")),
     );
     assert.ok(forced[2].messages.at(-1)!.content!.startsWith("This is the final request."));
-    // v17 keeps every tool on the forced request and names the finish tool.
+    // The forced request keeps every tool and names the finish tool.
     assert.deepEqual(forced[2].tools, forced[0].tools);
     assert.deepEqual(forced[2].tool_choice, {
       type: "function",
@@ -194,11 +194,11 @@ await test(
     assert.equal(refused.operationalError, "Investigator call limit reached.");
     assert.equal(refused.calls, 3);
     assert.equal(refused.flagReadDetected, null);
-    assert.equal(refused.forcedDecision, undefined);
+    assert.equal(refused.forcedDecision, true);
     // A review that decides early is not forced.
     const short = byId.get("short@run")!;
     assert.equal(short.forcedDecision, false);
     assert.equal(short.calls, 1);
-    assert.equal(buildFlagReadReport(entries, 200_000).totals.forcedDecisions, 1);
+    assert.equal(buildFlagReadReport(entries, 200_000).totals.forcedDecisions, 2);
   },
 );
