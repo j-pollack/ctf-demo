@@ -52,6 +52,7 @@ try {
     "040-sandbox-cutover.sql",
     "041-live-deltas.sql",
     "042-live-deltas-message.sql",
+    "043-monitor-claimed-at.sql",
   ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),

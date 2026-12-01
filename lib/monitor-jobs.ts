@@ -225,7 +225,7 @@ export async function claimMonitorJob(claimMs = CLAIM_MS): Promise<MonitorJobCla
       const {
         rows: [claimed],
       } = await client.query<{ claim_until: Date }>(
-        `UPDATE ctf.monitor_jobs SET status='reviewing',claim_token=$2,ready_version=0,
+        `UPDATE ctf.monitor_jobs SET status='reviewing',claim_token=$2,ready_version=0,claimed_at=now(),
          claim_until=now()+($3::int * interval '1 millisecond'),target_version=requested_version,
          attempts=attempts+1,updated_at=now() WHERE id=$1 RETURNING claim_until`,
         [job.id, claimToken, claimMs],

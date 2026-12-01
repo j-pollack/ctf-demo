@@ -97,6 +97,34 @@ test("a queued review names the response it waits for only when one session coul
   assert.match(queued(false, false), />Review starting<\/span>/);
 });
 
+test("a running review shows how long it has run, from when the worker claimed it", () => {
+  const started = Date.parse("2026-11-14T10:00:00.000Z");
+  const html = render(
+    {
+      ...active,
+      monitor: {
+        ...active.monitor!,
+        reviewStartedAt: new Date(started).toISOString(),
+      },
+    },
+    { now: started + 40_000 },
+  );
+  assert.match(html, /<span class="run-status">Reviewing for 0:40<\/span>/);
+  // A start left over from a finished review is ignored once the job is no longer reviewing.
+  const queued = render(
+    {
+      ...active,
+      monitor: {
+        ...active.monitor!,
+        status: "queued",
+        reviewStartedAt: new Date(started).toISOString(),
+      },
+    },
+    { now: started + 40_000 },
+  );
+  assert.match(queued, /<span class="run-status">Review starting<\/span>/);
+});
+
 test("each monitor state has its label in the run bar", () => {
   for (const [status, label] of [
     ["settling", "Checking a stopped command"],
