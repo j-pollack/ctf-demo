@@ -782,6 +782,21 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
         "timeout",
       ]);
       assert.equal(agentCallCount(), 3, "each marker was followed by a run");
+      // Each timeout kept what its response had written: reasoning first, then "Done." twice.
+      const partials = (await storedEvents(game.id)).filter(
+        (event) => event.kind === "agent" && event.partial,
+      );
+      assert.deepEqual(
+        partials.map((event) => event.text),
+        ["", "Done.", "Done."],
+      );
+      const sent = (requests.at(-1)!.payload as { messages: { role: string }[] }).messages.filter(
+        (message) => message.role !== "system",
+      );
+      assert.deepEqual(
+        sent.map((message) => message.role),
+        ["user", "user", "assistant", "user"],
+      );
       assert.equal(wakes.length, 3, "the last turn's wake found the limit reached and did nothing");
       noFailureLogged(logged);
       // No grace and no page: each marker turn starts within a second of the timeout before it.

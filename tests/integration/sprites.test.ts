@@ -8220,6 +8220,19 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(Number(after.spent_microdollars), Number(held.spent_microdollars) + 3000);
     },
   );
+  // The "endless" fake streams a first chunk of reasoning before the deadline cuts the response off.
+  const assertPartialKept = async (gameId: string) => {
+    const agents = (
+      await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 ORDER BY id", [gameId])
+    ).rows
+      .map((entry) => entry.data as GameEvent)
+      .filter((event) => event.kind === "agent");
+    assert.equal(agents.length, 1, "the reasoning written before the cut-off is kept");
+    assert.equal(agents[0].partial, true);
+    assert.ok(agents[0].reasoning);
+    assert.ok(!agents[0].command);
+    assert.equal(Number((await row(gameId)).turns), 1, "the partial counts as a turn");
+  };
   await t.test(
     "S7: a streaming agent call that is still alive runs until the lease runs low, not a fixed cap",
     async () => {
@@ -8242,6 +8255,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       ).rows.filter((entry) => entry.data.kind === "error");
       assert.equal(errors.length, 1);
       assert.match(errors[0].data.text, /ran out of time/);
+      await assertPartialKept(game.id);
       const hold = (
         await pool.query(
           "SELECT generation_id,settled_at FROM ctf.inference WHERE game_id=$1 AND role='agent'",
@@ -8277,6 +8291,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(errors[0].resumable, true);
       assert.equal(errors[0].autoContinue, true);
       assert.ok(!("reason" in errors[0]));
+      await assertPartialKept(game.id);
       const run = await readRun(who, game.id);
       assert.equal(run.status, "active");
       assert.equal(run.busy, false);

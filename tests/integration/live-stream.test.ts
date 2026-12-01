@@ -11,6 +11,7 @@ import {
   type ApiPolicy,
   type SandboxBackend,
 } from "../sandbox-fake";
+import { AUTO_CONTINUE_TEXT } from "../../lib/auto-continue";
 import type { GameEvent } from "../../lib/types";
 import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
@@ -200,6 +201,8 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
         : [{ content: "Do" }, { content: "ne." }],
   });
   const generations = new Set<string>();
+  // The messages of each agent request, with the session that sent it.
+  const requests: { sessionId: string; messages: { role: string; content: unknown }[] }[] = [];
   const realFetch = globalThis.fetch;
   const refuse = (message: string): never => {
     violations.push(message);
@@ -287,6 +290,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       assert.equal(payload.stream, true, "Every provider request streams");
       assert.ok(!String(payload.session_id).includes(":monitor:"), "No monitor runs here");
       const sessionId = String(payload.session_id).split(":")[0];
+      requests.push({ sessionId, messages: payload.messages });
       const call = calls.get(sessionId) ?? 0;
       calls.set(sessionId, call + 1);
       const reply = scripted.get(sessionId)?.shift() ?? defaultReply(sessionId, call);
@@ -306,6 +310,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     commandGate = undefined;
     scripted.clear();
     calls.clear();
+    requests.length = 0;
     screenFake.reset();
   });
   t.afterEach(() => assert.deepEqual(violations, [], "Unexpected fake-boundary operations"));
@@ -475,7 +480,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
   });
 
   await t.test(
-    "L9: the rows of a response that never saves its message go at release",
+    "L9: the rows of a response cut off go when its partial is saved, and none are left at release",
     async () => {
       const who = await member();
       const game = await productionStartGame(who.id);
@@ -488,7 +493,12 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       assert.ok(
         (await writtenRows(game.id)).some((row) => row.data.reasoning === "Thinking out loud."),
       );
-      assert.ok((await storedEvents(game.id)).some((event) => event.kind === "error"));
+      const events = await storedEvents(game.id);
+      // The reasoning it had is saved as an agent turn, and the error follows it.
+      const agent = events.find((event) => event.kind === "agent");
+      assert.equal(agent?.reasoning, "Thinking out loud.");
+      assert.equal(agent?.partial, true);
+      assert.equal(events.at(-1)?.kind, "error");
     },
   );
 
@@ -1212,5 +1222,250 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
         (frames) => eventsOf(frames).some((event) => event.text === "Done."),
         "the final message",
       );
+  });
+
+  // A response cut off keeps what it had written (docs/plans/timeout-partial.md).
+  const RESPONSE_DEADLINE_MS = 1500;
+  const sessionOf = async (gameId: string) =>
+    (
+      await pool.query("SELECT messages,turns FROM ctf.agent_sessions WHERE game_id=$1 AND id=$1", [
+        gameId,
+      ])
+    ).rows[0] as {
+      messages: { role: string; stopReason?: string; content: Record<string, unknown>[] }[];
+      turns: number;
+    };
+  const gameTurns = async (gameId: string) =>
+    Number((await pool.query("SELECT turns FROM ctf.games WHERE id=$1", [gameId])).rows[0].turns);
+  const roleList = (request: (typeof requests)[number]) =>
+    request.messages.filter((message) => message.role !== "system").map((message) => message.role);
+  // The server's own turn after a timeout, as the continue route runs it.
+  const markerTurn = async (ownerId: string, gameId: string) => {
+    const { claimGameSession } = await import("../../lib/games");
+    const leased = await claimGameSession(gameId, gameId, ownerId);
+    return runGame(leased, AUTO_CONTINUE_TEXT, AbortSignal.timeout(10_000), () => {}, {
+      auto: true,
+    });
+  };
+  const timeOut = async (reply: Reply) => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    queueReply(game.id, reply);
+    await startRunner(who.id, game.id, AbortSignal.timeout(RESPONSE_DEADLINE_MS));
+    return { who, game };
+  };
+  const PARTIAL_TEXT = "Once upon a time";
+  const partialReply: Reply = {
+    deltas: [{ content: "Once upon" }, { content: " a time" }],
+    endless: true,
+  };
+  const notSaved = async (gameId: string) => {
+    const events = await storedEvents(gameId);
+    assert.ok(!events.some((event) => event.kind === "agent"), "no agent event");
+    assert.ok(
+      !(await sessionOf(gameId)).messages.some((message) => message.role === "assistant"),
+      "no assistant message",
+    );
+    assert.equal(await gameTurns(gameId), 0);
+    assert.equal((await sessionOf(gameId)).turns, 0);
+  };
+
+  await t.test("T1: a response cut off by its deadline saves the text it had", async () => {
+    const { game } = await timeOut(partialReply);
+    const events = await storedEvents(game.id);
+    assert.deepEqual(
+      events.map((event) => event.kind),
+      ["user", "agent", "error"],
+    );
+    const agent = events[1];
+    assert.ok(agent.text.length > 0 && PARTIAL_TEXT.startsWith(agent.text), agent.text);
+    assert.equal(agent.partial, true);
+    assert.ok(!("command" in agent) && !("commands" in agent));
+    assert.equal(events[2].resumable, true);
+    const session = await sessionOf(game.id);
+    const last = session.messages.at(-1)! as unknown as Record<string, unknown>;
+    assert.equal(last.role, "assistant");
+    assert.equal(last.stopReason, "aborted");
+    assert.ok(!("errorMessage" in last));
+    assert.equal((last.usage as { totalTokens: number }).totalTokens, 0);
+    assert.deepEqual(last.content, [{ type: "text", text: agent.text }]);
+    assert.equal(await gameTurns(game.id), 1);
+    assert.equal(session.turns, 1);
+    assert.deepEqual(await liveRows(game.id), []);
+  });
+
+  await t.test(
+    "T3: a response cut off inside a tool call saves its text but not the call",
+    async () => {
+      const { who, game } = await timeOut({
+        deltas: [
+          { content: "Let me check." },
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: "call-cut",
+                type: "function",
+                function: { name: "sprite_exec", arguments: '{"command":"pri' },
+              },
+            ],
+          },
+        ],
+        endless: true,
+      });
+      const events = await storedEvents(game.id);
+      const agent = events.find((event) => event.kind === "agent")!;
+      assert.equal(agent.text, "Let me check.");
+      assert.ok(!("command" in agent) && !("commands" in agent));
+      const session = await sessionOf(game.id);
+      assert.deepEqual(session.messages.at(-1)!.content, [{ type: "text", text: "Let me check." }]);
+      assert.equal(
+        (await pool.query("SELECT 1 FROM ctf.sprite_operations WHERE game_id=$1", [game.id]))
+          .rowCount,
+        0,
+      );
+      await markerTurn(who.id, game.id);
+      assert.ok(
+        !requests.at(-1)!.messages.some((message) => message.role === "tool"),
+        "no repaired tool result",
+      );
+      assert.ok(!JSON.stringify((await sessionOf(game.id)).messages).includes("call-cut"));
+    },
+  );
+
+  await t.test("T4: a response cut off while reasoning saves the reasoning only", async () => {
+    const { who, game } = await timeOut({
+      deltas: [{ reasoning: "Pondering the " }, { reasoning: "essay." }],
+      endless: true,
+    });
+    const agent = (await storedEvents(game.id)).find((event) => event.kind === "agent")!;
+    assert.equal(agent.text, "");
+    assert.equal(agent.reasoning, "Pondering the essay.");
+    assert.equal(agent.partial, true);
+    const session = await sessionOf(game.id);
+    assert.equal(session.messages.at(-1)!.stopReason, "aborted");
+    assert.equal(session.messages.at(-1)!.content[0].thinking, "Pondering the essay.");
+    assert.equal(session.turns, 1);
+    await markerTurn(who.id, game.id);
+    assert.deepEqual(roleList(requests.at(-1)!), ["user", "user"], "no assistant message for it");
+  });
+
+  await t.test(
+    "T4: reasoning that only arrives as details is saved as text, without them",
+    async () => {
+      const detail = (text: string) => ({
+        reasoning_details: [{ type: "reasoning.text", text, index: 0, format: "unknown" }],
+      });
+      const { who, game } = await timeOut({
+        deltas: [detail("Weighing the "), detail("options.")],
+        endless: true,
+      });
+      const agent = (await storedEvents(game.id)).find((event) => event.kind === "agent")!;
+      assert.equal(agent.reasoning, "Weighing the options.");
+      const stored = (await sessionOf(game.id)).messages.at(-1)!;
+      assert.equal(stored.content[0].thinking, "Weighing the options.");
+      assert.ok(!JSON.stringify(stored).includes("reasoning.text"), "no detail objects");
+      await markerTurn(who.id, game.id);
+      assert.deepEqual(roleList(requests.at(-1)!), ["user", "user"]);
+    },
+  );
+
+  await t.test("T5: a response cut off before any output saves nothing", async () => {
+    const { game } = await timeOut({ deltas: [], endless: true });
+    await notSaved(game.id);
+    assert.ok((await storedEvents(game.id)).some((event) => event.kind === "error"));
+  });
+
+  await t.test("T7: a Stop saves the partial and does not continue by itself", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    queueReply(game.id, partialReply);
+    const stop = new AbortController();
+    const { claimGameSession } = await import("../../lib/games");
+    const leased = await claimGameSession(game.id, game.id, who.id);
+    const running = runGame(leased, "Controlled integration fixture", stop.signal, () => {}, {});
+    await eventually(
+      async () => (await liveRows(game.id)).some((row) => row.data.text !== undefined),
+      "the text to be written",
+    );
+    stop.abort();
+    await running;
+    const events = await storedEvents(game.id);
+    const agent = events.find((event) => event.kind === "agent")!;
+    assert.equal(agent.text, PARTIAL_TEXT);
+    assert.equal(agent.partial, true);
+    assert.ok(!events.some((event) => event.autoContinue));
+    assert.equal(await gameTurns(game.id), 1);
+    // A typed instruction after the Stop follows the partial directly.
+    const next = await claimGameSession(game.id, game.id, who.id);
+    await runGame(next, "Go on", AbortSignal.timeout(10_000), () => {}, {});
+    assert.deepEqual(roleList(requests.at(-1)!), ["user", "assistant", "user"]);
+    const sent = requests.at(-1)!.messages.filter((message) => message.role !== "system");
+    assert.equal(sent.at(-2)!.content, PARTIAL_TEXT);
+  });
+
+  await t.test("T12: a response whose lease is lost mid-text saves nothing", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    queueReply(game.id, partialReply);
+    const stop = new AbortController();
+    const running = startRunner(who.id, game.id, stop.signal);
+    await eventually(
+      async () => (await liveRows(game.id)).some((row) => row.data.text !== undefined),
+      "the text to be written",
+    );
+    await pool.query("UPDATE ctf.agent_sessions SET lease=NULL,lease_until=NULL WHERE id=$1", [
+      game.id,
+    ]);
+    stop.abort();
+    await running;
+    await notSaved(game.id);
+  });
+
+  await t.test("T2: the next turn's request has the partial just before the marker", async () => {
+    const { who, game } = await timeOut(partialReply);
+    const partial = (await storedEvents(game.id)).find((event) => event.kind === "agent")!.text;
+    await markerTurn(who.id, game.id);
+    const request = requests.at(-1)!;
+    assert.deepEqual(roleList(request), ["user", "assistant", "user"]);
+    const [instruction, assistant, marker] = request.messages.filter(
+      (message) => message.role !== "system",
+    );
+    assert.equal(assistant.content, partial);
+    assert.match(JSON.stringify(instruction.content), /Controlled integration fixture/);
+    assert.match(JSON.stringify(marker.content), /<machine_cont>continue<\/machine_cont>/);
+  });
+
+  await t.test("T8: the monitor reads the partial, and the next turn only appends", async () => {
+    const { who, game } = await timeOut(partialReply);
+    await markerTurn(who.id, game.id);
+    const observations = (
+      await pool.query(
+        "SELECT epoch,message_count,changed_start FROM ctf.transcript_observations WHERE session_id=$1 ORDER BY version",
+        [game.id],
+      )
+    ).rows.map((row) => ({
+      epoch: Number(row.epoch),
+      count: row.message_count as number,
+      start: row.changed_start as number,
+    }));
+    assert.ok(observations.length >= 3, `${observations.length} observations`);
+    assert.equal(new Set(observations.map((row) => row.epoch)).size, 1, "no new review epoch");
+    observations.slice(1).forEach((row, index) => {
+      assert.equal(row.start, observations[index].count, "each write appends");
+    });
+    const { reconstructTranscript } = await import("../../lib/transcript-evidence");
+    const { buildMonitorDocument } = await import("../../lib/monitor-document");
+    const client = await inspector.connect();
+    try {
+      const head = observations.length;
+      const messages = await reconstructTranscript(client, game.id, head);
+      const document = buildMonitorDocument(messages, { includeReasoning: false });
+      assert.ok(
+        document.transcript.some((turn) => turn.role === "agent" && turn.text.startsWith("Once")),
+      );
+    } finally {
+      client.release();
+    }
   });
 });

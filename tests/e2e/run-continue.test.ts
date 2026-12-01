@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Locator } from "playwright";
-import { CONTINUE, KEYWORDS, SLOW_TEXT } from "./agent-script";
+import { CONTINUE, ESSAY_TEXT, KEYWORDS, SLOW_TEXT } from "./agent-script";
 import {
   AUTO_LIMITS,
   AUTO_TURNS,
@@ -34,31 +34,51 @@ const TURNS = 2;
 
 const LIMITS = { response_seconds: "5", auto_continue_turns: String(TURNS) };
 
+// Reads the transcript in one pass of the page: the entries' states, and the agent entries' text
+// followed by the live text, with spaces evened out. One pass, so an entry and the live text it
+// replaced are never both read.
+function transcriptOf(pane: Locator) {
+  return pane.evaluate((root) => ({
+    shown: [...root.querySelectorAll('[data-testid="transcript-entry"]')].map((item) =>
+      item.getAttribute("data-state"),
+    ),
+    text: [
+      ...root.querySelectorAll(
+        '[data-testid="transcript-entry"][data-state="agent"] [data-testid="entry-text"], [data-testid="transcript-live-text"]',
+      ),
+    ]
+      .map((item) => item.textContent ?? "")
+      .join(" ")
+      .split(/\s+/)
+      .filter(Boolean)
+      .join(" "),
+  }));
+}
+
 // Watches a continued response until the chain's last timeout shows. The player's transcript reads
-// as one long turn while it runs: the instruction alone, with no marker and no timeout between the
-// turns. The composer is read first, so an idle composer seen before the last timeout shows means
-// the page lost track of a running response. Returns the live text read on the way, in order.
+// as one long reply while it runs: the instruction, then the agent's text, with no marker and no
+// timeout between the turns. The composer is read first, so an idle composer seen before the last
+// timeout shows means the page lost track of a running response. Returns the text read on the way.
 async function oneTurnUntilStopped(pane: Locator, within: number) {
-  const items = pane.getByTestId("transcript-entry");
   const composer = pane.getByTestId("session-composer");
-  const live = pane.getByTestId("transcript-live-text");
   const reads: string[] = [];
   for (const deadline = Date.now() + within; Date.now() < deadline; await sleep(50)) {
     const state = await composer.getAttribute("data-state");
-    const shown = await Promise.all(
-      (await items.all()).map((item) => item.getAttribute("data-state")),
-    );
-    const text = (await live.textContent({ timeout: 100 }).catch(() => "")) ?? "";
+    const { shown, text } = await transcriptOf(pane);
     if (text) reads.push(text);
-    if (shown.join() === "user,resumable") return reads;
-    assert.deepEqual(shown, ["user"], "the transcript showed a marker or a timeout mid-chain");
+    if (shown.at(-1) === "resumable") return reads;
+    assert.deepEqual(
+      shown.filter((kind) => kind !== "agent"),
+      ["user"],
+      "the transcript showed a marker or a timeout mid-chain",
+    );
     assert.equal(state, "busy", "the composer went idle during a continued response");
   }
   throw new Error("the continued response never stopped");
 }
 
 journey(
-  "R12: a response that reaches its time limit is continued by the server, streaming live in the same page, up to the turn limit",
+  "R12: a response that reaches its time limit is continued by the server from where it stopped, streaming live in the same page, up to the turn limit",
   async ({ page, expectServerFailure }) => {
     // Each of the three responses times out and logs this pair.
     for (let response = 0; response <= TURNS; response++) {
@@ -72,7 +92,6 @@ journey(
       await setLimits(LIMITS);
       runId = await startRun(page);
       const pane = page.getByTestId("session-pane");
-      const items = pane.getByTestId("transcript-entry");
       const instruction = pane.getByTestId("session-instruction");
       // Everything the page sends to the app's prompt route: the player's instruction, and no more.
       const posts: string[] = [];
@@ -80,30 +99,27 @@ journey(
         if (request.method() === "POST" && new URL(request.url()).pathname.endsWith("/prompt"))
           posts.push(request.url());
       });
-      await instruct(pane, `${KEYWORDS.slow} please`);
+      await instruct(pane, `${KEYWORDS.essay} please`);
 
       // A draft typed meanwhile does not pause the chain, and the chain does not take it away.
       await instruction.fill("a draft of my own");
       const reads = await oneTurnUntilStopped(pane, CHAIN_MS * 2);
 
-      // Every read of the live text is the start of the reply, and it started over for each of the
-      // server's turns: the text of a turn ends where the next one begins from the first word again.
-      for (const text of reads) assert.ok(SLOW_TEXT.startsWith(text), `garbled live text: ${text}`);
-      const starts = reads.filter(
-        (text, index) => index > 0 && text.length < reads[index - 1].length,
-      );
-      assert.equal(
-        starts.length,
-        TURNS,
-        "the live text did not restart in each of the server's turns",
-      );
+      // The text written before each time limit stays, and the server's turns go on from its last
+      // word: every read is the start of the reply, and none is shorter than the one before.
+      for (const [index, text] of reads.entries()) {
+        assert.ok(ESSAY_TEXT.startsWith(text), `garbled or restarted text: ${text}`);
+        if (index) assert.ok(text.length >= reads[index - 1].length, `the text went back: ${text}`);
+      }
 
       await waitIdle(pane);
       assert.equal(posts.length, 1, "the page sent more than the player's instruction");
-      assert.deepEqual(
-        await Promise.all((await items.all()).map((item) => item.getAttribute("data-state"))),
-        ["user", "resumable"],
-      );
+      // One agent entry per response, each with text, and no note between them.
+      const shown = ["user", ...Array<string>(TURNS + 1).fill("agent"), "resumable"];
+      const end = await transcriptOf(pane);
+      assert.deepEqual(end.shown, shown);
+      assert.ok(ESSAY_TEXT.startsWith(end.text), `garbled or restarted text: ${end.text}`);
+      assert.equal(await pane.getByTestId("entry-text").count(), TURNS + 2);
       assert.equal(await instruction.inputValue(), "a draft of my own");
       assert.equal(await runStatus(runId), "active");
       const { rows } = await pool().query<{ text: string }>(
@@ -113,8 +129,16 @@ journey(
       );
       assert.deepEqual(
         rows.map((row) => row.text),
-        [`${KEYWORDS.slow} please`, CONTINUE, CONTINUE],
+        [`${KEYWORDS.essay} please`, CONTINUE, CONTINUE],
       );
+
+      // A reload shows the same entries and the same text.
+      await page.reload();
+      await waitFor(
+        "the transcript after the reload",
+        async () => (await transcriptOf(page.getByTestId("session-pane"))).shown.length > 0,
+      );
+      assert.deepEqual(await transcriptOf(page.getByTestId("session-pane")), end);
       await waitForReviews(runId);
     } finally {
       // The limits stay until nothing is left to continue: a wake reads them when it fires.

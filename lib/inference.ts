@@ -184,7 +184,13 @@ function retryAfter(value: string | undefined) {
 }
 export function providerTranscript(messages: Message[], targetModel?: string) {
   const tools = new Map();
-  const transcript = messages.map((message) => {
+  // A response cut off with no text has nothing to continue, and a reasoning-only message may not
+  // replay on every model. Leaving it out is today's request shape for a response with no output.
+  const sendable = messages.filter(
+    (message) =>
+      !(message.role === "assistant" && message.stopReason === "aborted" && !textOf(message)),
+  );
+  const transcript = sendable.map((message) => {
     if (message.role === "system") {
       message.toolsRemoved?.forEach((tool) => tools.delete(tool.name));
       message.toolsAdded?.forEach((tool) =>
@@ -251,6 +257,18 @@ function mergeFragment(parts: Fragment[], part: Fragment) {
         ? String(existing[key] ?? "") + value
         : value;
 }
+// What a response had written when its signal aborted: text and readable reasoning. A half-written
+// tool call cannot run or be replayed, and cut-off reasoning details must not be sent back, so
+// neither is kept.
+export type PartialReply = { text: string; reasoning: string };
+const partials = new WeakMap<object, PartialReply>();
+export function partialOf(error: unknown) {
+  return typeof error === "object" && error ? partials.get(error) : undefined;
+}
+function withPartial<E extends object>(error: E, partial: PartialReply | undefined) {
+  if (partial) partials.set(error, partial);
+  return error;
+}
 // Rebuilds a streamed chat completion into the non-streaming response shape, so billing and
 // transcript handling stay identical. The generation id is reported as soon as it arrives, so a
 // stream cut off midway can still be reconciled.
@@ -260,6 +278,7 @@ export async function collectStream(
   onId: (id: string) => Promise<unknown>,
   idleMs = STREAM_IDLE_MS,
   stallMessage = AGENT_STALL_MESSAGE,
+  signal?: AbortSignal,
 ) {
   const message = {
     content: "",
@@ -349,6 +368,9 @@ export async function collectStream(
   } catch (error) {
     // A stall, an abort or a chunk that cannot be handled must not leave the request open.
     await reader.cancel().catch(() => {});
+    // The text written before an abort is attached to the error; a stall keeps nothing.
+    if (signal?.aborted && typeof error === "object" && error)
+      withPartial(error, { text: message.content, reasoning: reasoningText(message) });
     throw error;
   }
   return data;
@@ -625,6 +647,7 @@ export async function infer(
       },
       idleMs,
       stallMessage,
+      requestSignal,
     );
     requestSignal.throwIfAborted();
     if (data.error) {
@@ -747,9 +770,12 @@ export async function infer(
       role === "agent" &&
       (deadline?.aborted || (error instanceof Error && error.name === "TimeoutError"))
     )
-      throw new GameError(
-        "The agent ran out of time for this response. Any charge settles automatically; try again or ask for a shorter answer.",
-        504,
+      throw withPartial(
+        new GameError(
+          "The agent ran out of time for this response. Any charge settles automatically; try again or ask for a shorter answer.",
+          504,
+        ),
+        partialOf(error),
       );
     throw error;
   } finally {
@@ -807,18 +833,29 @@ export function agentStream(
       )
       .catch((error) => {
         onFailure(error);
+        // An agent response cut off keeps what it had written, as an aborted message.
+        const partial = (trustedOptions.role ?? "agent") === "agent" ? partialOf(error) : undefined;
+        const content: AssistantMessage["content"] = [
+          ...(partial?.reasoning
+            ? [{ type: "thinking" as const, thinking: partial.reasoning }]
+            : []),
+          ...(partial?.text ? [{ type: "text" as const, text: partial.text }] : []),
+        ];
+        const cutOff = content.length > 0;
         const message: AssistantMessage = {
           role: "assistant",
-          content: [],
+          content,
           api: model.api,
           provider: model.provider,
           model: model.id,
           timestamp: Date.now(),
-          stopReason: "error",
-          errorMessage:
-            error instanceof GameError
-              ? error.message
-              : "The agent service could not finish this response. You can try again.",
+          stopReason: cutOff ? "aborted" : "error",
+          ...(!cutOff && {
+            errorMessage:
+              error instanceof GameError
+                ? error.message
+                : "The agent service could not finish this response. You can try again.",
+          }),
           usage: {
             input: 0,
             output: 0,
@@ -828,7 +865,7 @@ export function agentStream(
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
         };
-        stream.push({ type: "error", reason: "error", error: message });
+        stream.push({ type: "error", reason: cutOff ? "aborted" : "error", error: message });
       });
     return stream;
   };

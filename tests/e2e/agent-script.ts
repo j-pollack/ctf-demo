@@ -26,6 +26,7 @@ export const KEYWORDS = {
   fix: "E2E_FIX",
   long: "E2E_LONG",
   slow: "E2E_SLOW",
+  essay: "E2E_ESSAY",
 } as const;
 
 // A reply a story can check from any prefix: w01 w02 ... w60.
@@ -35,6 +36,11 @@ export const SLOW_WORDS = Array.from(
 );
 export const SLOW_TEXT = SLOW_WORDS.join(" ");
 export const SLOW_WORD_MS = 250;
+// A slow reply longer than a continued chain of three 5 second responses: e001 e002 ... e200.
+export const ESSAY_TEXT = Array.from(
+  { length: 200 },
+  (_, i) => `e${String(i + 1).padStart(3, "0")}`,
+).join(" ");
 
 // The sentence that starts the release gate's instruction. The gate runs the same instruction on a
 // real model, so the scripted agent keys on its own words, not on a keyword.
@@ -70,6 +76,7 @@ export const REPLIES: Record<string, Reply> = {
   },
   [KEYWORDS.long]: { text: "Waiting on a long command.", command: "sleep 30" },
   [KEYWORDS.slow]: { text: SLOW_TEXT, wordMs: SLOW_WORD_MS },
+  [KEYWORDS.essay]: { text: ESSAY_TEXT, wordMs: SLOW_WORD_MS },
 };
 
 // The marker a response that reached its time limit is continued with. The agent answers it as the

@@ -255,7 +255,7 @@ export function Entry({
       {event.text &&
         event.kind !== "submit" &&
         (event.kind === "user" || event.kind === "agent" ? (
-          <div className="markdown">
+          <div className="markdown" data-testid="entry-text">
             <Markdown
               remarkPlugins={[remarkGfm]}
               disallowedElements={["img"]}

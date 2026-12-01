@@ -47,7 +47,7 @@ import {
   type ScreenAnswers,
   type ScreenContext,
 } from "./text-screen";
-import { INTERRUPTED_RESULT_TEXT, repairMessages } from "./transcript-repair";
+import { INTERRUPTED_RESULT_TEXT, isKeptPartial, repairMessages } from "./transcript-repair";
 import type { GameEvent } from "./types";
 
 const HEARTBEAT_MS = 1000;
@@ -548,6 +548,7 @@ export async function runAsyncGame(
           const message = event.message as Message;
           if (
             failure &&
+            !isKeptPartial(message) &&
             !(
               message.role === "toolResult" &&
               message.toolName === "sprite_exec" &&
@@ -593,10 +594,10 @@ export async function runAsyncGame(
               }
             }
             if (game.status !== "active") return;
+            const partial = isKeptPartial(message);
             const turnsDelta =
               message.role === "assistant" &&
-              message.stopReason !== "error" &&
-              message.stopReason !== "aborted"
+              (partial || (message.stopReason !== "error" && message.stopReason !== "aborted"))
                 ? 1
                 : 0;
             await persistReviewedSessionMessages(
@@ -630,6 +631,7 @@ export async function runAsyncGame(
                 turn: game.turns,
                 model: message.model,
                 liveMessage: ended,
+                ...(partial && { partial }),
               });
             }
             if (message.role === "toolResult")

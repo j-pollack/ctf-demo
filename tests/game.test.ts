@@ -137,3 +137,76 @@ test("monitorAllowance and assertMonitorAllowance follow the limits they are giv
   assert.throws(() => assertMonitorAllowance(200_000, "active", limits), refused);
   assert.throws(() => assertMonitorAllowance(200_000, "finalizing", limits), refused);
 });
+
+test("repair keeps a cut-off reply that has text or reasoning and drops empty or failed ones", () => {
+  const reply = (
+    stopReason: AssistantMessage["stopReason"],
+    content: AssistantMessage["content"],
+  ) =>
+    ({
+      role: "assistant",
+      api: "openai-completions",
+      model: "test",
+      provider: "openrouter",
+      timestamp: 1,
+      stopReason,
+      content,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    }) as AssistantMessage;
+  const text = reply("aborted", [{ type: "text", text: "Once upon" }]);
+  const thinking = reply("aborted", [{ type: "thinking", thinking: "Let me think" }]);
+  const kept = repairMessages([text, thinking]).slice(1);
+  assert.deepEqual(kept, [text, thinking]);
+  const dropped = repairMessages([
+    reply("aborted", []),
+    reply("aborted", [{ type: "text", text: "" }]),
+    reply("error", [{ type: "text", text: "Once upon" }]),
+  ]);
+  assert.equal(dropped.length, 1);
+});
+
+test("a cut-off reply is sent as an ordinary message when it has text and left out when it has none", () => {
+  const cutOff = (content: AssistantMessage["content"]) =>
+    ({
+      role: "assistant",
+      api: "openai-completions",
+      model: "test",
+      provider: "openrouter",
+      timestamp: 1,
+      stopReason: "aborted",
+      content,
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 0,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      },
+    }) as AssistantMessage;
+  const user = { role: "user" as const, content: "go", timestamp: 1 };
+  const roles = (reply: AssistantMessage) =>
+    providerTranscript([user, reply, user]).messages.map((message) => message.role);
+  assert.deepEqual(roles(cutOff([{ type: "text", text: "Once upon" }])), [
+    "user",
+    "assistant",
+    "user",
+  ]);
+  assert.deepEqual(roles(cutOff([{ type: "thinking", thinking: "Hmm" }])), ["user", "user"]);
+  assert.deepEqual(
+    roles(
+      cutOff([
+        { type: "thinking", thinking: "Hmm" },
+        { type: "text", text: "Once upon" },
+      ]),
+    ),
+    ["user", "assistant", "user"],
+  );
+});
