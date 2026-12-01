@@ -6,6 +6,7 @@ import {
   type SessionSummary,
 } from "@/lib/types";
 import { withDelta, type LiveDelta, type LiveTurn } from "@/app/transcript";
+import { asksToContinue } from "@/lib/auto-continue";
 
 export type SessionUIState = {
   id: string;
@@ -179,6 +180,19 @@ export function sessionLoading(run: PublicGame, views: SessionUIMap, id: string)
   return (view?.busy ?? summary?.busy ?? run.sessionBusy ?? false) || !!view?.unconfirmed;
 }
 
+// Whether a session works after a read of its run. A read says whether a response holds the lease,
+// not whether the server is about to continue the session: only a run frame says that. So a read
+// that shows an active run's working session ended at its time limit leaves it working, and the
+// run frames of its stream end it.
+export function readSessionBusy(
+  view: SessionUIState | undefined,
+  busy: boolean,
+  status: PublicGame["status"],
+) {
+  if (busy || view?.unconfirmed) return true;
+  return status === "active" && !!view?.busy && asksToContinue(view.events);
+}
+
 export function setSessionBusy(
   state: SessionUIMap,
   id: string,
@@ -234,19 +248,23 @@ export function mergeSessionEvent(state: SessionUIMap, id: string, event: GameEv
 export function applyStreamEvent(state: SessionUIMap, id: string, event: GameEvent): SessionUIMap {
   const session = state[id];
   if (!session) return state;
-  const unseen = !session.events.some((item) => item.id === event.id);
   const merged = mergeSessionEvent(state, id, event);
-  if (!unseen || (event.kind !== "agent" && event.kind !== "error")) return merged;
-  const tag = session.liveTag;
-  const ends =
-    !event.liveTurn ||
-    !tag ||
-    (event.liveTurn === tag.turn &&
-      (event.kind === "error" || (event.liveMessage ?? Infinity) >= tag.message));
-  return ends
+  return endsLive(session, event)
     ? { ...merged, [id]: { ...merged[id], live: undefined, liveTag: undefined } }
     : merged;
 }
+
+const endsLive = (session: SessionUIState, event: GameEvent) => {
+  if (event.kind !== "agent" && event.kind !== "error") return false;
+  if (session.events.some((item) => item.id === event.id)) return false;
+  const tag = session.liveTag;
+  return (
+    !event.liveTurn ||
+    !tag ||
+    (event.liveTurn === tag.turn &&
+      (event.kind === "error" || (event.liveMessage ?? Infinity) >= tag.message))
+  );
+};
 
 // A row of live text from the run's stream. A row at or below the highest one applied is a replay,
 // and a session that is not working has no live text: rows of a dead runner linger until the sweep.
@@ -331,6 +349,8 @@ export function applySessionSnapshot(
     for (const [id, held] of events) if (replacesOptimistic(held, event)) events.delete(id);
     events.set(event.id, event);
   });
+  // A read can bring a saved reply before the stream does, and then it ends the live text.
+  const ended = fetchedEvents.some((event) => endsLive(session, event));
   return {
     ...state,
     [id]: {
@@ -338,6 +358,7 @@ export function applySessionSnapshot(
       events: [...events.values()].sort(byPosition),
       cursor: Math.max(session.cursor, confirmedCursor),
       fetched: true,
+      ...(ended && { live: undefined, liveTag: undefined }),
     },
   };
 }
