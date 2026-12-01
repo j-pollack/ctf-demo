@@ -230,12 +230,30 @@ Built and verified offline.
 **Known limits:**
 
 - A stream that drops during the 1 to 3 s after a run ends is not resumed. The route answers 204 to an ended run even while a lease drains, so the page shows the session working until its next read (review P3).
-- Under lock contention, the first words of a new message can be cleared once, when the previous message's event arrives late. They reappear when the message is saved.
 - A lost wake is recovered in about 3 s when a page is attached, or by the sweep within about 70 s when none is.
 - A tab loaded before the deploy gets 400 on its `{auto:true}` post. Its chain stops until a reload, while the server continues anyway.
 - Load per attached tab is about 4 `readTick` reads, 1 `dueSessions` and 1 billing read per second, plus `expireRuns` every 5 s.
 
-**Release proof:**
+**CI-only failures (fixed).** On the slower CI runners, R12, K9, K9b and R13 failed. The fixes:
 
-- P1 and P2 run on the PR preview.
-- For P2, make a session due by inserting a timeout error with `autoContinue` on an idle session by SQL. No wake fires, so the sweep must continue it within about 70 s.
+- Live rows and the runner's events carry their turn and message, so a late event can't clear newer text.
+- Reads pause while Sign out runs.
+- Stream-triggered reads use the run's own session.
+- Requests the client aborted are not logged.
+
+CI then passed twice.
+
+**Release proof, on the PR #90 preview:**
+
+- **P1 passed.**
+  - The POST answered 202.
+  - Turn 1 streamed live, with 48 delta frames over 13.5 s.
+  - The server's marker turn was claimed 0.25 s after the timeout and streamed live on the same connection, with 46 frames.
+  - A second reader attached mid-turn got the message's text from its start. It missed the final flush of each turn: that row is deleted at the timeout, which clears live text anyway.
+- **The real gate passed:** run c22efdfa.
+- **Orphaned streams (found and fixed).**
+  - Vercel passes a client disconnect to `request.signal` only with `supportsCancellation`. Without it, closed readers' streams kept polling until their 280 s lifetime, and their backstop woke due sessions.
+  - `vercel.json` now enables cancellation for the stream route only, guarded by `tests/vercel-config.test.ts`.
+  - With it, a session made due 42 s after its reader disconnected stayed due, with nothing continuing it.
+- **Backstop (b) on Vercel.** A session that had been due for minutes, with no reader, was continued within about 6.4 s of a reader attaching: 2.9 s of that was the cold start, and it came on the first ticks.
+- **The sweep (P2).** Vercel runs crons only on production, so the preview can't fire it. It is proven by the integration tests (L7). On the preview it is deployed and answers 401 without the secret. After the release, check its cron runs in Vercel.
