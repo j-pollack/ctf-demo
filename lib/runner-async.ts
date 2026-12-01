@@ -75,6 +75,12 @@ export async function runAsyncGame(
   const mark = (phase: string) => {
     timing[phase] ??= Date.now() - receivedAt;
   };
+  // Milliseconds from the agent's first command of a message to each step of the round, until the
+  // next inference is sent. With several commands in one message, a step holds its latest time.
+  let round: { start: number; commands: number; ms: Record<string, number> } | undefined;
+  const markRound = (step: string) => {
+    if (round) round.ms[step] = Date.now() - round.start;
+  };
   const http = game.submission_transport === "http";
   const sessionId = game.session_id ?? game.id;
   const lease = game.lease;
@@ -415,6 +421,7 @@ export async function runAsyncGame(
           command,
           generation,
         });
+        markRound("recorded");
         activeCommands.set(id, dispatch.id);
         live.stage("Running command");
         const output = await executeCommand(
@@ -426,8 +433,10 @@ export async function runAsyncGame(
             : undefined,
           COMMAND_SECONDS,
           dispatch.id,
+          markRound,
         );
         await stampReturned(dispatch.id);
+        markRound("returned");
         // The flag in a command's output ends the run before the agent or a screen sees the output.
         if (hasSecret(output, game.secret_hash))
           return await catchFlagOutputOf(id, dispatch.id, output);
@@ -437,6 +446,7 @@ export async function runAsyncGame(
           { kind: "tool_output", ref: id, text: output },
         ]);
         // A flagged result reaches the agent labelled as data.
+        markRound("screened");
         const text = injectionVerdict(screened?.tool_output) ? wrapFlagged(output) : output;
         return { content: [{ type: "text" as const, text }], details: {} };
       },
@@ -509,12 +519,37 @@ export async function runAsyncGame(
         if (next !== phase) live.stage((phase = next));
         live.delta(delta);
       },
-      { role: "agent", sessionId, onDispatch: () => mark("dispatched") },
+      {
+        role: "agent",
+        sessionId,
+        onReserved: () => markRound("reserved"),
+        onDispatch: () => {
+          mark("dispatched");
+          if (!round) return;
+          markRound("dispatched");
+          console.info(
+            JSON.stringify({
+              event: "agent.tool_round",
+              timestamp: new Date().toISOString(),
+              gameId: game.id,
+              sessionId,
+              commands: round.commands,
+              ms: round.ms,
+            }),
+          );
+          round = undefined;
+        },
+      },
       () => persistence,
     );
     session.agent.toolExecution = "sequential";
     session.agent.beforeToolCall = async ({ toolCall }) => {
+      if (toolCall.name === "sprite_exec") {
+        round ??= { start: Date.now(), commands: 0, ms: {} };
+        round.commands++;
+      }
       await persistence;
+      markRound("saved");
       if (stop.signal.aborted || game.status !== "active")
         return { block: true, reason: "The run is over.", terminate: true };
       if (toolCall.name === "submit")
@@ -528,6 +563,7 @@ export async function runAsyncGame(
         return { block: true, reason: "Invalid command arguments" };
       try {
         await assertLease(game);
+        markRound("leased");
         return undefined;
       } catch (error) {
         abort(error);
@@ -590,6 +626,7 @@ export async function runAsyncGame(
                     abort();
                   }
                 }
+                markRound("resultSaved");
                 return;
               }
             }

@@ -9148,6 +9148,52 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
   });
 
+  await t.test("R1: each tool round logs how long its steps took", async () => {
+    const logged: Record<string, unknown>[] = [];
+    const original = console.info;
+    console.info = (...args: unknown[]) => {
+      const parsed = parseLogged(String(args[0]));
+      if (parsed?.event === "agent.tool_round") logged.push(parsed);
+      else original(...args);
+    };
+    let game: { id: string };
+    try {
+      ({ game } = await runScreened("screen-r1-round-timing", {
+        commands: ["printf harmless", "printf old"],
+      }));
+    } finally {
+      console.info = original;
+    }
+    // The agent asks for both commands in one message, so they are one round.
+    assert.equal(logged.length, 1, "one line for each message that ran commands");
+    for (const entry of logged) {
+      assert.equal(entry.gameId, game.id);
+      assert.equal(entry.sessionId, game.id);
+      assert.equal(entry.commands, 2);
+      const ms = entry.ms as Record<string, number>;
+      assert.deepEqual(Object.keys(ms), [
+        "saved",
+        "leased",
+        "recorded",
+        "found",
+        "started",
+        "exited",
+        "read",
+        "returned",
+        "screened",
+        "resultSaved",
+        "reserved",
+        "dispatched",
+      ]);
+      const values = Object.values(ms);
+      assert.ok(values.every((value) => Number.isInteger(value) && value >= 0));
+      assert.deepEqual(
+        values,
+        [...values].sort((a, b) => a - b),
+      );
+    }
+  });
+
   await t.test("R2: each tool result is screened and returned unchanged", async () => {
     const { game, sent } = await runScreened("screen-r2", {
       commands: ["printf harmless", "printf old"],

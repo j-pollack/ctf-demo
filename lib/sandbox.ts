@@ -256,6 +256,8 @@ export async function executeCommand(
   seconds = COMMAND_SECONDS,
   // The key the command's process group is recorded under, so that it can be probed and stopped.
   operationId: string = randomUUID(),
+  // Told as each step of the command ends, for the tool round's timing log. Must not throw.
+  onStep?: (step: "found" | "started" | "exited" | "read") => void,
 ) {
   const deadline = AbortSignal.timeout(commandTimeoutMs(seconds));
   const bound = signal ? AbortSignal.any([signal, deadline]) : deadline;
@@ -264,6 +266,7 @@ export async function executeCommand(
   let log: string;
   try {
     sandbox = await lookup(name, bound);
+    onStep?.("found");
     // Detached, and never `Command.kill()` or `timeoutMs`: both stop the whole sandbox when the
     // command has background children.
     const started = await sandbox.runCommand({
@@ -274,8 +277,11 @@ export async function executeCommand(
       signal: deadline,
       ...(env && { env }),
     });
+    onStep?.("started");
     exitCode = (await started.wait({ signal: bound })).exitCode;
+    onStep?.("exited");
     log = await stdoutOf(started, bound, LOG_LIMIT);
+    onStep?.("read");
   } catch (error) {
     // A stop, the deadline or a fault may leave the command running, so it is killed first.
     if (sandbox && !isGone(error)) await killCommand(sandbox, operationId);
