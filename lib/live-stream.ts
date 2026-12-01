@@ -36,7 +36,12 @@ type Tick = {
   status: GameStatus;
   state_revision: string;
   events: { id: number; session_id: string; data: Omit<GameEvent, "id"> }[];
-  deltas: { id: number; session_id: string; data: Record<string, unknown> }[];
+  deltas: {
+    id: number;
+    session_id: string;
+    message: number;
+    data: Record<string, unknown> & { turn?: string };
+  }[];
   sessions: { id: string; busy: boolean }[];
 };
 // One round trip for everything that changes by the tick. The overlap window returns only rows
@@ -55,7 +60,7 @@ async function readTick(
           OR (e.created_at>now()-make_interval(secs=>$4) AND e.id<>ALL($6::bigint[])))
         ORDER BY e.id LIMIT ${BATCH}) x),'[]'::json) AS events,
       coalesce((SELECT json_agg(x ORDER BY x.id) FROM (
-        SELECT d.id,d.session_id,d.data FROM ctf.live_deltas d
+        SELECT d.id,d.session_id,d.message,d.data FROM ctf.live_deltas d
         WHERE d.game_id=g.id AND (d.id>$3
           OR (d.created_at>now()-make_interval(secs=>$5) AND d.id<>ALL($7::bigint[])))
         ORDER BY d.id LIMIT ${BATCH}) x),'[]'::json) AS deltas,
@@ -175,9 +180,10 @@ export function openRunStream(gameId: string, from: Cursor, signal: AbortSignal)
           cursor.delta = Math.max(cursor.delta, row.id);
           if (sentDeltas.has(row.id)) continue;
           sentDeltas.set(row.id, Date.now());
-          if ("stage" in row.data)
-            frame("stage", { sessionId: row.session_id, id: row.id, stage: row.data.stage });
-          else frame("delta", { sessionId: row.session_id, id: row.id, delta: row.data });
+          const { turn, ...text } = row.data;
+          const tag = { sessionId: row.session_id, id: row.id, turn, message: row.message };
+          if ("stage" in text) frame("stage", { ...tag, stage: text.stage });
+          else frame("delta", { ...tag, delta: text });
         }
         for (const row of tick.events) {
           cursor.event = Math.max(cursor.event, row.id);

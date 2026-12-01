@@ -228,7 +228,10 @@ export async function runAsyncGame(
     }
   };
   const emit = async (event: Omit<GameEvent, "id">) => {
-    const saved = await record(game.id, event, lease, sessionId, generation);
+    // An error or an agent turn ends the response's live text, which a page tells by the tags.
+    const tagged =
+      event.kind === "agent" || event.kind === "error" ? { ...event, liveTurn: live.turn } : event;
+    const saved = await record(game.id, tagged, lease, sessionId, generation);
     send("event", saved);
   };
 
@@ -626,6 +629,7 @@ export async function runAsyncGame(
                 ...(commands.length && { commands }),
                 turn: game.turns,
                 model: message.model,
+                liveMessage: ended,
               });
             }
             if (message.role === "toolResult")

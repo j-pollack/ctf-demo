@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { db } from "./db";
 import type { AgentDelta, CallFragment } from "./inference";
 
@@ -7,6 +8,9 @@ export const LIVE_FLUSH_MS = 200;
 export const LIVE_FLUSH_BYTES = 4096;
 
 export type LiveRow = AgentDelta | { stage: string };
+// Every row also holds the id of its response, as `turn`. It tags the saved events of that response
+// (`liveTurn`, and `liveMessage` on an agent event) so a page can tell which text a saved event
+// ends. It is a random id of its own: the lease is a capability, and events are public to the owner.
 
 // Merges `part` into `calls` by index, as the page's withDelta does.
 function mergeCalls(calls: CallFragment[], part: CallFragment) {
@@ -35,6 +39,7 @@ const sizeOf = (delta: AgentDelta) =>
 // before the next starts and the session's row ids rise in commit order. A failed write is logged
 // and dropped: the text is a preview, and the saved events are the record.
 export function liveDeltaWriter(gameId: string, sessionId: string) {
+  const turn = randomUUID();
   let chain: Promise<unknown> = Promise.resolve();
   let buffer: AgentDelta | undefined;
   let message = 0;
@@ -58,7 +63,7 @@ export function liveDeltaWriter(gameId: string, sessionId: string) {
       gameId,
       sessionId,
       message,
-      JSON.stringify(row),
+      JSON.stringify({ ...row, turn }),
     ]);
   const drop = () => {
     clearTimeout(timer);
@@ -71,6 +76,7 @@ export function liveDeltaWriter(gameId: string, sessionId: string) {
     if (pending) append(pending);
   };
   return {
+    turn,
     delta(delta: AgentDelta) {
       buffer = {
         ...((buffer?.reasoning || delta.reasoning) && {

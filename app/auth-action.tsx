@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AccountMenu } from "@/app/account-menu";
 import { authClient } from "@/lib/auth-client";
 import { signInPath, signOutDestination } from "@/app/sign-in-path";
+import { SIGN_OUT_FAILED, SIGNING_OUT } from "@/app/sign-out-events";
 
 // Only a member's header needs the router, so a signed-out header renders outside Next's router too.
 function SignedIn({ current, onSignedOut }: { current?: string | null; onSignedOut: () => void }) {
@@ -13,6 +14,7 @@ function SignedIn({ current, onSignedOut }: { current?: string | null; onSignedO
   // Never rejects, so the menu closes either way; a failure shows beside it.
   async function signOut() {
     setError("");
+    window.dispatchEvent(new Event(SIGNING_OUT));
     try {
       const result = await authClient.signOut();
       if (result.error) throw new Error(result.error.message ?? "Could not sign out. Try again.");
@@ -22,6 +24,7 @@ function SignedIn({ current, onSignedOut }: { current?: string | null; onSignedO
       // Server-rendered parts of the page were rendered for the signed-in account.
       router.refresh();
     } catch (cause) {
+      window.dispatchEvent(new Event(SIGN_OUT_FAILED));
       setError(cause instanceof Error ? cause.message : "Could not sign out. Try again.");
     }
   }

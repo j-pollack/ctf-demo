@@ -31,11 +31,17 @@ export type SessionUIState = {
   fetched: boolean;
   // The agent turn being streamed; the recorded agent event replaces it.
   live?: LiveTurn;
+  // The response and message the live text was built from. A saved event ends the text only when it
+  // belongs to them: the next response often starts before the last one's error is read.
+  liveTag?: LiveTag;
   pending?: { gameId: string; text: string; afterId: number };
   unconfirmed: boolean;
   // A stop was requested and the session is still busy.
   stopping: boolean;
 };
+
+// Which text a row or a saved event belongs to: the response, and the message within it.
+export type LiveTag = { turn: string; message: number };
 
 export type SessionUIMap = Record<string, SessionUIState>;
 
@@ -190,6 +196,7 @@ export function setSessionBusy(
       stage: busy ? stage : "",
       // An idle session has no live text, whichever read made it idle.
       live: busy ? session.live : undefined,
+      liveTag: busy ? session.liveTag : undefined,
       stopping: busy && session.stopping,
     },
   };
@@ -220,30 +227,52 @@ export function mergeSessionEvent(state: SessionUIMap, id: string, event: GameEv
 }
 
 // A saved event from the run's stream. It clears the session's live text only when it is an agent
-// or error event this page has not held before: a replay on reconnect must not wipe text that is
-// streaming for the next message.
+// or error event this page has not held before, and only when it ends the text that is showing: a
+// replay on reconnect must not wipe text that is streaming for the next message, and neither may the
+// last response's error, which the next response's text can overtake. An event with no tag, from
+// before tags or another writer, ends the text.
 export function applyStreamEvent(state: SessionUIMap, id: string, event: GameEvent): SessionUIMap {
   const session = state[id];
   if (!session) return state;
   const unseen = !session.events.some((item) => item.id === event.id);
   const merged = mergeSessionEvent(state, id, event);
   if (!unseen || (event.kind !== "agent" && event.kind !== "error")) return merged;
-  return { ...merged, [id]: { ...merged[id], live: undefined } };
+  const tag = session.liveTag;
+  const ends =
+    !event.liveTurn ||
+    !tag ||
+    (event.liveTurn === tag.turn &&
+      (event.kind === "error" || (event.liveMessage ?? Infinity) >= tag.message));
+  return ends
+    ? { ...merged, [id]: { ...merged[id], live: undefined, liveTag: undefined } }
+    : merged;
 }
 
 // A row of live text from the run's stream. A row at or below the highest one applied is a replay,
 // and a session that is not working has no live text: rows of a dead runner linger until the sweep.
+// A row of a newer response or message starts the text over, and one of an older message of the same
+// response is not shown.
 export function applyStreamDelta(
   state: SessionUIMap,
   id: string,
   rowId: number,
   delta: LiveDelta,
+  tag?: LiveTag,
 ): SessionUIMap {
   const session = state[id];
   if (!session || !session.busy || rowId <= session.deltaCursor) return state;
+  const held = session.liveTag;
+  if (tag && held && tag.turn === held.turn && tag.message < held.message)
+    return { ...state, [id]: { ...session, deltaCursor: rowId } };
+  const fresh = !!tag && (!held || tag.turn !== held.turn || tag.message > held.message);
   return {
     ...state,
-    [id]: { ...session, deltaCursor: rowId, live: withDelta(session.live ?? null, delta) },
+    [id]: {
+      ...session,
+      deltaCursor: rowId,
+      live: withDelta(fresh ? null : (session.live ?? null), delta),
+      liveTag: tag ?? held,
+    },
   };
 }
 
@@ -281,6 +310,7 @@ export function applyRunSessions(
         due,
         stage: working ? session.stage : "",
         live: working ? session.live : undefined,
+        liveTag: working ? session.liveTag : undefined,
         stopping: session.stopping && (working || due),
       },
     };
@@ -323,6 +353,7 @@ export function stopSessions(state: SessionUIMap, ids: readonly string[]): Sessi
             due: false,
             stage: "",
             live: undefined,
+            liveTag: undefined,
             pending: undefined,
             unconfirmed: false,
             stopping: false,

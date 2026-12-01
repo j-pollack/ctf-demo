@@ -86,6 +86,7 @@ import {
   type SessionUIMap,
 } from "@/app/session-ui-state";
 import { isLiveStatus, runIsOver, useRunStreams } from "@/app/run-streams";
+import { SIGN_OUT_FAILED, SIGNING_OUT } from "@/app/sign-out-events";
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
@@ -238,6 +239,9 @@ export function refreshedDetailRun(
     ? refreshedHistoricalGame(current, next, runId, sessionId)
     : keepSelectedSessionProjection(current, next, true);
 }
+// The tag a live text row carries, when it has one.
+const liveTagOf = ({ turn, message }: { turn?: string; message?: number }) =>
+  turn !== undefined && message !== undefined ? { turn, message } : undefined;
 export function lastEventId(events: GameEvent[]) {
   return events.reduce((max, event) => Math.max(max, event.id), 0);
 }
@@ -291,6 +295,23 @@ export default function GameUI({
   const signedIn = !!account.data && !account.data.user.isAnonymous;
   // The game is members-only: a leftover guest session counts as signed out.
   const member = signedIn ? account.data : null;
+  // The account is signing out: nothing is read for it any more, so no read answers 401.
+  const [signingOut, setSigningOut] = useState(false),
+    signingOutRef = useRef(false);
+  useEffect(() => {
+    const change = (value: boolean) => () => {
+      signingOutRef.current = value;
+      setSigningOut(value);
+    };
+    const begin = change(true),
+      fail = change(false);
+    window.addEventListener(SIGNING_OUT, begin);
+    window.addEventListener(SIGN_OUT_FAILED, fail);
+    return () => {
+      window.removeEventListener(SIGNING_OUT, begin);
+      window.removeEventListener(SIGN_OUT_FAILED, fail);
+    };
+  }, []);
   const [game, setGame] = useState<PublicGame | null>(null),
     latestGame = useRef<PublicGame | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null),
@@ -422,6 +443,7 @@ export default function GameUI({
   // about every 10 seconds while a run is polled or two or more runs are open. /play opens the
   // newest open run, so it follows what the read finds.
   function refreshOpenRuns() {
+    if (signingOutRef.current) return;
     const request = ++openRunsRequest.current,
       epoch = accountEpoch.current,
       owner = historyOwner.current;
@@ -737,6 +759,8 @@ export default function GameUI({
       openRunsRequest.current++;
       clearTimeout(openRunsSoon.current);
       openRunsSoon.current = undefined;
+      signingOutRef.current = false;
+      setSigningOut(false);
       setOpenRuns([]);
       setOutcomes(new Map());
       setOpenRunsRead(false);
@@ -1394,12 +1418,14 @@ export default function GameUI({
   // A run that ended while a response of it still works stays watched until that response is over:
   // it records its stop after the run's end, and nothing else shows it to the page. However the
   // page learned the run ended, a read or a frame, the working session decides.
-  const streamRunIds = [
-    ...new Set([
-      ...(game && (isLiveStatus(game.status) || workingRunIds.has(game.id)) ? [game.id] : []),
-      ...workingOthers,
-    ]),
-  ];
+  const streamRunIds = signingOut
+    ? []
+    : [
+        ...new Set([
+          ...(game && (isLiveStatus(game.status) || workingRunIds.has(game.id)) ? [game.id] : []),
+          ...workingOthers,
+        ]),
+      ];
   useRunStreams({
     runIds: streamRunIds,
     owner: member?.user.id,
@@ -1416,17 +1442,12 @@ export default function GameUI({
     onDown: async (runId) => {
       const epoch = accountEpoch.current,
         owner = historyOwner.current;
+      if (signingOutRef.current) return false;
       try {
         const isCurrent = () => epoch === accountEpoch.current && owner === historyOwner.current;
         const run: PublicGame =
           latestGame.current?.id === runId
-            ? await refreshGame(
-                runId,
-                undefined,
-                isCurrent,
-                latestGame.current,
-                selectedSessionRef.current ?? undefined,
-              )
+            ? await refreshGame(runId, undefined, isCurrent, latestGame.current)
             : await api(`/api/games/${encodeURIComponent(runId)}`);
         if (!isCurrent()) return false;
         refreshOpenRuns();
@@ -1452,7 +1473,13 @@ export default function GameUI({
       );
     if (type === "delta")
       updateSessionViews((views) =>
-        applyStreamDelta(views, sessionId, id, (data as { delta: LiveDelta }).delta),
+        applyStreamDelta(
+          views,
+          sessionId,
+          id,
+          (data as { delta: LiveDelta }).delta,
+          liveTagOf(data as { turn?: string; message?: number }),
+        ),
       );
     if (type !== "event") return;
     const event = (data as { event: GameEvent }).event;
@@ -1541,15 +1568,15 @@ export default function GameUI({
           : current,
       );
       // The monitor, a review, a result or another tab changed the run: read it as a page does.
-      if (held && held.stateRevision !== run.stateRevision) {
+      if (held && held.stateRevision !== run.stateRevision && !signingOutRef.current) {
         const epoch = accountEpoch.current,
           owner = historyOwner.current;
+        // The run's own selected session: the one on screen may belong to another run.
         void refreshGame(
           runId,
           undefined,
           () => epoch === accountEpoch.current && owner === historyOwner.current,
           held,
-          selectedSessionRef.current ?? undefined,
         ).catch(() => {});
       }
     }
@@ -1561,7 +1588,8 @@ export default function GameUI({
     openRunsSoon.current = setTimeout(() => {
       openRunsSoon.current = undefined;
       // Another account, or none, has no use for this read.
-      if (owner === historyOwner.current && owner !== undefined) refreshOpenRuns();
+      if (owner === historyOwner.current && owner !== undefined && !signingOutRef.current)
+        refreshOpenRuns();
     }, wait);
   }
   useEffect(() => () => clearTimeout(openRunsSoon.current), []);

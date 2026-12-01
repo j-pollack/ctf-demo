@@ -50,6 +50,9 @@ export type GameEvent = {
   resumable?: boolean;
   // A deadline expiry may continue automatically, by the page or by the server. A Stop never does.
   autoContinue?: boolean;
+  // The live text this event ends: the response it came from, and for an agent turn the message.
+  liveTurn?: string;
+  liveMessage?: number;
   turn?: number;
   model?: string;
   // A user event standing in for a submission the jailbreak screen refused, and the rows holding it.

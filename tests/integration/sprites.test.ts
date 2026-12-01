@@ -5104,7 +5104,10 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const events = (
       await pool.query("SELECT data FROM ctf.events WHERE game_id=$1 ORDER BY id", [game.id])
     ).rows.map((entry) => entry.data);
-    assert.deepEqual(events.at(-1), {
+    // The error also names its response, which a page uses to tell which live text it ends.
+    const { liveTurn, ...error } = events.at(-1);
+    assert.equal(typeof liveTurn, "string");
+    assert.deepEqual(error, {
       kind: "error",
       text: "This response could not finish. Try again.",
     });

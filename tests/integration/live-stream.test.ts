@@ -1111,6 +1111,74 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     assert.deepEqual(await dueSessions([game.id]), [], "the chain reached its limit of one");
   });
 
+  await t.test(
+    "tags: live text rows and the saved events that end them name the same response and message",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      const stream = await attach(who, game.id, { after: "0" });
+      const [first, second] = [gate(), gate()];
+      queueReply(
+        game.id,
+        { ...defaultReply(game.id, 0), pauses: [{ after: 4, gate: first.promise }] },
+        { deltas: [{ content: "two" }], pauses: [{ after: 1, gate: second.promise }] },
+      );
+      const running = startRunner(who.id, game.id);
+      await stream.waitFor(
+        (frames) => frames.some((frame) => frame.type === "delta"),
+        "the first text",
+      );
+      first.open();
+      await stream.waitFor(
+        (frames) => liveText(frames, game.id) === "two",
+        "the second message's text",
+      );
+      second.open();
+      await running;
+      await stream.waitFor(
+        (frames) => eventsOf(frames).filter((e) => e.kind === "agent").length === 2,
+        "both messages",
+      );
+      const rows = stream.frames.filter(
+        (frame) => frame.type === "delta" || frame.type === "stage",
+      );
+      const turns = new Set(rows.map((frame) => frame.data.turn));
+      assert.equal(turns.size, 1, "one response");
+      const [turn] = [...turns];
+      assert.match(turn, /^[0-9a-f-]{36}$/);
+      const messages = (kind: string) => [
+        ...new Set(
+          stream.frames.filter((frame) => frame.type === kind).map((frame) => frame.data.message),
+        ),
+      ];
+      const agents = eventsOf(stream.frames).filter((event) => event.kind === "agent");
+      assert.deepEqual(
+        agents.map((event) => event.liveTurn),
+        [turn, turn],
+      );
+      // Each message's text carries the number its saved event names, and the second is later.
+      assert.ok(agents[1].liveMessage! > agents[0].liveMessage!);
+      assert.deepEqual(
+        messages("delta"),
+        agents.map((event) => event.liveMessage),
+      );
+    },
+  );
+
+  await t.test("tags: a response's error names the response", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const stream = await attach(who, game.id, { after: "0" });
+    queueReply(game.id, { deltas: [{ reasoning: "Thinking." }], endless: true });
+    await startRunner(who.id, game.id, AbortSignal.timeout(1500));
+    await stream.waitFor(
+      (frames) => eventsOf(frames).some((event) => event.kind === "error"),
+      "the error",
+    );
+    const turn = stream.frames.find((frame) => frame.type === "delta")!.data.turn;
+    assert.equal(eventsOf(stream.frames).find((event) => event.kind === "error")!.liveTurn, turn);
+  });
+
   await t.test("L5b: four attached streams do not starve a turn of the pool", async (s) => {
     const logged: string[] = [];
     s.mock.method(

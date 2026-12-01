@@ -545,3 +545,77 @@ test("a session that is idle has no live text, whichever read made it idle", () 
   const working = applyRunSessions(streaming, [{ id: "alpha", busy: true, due: false }]);
   assert.equal(working.alpha.live?.text, "late fragment");
 });
+
+const ended = (id: number, kind: "agent" | "error", tag: object): GameEvent => ({
+  id,
+  kind,
+  text: `${kind} ${id}`,
+  ...tag,
+});
+
+test("the next response's text survives the last response's error arriving after it", () => {
+  let state = applyStreamDelta(
+    alphaBusy(),
+    "alpha",
+    1,
+    { text: "w01 w02" },
+    { turn: "one", message: 0 },
+  );
+  // The server's next response starts in the same tick as the last one's timeout: its text arrives
+  // first, and the error of the first response after it.
+  state = applyStreamDelta(state, "alpha", 2, { text: "w01" }, { turn: "two", message: 0 });
+  state = applyStreamEvent(state, "alpha", ended(5, "error", { liveTurn: "one" }));
+  state = applyStreamDelta(state, "alpha", 3, { text: " w02" }, { turn: "two", message: 0 });
+  assert.equal(state.alpha.live?.text, "w01 w02");
+  // That response's own error ends its text.
+  const over = applyStreamEvent(state, "alpha", ended(6, "error", { liveTurn: "two" }));
+  assert.equal(over.alpha.live, undefined);
+  assert.equal(over.alpha.liveTag, undefined);
+});
+
+test("the next message's text survives the last message's saved event arriving after it", () => {
+  let state = applyStreamDelta(
+    alphaBusy(),
+    "alpha",
+    1,
+    { text: "first" },
+    { turn: "t", message: 0 },
+  );
+  state = applyStreamDelta(state, "alpha", 2, { text: "second" }, { turn: "t", message: 1 });
+  assert.equal(state.alpha.live?.text, "second", "a newer message starts the text over");
+  const early = applyStreamEvent(
+    state,
+    "alpha",
+    ended(7, "agent", { liveTurn: "t", liveMessage: 0 }),
+  );
+  assert.equal(early.alpha.live?.text, "second");
+  // A late row of the message that was saved is not shown.
+  const late = applyStreamDelta(early, "alpha", 3, { text: " stale" }, { turn: "t", message: 0 });
+  assert.equal(late.alpha.live?.text, "second");
+  assert.equal(late.alpha.deltaCursor, 3);
+  const saved = applyStreamEvent(
+    early,
+    "alpha",
+    ended(8, "agent", { liveTurn: "t", liveMessage: 1 }),
+  );
+  assert.equal(saved.alpha.live, undefined);
+});
+
+test("an event or a row with no tag behaves as before", () => {
+  const tagged = applyStreamDelta(
+    alphaBusy(),
+    "alpha",
+    1,
+    { text: "x" },
+    { turn: "t", message: 0 },
+  );
+  assert.equal(applyStreamEvent(tagged, "alpha", turn(9, "agent")).alpha.live, undefined);
+  const plain = applyStreamDelta(alphaBusy(), "alpha", 1, { text: "x" });
+  assert.equal(plain.alpha.liveTag, undefined);
+  assert.equal(
+    applyStreamEvent(plain, "alpha", ended(9, "agent", { liveTurn: "t", liveMessage: 0 })).alpha
+      .live,
+    undefined,
+    "a tagged event ends text that has no tag",
+  );
+});
