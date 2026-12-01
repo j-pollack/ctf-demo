@@ -5,7 +5,8 @@ import { limitEnvProblems } from "../lib/limits";
 const SHARED_DATABASE_ENDPOINT = "ep-wild-bird-arrztsd4";
 
 // Production migrates only through the gated `migrate prod` workflow. A preview migrates its
-// own Neon branch (a fresh copy of production) before building, so new auth fields exist.
+// own Neon branch before building, so new tables and auth fields exist. That branch is a copy of
+// `preview-base`, a scrubbed branch with no member data, whose schema can be older than main's.
 export function shouldMigrate(env: Record<string, string | undefined>) {
   if (env.VERCEL_ENV !== "preview") return false;
   const url = env.DATABASE_URL_UNPOOLED ?? env.DATABASE_URL;
