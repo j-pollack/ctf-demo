@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { db } from "./db";
 import { expireRuns, gameBilling, withoutScore } from "./games";
-import { dueSessions, type DueSession } from "./server-continue";
+import { sessionStates, type DueSession } from "./server-continue";
 import type { GameEvent, GameStatus } from "./types";
 import { wakeContinue } from "./worker-wake";
 
@@ -127,14 +127,24 @@ export function openRunStream(gameId: string, from: Cursor, signal: AbortSignal)
       if (!refresh && !final && signature === lastSignature && now - lastStateAt < STATE_MS) return;
       lastSignature = signature;
       lastStateAt = now;
-      due = isLive(tick.status) ? await dueSessions([gameId]) : [];
+      // Busy and due come from one read, so a continuation claimed after the tick was read does not
+      // show its session neither busy nor due. A session with no turn event cannot be due, and the
+      // tick's busy stands for it.
+      const states = isLive(tick.status) ? await sessionStates([gameId]) : [];
+      due = states.filter((state) => state.due);
       const payload = JSON.stringify({
         status: tick.status,
         stateRevision: tick.state_revision,
         billing: await gameBilling(gameId),
         sessions: tick.sessions.map(({ id, busy }) => {
-          const wait = busy ? undefined : due.find((entry) => entry.sessionId === id);
-          return { id, busy, due: !!wait, dueSince: wait?.dueSince.toISOString() ?? null };
+          const state = states.find((entry) => entry.sessionId === id);
+          const wait = state?.due ? state : undefined;
+          return {
+            id,
+            busy: state?.busy ?? busy,
+            due: !!wait,
+            dueSince: wait?.dueSince.toISOString() ?? null,
+          };
         }),
       });
       if (final || payload !== lastRun) frame("run", JSON.parse(payload));

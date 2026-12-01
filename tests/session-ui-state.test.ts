@@ -14,6 +14,7 @@ import {
   newSessionView,
   pickSession,
   projectSelectedSession,
+  readSessionBusy,
   restoreDraft,
   runHasStarted,
   sessionLoading,
@@ -105,6 +106,31 @@ test("a persisted instruction replaces its optimistic entry in the same session"
     merged.alpha.events.map((event) => event.id),
     [1, 2],
   );
+});
+
+test("a read that shows a working session ended at its time limit leaves it to the run frames", () => {
+  const timeout: GameEvent = {
+    id: 2,
+    kind: "error",
+    text: "out of time",
+    resumable: true,
+    autoContinue: true,
+  };
+  const working = mergeSessionEvent(alphaBusy(), "alpha", timeout);
+  assert.equal(
+    readSessionBusy(working.alpha, false, "active"),
+    true,
+    "a read cannot see that the server is about to continue it",
+  );
+  assert.equal(readSessionBusy(working.alpha, false, "ended"), false);
+  const answered = mergeSessionEvent(alphaBusy(), "alpha", { ...timeout, autoContinue: undefined });
+  assert.equal(readSessionBusy(answered.alpha, false, "active"), false, "nothing continues it");
+  assert.equal(readSessionBusy(alphaBusy().alpha, false, "active"), false, "its reply ended it");
+  const idle = mergeSessionEvent(initial(), "alpha", timeout);
+  assert.equal(readSessionBusy(idle.alpha, false, "active"), false, "the run frames ended it");
+  assert.equal(readSessionBusy(idle.alpha, true, "active"), true);
+  assert.equal(readSessionBusy({ ...idle.alpha, unconfirmed: true }, false, "ended"), true);
+  assert.equal(readSessionBusy(undefined, false, "active"), false);
 });
 
 test("a stopping session stays stopping until a snapshot or the run's state says idle", () => {
@@ -618,4 +644,25 @@ test("an event or a row with no tag behaves as before", () => {
     undefined,
     "a tagged event ends text that has no tag",
   );
+});
+
+test("a read that brings the saved reply first ends its live text, as the stream's event would", () => {
+  const streaming = applyStreamDelta(
+    alphaBusy(),
+    "alpha",
+    1,
+    { text: "w01 w02" },
+    { turn: "one", message: 0 },
+  );
+  const saved = ended(5, "agent", { liveTurn: "one", liveMessage: 0 });
+  const read = applySessionSnapshot(streaming, "alpha", [saved], 5);
+  assert.equal(read.alpha.live, undefined);
+  assert.equal(read.alpha.liveTag, undefined);
+  // The stream's copy of the event follows and changes nothing.
+  assert.deepEqual(applyStreamEvent(read, "alpha", saved).alpha, read.alpha);
+  // A read of events the page holds, or of an earlier response, leaves the text.
+  const next = applyStreamDelta(read, "alpha", 2, { text: "w03" }, { turn: "two", message: 0 });
+  assert.equal(applySessionSnapshot(next, "alpha", [saved], 5).alpha.live?.text, "w03");
+  const early = ended(4, "error", { liveTurn: "zero" });
+  assert.equal(applySessionSnapshot(next, "alpha", [early], 5).alpha.live?.text, "w03");
 });

@@ -957,6 +957,25 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   );
 
   await t.test(
+    "K14: one read says a timed-out session is due, and busy and not due once it is claimed",
+    async () => {
+      const { dueSessions, sessionStates } = await import("../../lib/server-continue");
+      const { game, owner } = await timedOutRun();
+      const stateOf = async () =>
+        (await sessionStates([game.id])).map(({ sessionId, busy, due }) => ({
+          sessionId,
+          busy,
+          due,
+        }));
+      assert.deepEqual(await stateOf(), [{ sessionId: game.id, busy: false, due: true }]);
+      assert.equal((await dueSessions([game.id])).length, 1);
+      await claimGame(game.id, owner.id);
+      assert.deepEqual(await stateOf(), [{ sessionId: game.id, busy: true, due: false }]);
+      assert.deepEqual(await dueSessions([game.id]), []);
+    },
+  );
+
+  await t.test(
     "K13b: a Stop on a session waiting for its continuation is applied and nothing continues",
     async (s) => {
       s.after(await listenForWakes(true));

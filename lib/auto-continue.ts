@@ -25,7 +25,12 @@ export function shouldAutoContinue(
   max: number,
 ) {
   if (!run || run.status !== "active" || autoUsed >= max) return false;
-  const newest = newestTurnEvent(run.events);
+  return asksToContinue(run.events);
+}
+
+// Whether the newest user or error event is a timeout that asks to be continued.
+export function asksToContinue(events: readonly GameEvent[]) {
+  const newest = newestTurnEvent(events);
   return newest?.kind === "error" && !!newest.resumable && !!newest.autoContinue;
 }
 

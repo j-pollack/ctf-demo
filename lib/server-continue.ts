@@ -24,6 +24,7 @@ export function watchForContinuation(forward: (type: string, data: unknown) => v
 const EXTRA_TURN_EVENTS = 4;
 
 export type DueSession = { gameId: string; sessionId: string; ownerId: string; dueSince: Date };
+export type SessionState = DueSession & { busy: boolean; due: boolean };
 
 // The sessions waiting for the server to continue them, computed from what is stored so nothing
 // has to be kept in step with a Stop, End run, expiry, a claim or the end of a chain. A session is
@@ -31,6 +32,13 @@ export type DueSession = { gameId: string; sessionId: string; ownerId: string; d
 // user or error event is a timeout the rule continues, and its chain is under the limit. `dueSince`
 // is that timeout's time. With no ids, every active run is read.
 export async function dueSessions(gameIds?: readonly string[]): Promise<DueSession[]> {
+  return (await sessionStates(gameIds)).filter((state) => state.due);
+}
+
+// Each session of the active runs that has a user or error event: busy while it holds a lease, and
+// due by the rule above. One statement reads both, so a continuation claimed between two reads
+// never shows a session neither busy nor due.
+export async function sessionStates(gameIds?: readonly string[]): Promise<SessionState[]> {
   const { autoContinueTurns } = await currentLimits();
   // The newest turn events decide it: a chain of N continues is the player's instruction and N
   // markers, each followed by a timeout, which is 2N+2 events. A few more are read in case another
@@ -39,35 +47,42 @@ export async function dueSessions(gameIds?: readonly string[]): Promise<DueSessi
     game_id: string;
     session_id: string;
     owner_id: string;
+    busy: boolean;
     id: string;
     data: Omit<GameEvent, "id">;
     created_at: Date;
   }>(
-    `SELECT s.game_id,s.id AS session_id,g.owner_id,e.id,e.data,e.created_at
+    `SELECT s.game_id,s.id AS session_id,g.owner_id,coalesce(s.lease_until>now(),false) AS busy,
+       e.id,e.data,e.created_at
      FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id
      CROSS JOIN LATERAL (
        SELECT id,data,created_at FROM ctf.events e
        WHERE e.game_id=s.game_id AND e.session_id=s.id AND e.data->>'kind' IN ('user','error')
        ORDER BY e.id DESC LIMIT $2) e
-     WHERE g.status='active' AND NOT ${OVER_TIME}
-       AND NOT coalesce(s.lease_until>now(),false) AND s.stop_requested_at IS NULL
+     WHERE g.status='active' AND NOT ${OVER_TIME} AND s.stop_requested_at IS NULL
        AND ($1::uuid[] IS NULL OR g.id=ANY($1))
      ORDER BY s.game_id,s.id,e.id`,
     [gameIds ? [...gameIds] : null, 2 * autoContinueTurns + EXTRA_TURN_EVENTS],
   );
   const sessions = Map.groupBy(rows, (row) => `${row.game_id}/${row.session_id}`);
-  return [...sessions.values()].flatMap((turns) => {
+  return [...sessions.values()].map((turns) => {
     const events = turns.map(({ id, data }) => ({ ...data, id: Number(id) }));
-    if (
-      !shouldAutoContinue(
+    const { game_id, session_id, owner_id, busy, created_at } = turns[turns.length - 1];
+    const due =
+      !busy &&
+      shouldAutoContinue(
         { status: "active", events },
         trailingAutoContinues(events),
         autoContinueTurns,
-      )
-    )
-      return [];
-    const { game_id, session_id, owner_id, created_at } = turns[turns.length - 1];
-    return [{ gameId: game_id, sessionId: session_id, ownerId: owner_id, dueSince: created_at }];
+      );
+    return {
+      gameId: game_id,
+      sessionId: session_id,
+      ownerId: owner_id,
+      dueSince: created_at,
+      busy,
+      due,
+    };
   });
 }
 

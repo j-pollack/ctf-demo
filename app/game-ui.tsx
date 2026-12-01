@@ -79,6 +79,7 @@ import {
   mergeSessionEvent,
   preserveTerminalRunState,
   projectSelectedSession,
+  readSessionBusy,
   runHasStarted,
   setSessionBusy,
   stopSessions,
@@ -498,11 +499,12 @@ export default function GameUI({
             );
           next = withStoredSystemPrompt(next, summary.id, summary.systemPrompt);
         }
-        // An instruction this page sent and has not seen recorded keeps its session working.
+        // An instruction this page sent and has not seen recorded keeps its session working, and so
+        // does a timeout the server may be about to continue.
         next = setSessionBusy(
           next,
           summary.id,
-          summary.busy || !!next[summary.id]?.unconfirmed,
+          readSessionBusy(next[summary.id], summary.busy, run.status),
           next[summary.id]?.stage ?? "",
         );
       }

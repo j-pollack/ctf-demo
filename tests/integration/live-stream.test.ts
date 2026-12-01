@@ -1029,10 +1029,13 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       });
       const running = startRunner(who.id, game.id);
       await eventually(
+        // Only the late fragment's insert sleeps. Another row's insert can be active too, such
+        // as a stage committing, and opening the gate then would end the message before the
+        // fragment is flushed.
         async () =>
           (
             await inspector.query(
-              "SELECT 1 FROM pg_stat_activity WHERE state='active' AND query LIKE 'INSERT INTO ctf.live_deltas%'",
+              "SELECT 1 FROM pg_stat_activity WHERE state='active' AND wait_event='PgSleep' AND query LIKE 'INSERT INTO ctf.live_deltas%'",
             )
           ).rowCount === 1,
         "the write to be in flight",
