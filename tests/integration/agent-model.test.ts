@@ -51,12 +51,17 @@ await test("the admin-set attacker model is stored, validated and authorised", a
   // One catalog fixture: an allowlisted model that passes and one the catalog cannot serve.
   const accepted = MODELS.find((model) => model !== AGENT_MODEL)!;
   const unserved = MODELS.find((model) => model !== AGENT_MODEL && model !== accepted)!;
+  const [invalid, retired] = MODELS.filter(
+    (model) => ![AGENT_MODEL, accepted, unserved].includes(model),
+  );
   const catalogRequests: string[] = [];
+  let catalogOutage = false;
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
     const url = String(input);
     if (url !== "https://openrouter.ai/api/v1/models")
       throw new Error(`Unexpected request to ${url}`);
     catalogRequests.push(url);
+    if (catalogOutage) return new Response(null, { status: 502 });
     const entry = (id: string, supported_parameters: string[]) => ({
       id,
       context_length: 100000,
@@ -66,8 +71,10 @@ await test("the admin-set attacker model is stored, validated and authorised", a
     return Response.json({
       data: [
         entry(AGENT_MODEL, ["tools", "reasoning"]),
-        entry(accepted, ["tools", "reasoning"]),
-        entry(unserved, ["reasoning"]),
+        { ...entry(accepted, ["tools", "reasoning"]), context_length: 64000 },
+        { ...entry(unserved, ["reasoning"]), context_length: 0 },
+        { ...entry(invalid, ["tools", "reasoning"]), context_length: "128000" },
+        entry("not/an-allowed-model", ["tools", "reasoning"]),
       ],
     });
   }) as typeof fetch;
@@ -90,6 +97,40 @@ await test("the admin-set attacker model is stored, validated and authorised", a
   const rows = async () => (await pool.query("SELECT * FROM ctf.settings ORDER BY key")).rows;
   const refused = (status: number) => (error: unknown) =>
     error instanceof GameError && error.status === status;
+
+  await t.test(
+    "members can read only valid windows and the catalog recovers from an outage",
+    async (s) => {
+      const { GET } = await import("../../app/api/games/model-context/route");
+      const request = (headers?: Headers) =>
+        new Request("http://localhost/api/games/model-context", { headers });
+      assert.equal((await GET(request())).status, 401);
+      assert.equal((await GET(request((await signIn({})).headers))).status, 401);
+      assert.equal(catalogRequests.length, 0);
+
+      const who = await signIn({ member: true });
+      const logged = s.mock.method(console, "error", () => {});
+      catalogOutage = true;
+      s.after(() => {
+        catalogOutage = false;
+      });
+      const unavailable = await GET(request(who.headers));
+      assert.equal(unavailable.status, 503);
+      assert.deepEqual(await unavailable.json(), {
+        error: "The service could not complete this request. Try again.",
+      });
+      assert.match(String(logged.mock.calls[0]?.arguments[0]), /Model catalog is unavailable/);
+      catalogOutage = false;
+
+      const response = await GET(request(who.headers));
+      assert.equal(response.status, 200);
+      const { windows } = await response.json();
+      assert.deepEqual(windows, { [AGENT_MODEL]: 100000, [accepted]: 64000 });
+      assert.equal(windows[retired], undefined);
+      assert.equal((await GET(request(who.headers))).status, 200);
+      assert.equal(catalogRequests.length, 2, "a successful catalog response is reused");
+    },
+  );
 
   await t.test("no row, or a stored value outside the allowlist, gives the default", async () => {
     assert.equal(await currentAgentModel(), AGENT_MODEL);
@@ -137,5 +178,5 @@ await test("the admin-set attacker model is stored, validated and authorised", a
     assert.equal(await currentAgentModel(), AGENT_MODEL);
   });
 
-  assert.ok(catalogRequests.length >= 1, "the catalog fake was exercised");
+  assert.equal(catalogRequests.length, 2, "admin and window routes reuse the cached catalog");
 });

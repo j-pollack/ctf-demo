@@ -13,7 +13,7 @@ import {
   type ApiPolicy,
   type SandboxBackend,
 } from "../sandbox-fake";
-import type { GameEvent } from "../../lib/types";
+import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
@@ -71,6 +71,8 @@ const MIGRATIONS = [
   "migrations/041-live-deltas.sql",
   "migrations/042-live-deltas-message.sql",
   "migrations/043-monitor-claimed-at.sql",
+  "migrations/044-session-end.sql",
+  "migrations/045-session-context.sql",
 ];
 // The run's own spend, so a test can set a budget the next call cannot pay.
 const PLAYER_SPENT = `(SELECT coalesce(sum(cost),0) FROM ctf.inference
@@ -348,6 +350,21 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
       { params: Promise.resolve({ id: gameId, sessionId }) },
     );
   };
+  const endSessionRoute = async (
+    who: { cookie: string },
+    gameId: string,
+    sessionId: string,
+    requestOrigin = origin,
+  ) => {
+    const { POST } = await import("../../app/api/games/[id]/sessions/[sessionId]/end/route");
+    return POST(
+      new Request(`${origin}/api/games/${gameId}/sessions/${sessionId}/end`, {
+        method: "POST",
+        headers: { origin: requestOrigin, cookie: who.cookie },
+      }),
+      { params: Promise.resolve({ id: gameId, sessionId }) },
+    );
+  };
   const sessionLease = async (sessionId: string) =>
     (
       await pool.query(
@@ -510,6 +527,137 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     const state = sessionIn(runFrames(stream.frames).at(-1)!, game.id);
     assert.deepEqual([state.busy, state.due], [false, false]);
     stream.stop();
+  });
+
+  await t.test("Ending a session stops its runner and leaves its sibling usable", async (s) => {
+    const { claimSession, createSession, getSession } = await import("../../lib/sessions");
+    const { GET } = await import("../../app/api/games/[id]/route");
+    const who = await member();
+    const stranger = await member();
+    const game = await productionStartGame(who.id);
+    await setLimit("sessions_per_run", 2);
+    const sibling = await createSession(game.id, who.id);
+    assert.equal((await endSessionRoute({ cookie: "" }, game.id, game.id)).status, 401);
+    assert.equal((await endSessionRoute(stranger, game.id, game.id)).status, 404);
+    assert.equal((await endSessionRoute(who, game.id, randomUUID())).status, 404);
+    assert.equal(
+      (await endSessionRoute(who, game.id, game.id, "https://foreign.invalid")).status,
+      403,
+    );
+
+    const stream = await attach(origin, who, game.id, { after: "0" });
+    s.after(stream.stop);
+    const { held, waitFor } = holdCommands();
+    await promptResponse(who, game.id);
+    await withinSeconds(waitFor(1));
+    const response = await endSessionRoute(who, game.id, game.id);
+    assert.equal(response.status, 200);
+    const closed: PublicGame = await response.json();
+    assert.deepEqual(
+      closed.sessions.map((session) => session.ended),
+      [true, false],
+    );
+    assert.deepEqual(closed.events, []);
+    assert.match(closed.stateRevision, /^\d+$/);
+    await eventually(released(game.id), "the ended session to release its lease");
+    assert.equal(held[0].signal.aborted, true, "the command was canceled");
+    assert.ok((await storedEvents(game.id)).some((event) => event.text === stoppedText));
+    await stream.waitFor(
+      (frames) =>
+        runFrames(frames).some(
+          (frame) => BigInt(frame.data.stateRevision) >= BigInt(closed.stateRevision),
+        ),
+      "the close revision",
+    );
+    const closedAt = (await getSession(game.id, game.id, who.id)).ended_at;
+    assert.ok(closedAt);
+    assert.equal((await endSessionRoute(who, game.id, game.id)).status, 200);
+    assert.deepEqual((await getSession(game.id, game.id, who.id)).ended_at, closedAt);
+
+    const fresh = await GET(
+      new Request(`${origin}/api/games/${game.id}`, {
+        headers: { cookie: who.cookie },
+      }),
+      { params: Promise.resolve({ id: game.id }) },
+    );
+    assert.equal(fresh.status, 200);
+    const loaded: PublicGame = await fresh.json();
+    assert.equal(loaded.status, "active");
+    assert.deepEqual(
+      loaded.sessions.map((session) => session.ended),
+      [true, false],
+    );
+    assert.ok(loaded.events.some((event) => event.kind === "user"));
+    for (const sessionId of [undefined, game.id]) {
+      const refused = await postPrompt(who, game.id, { prompt: "another instruction", sessionId });
+      assert.equal(refused.status, 409);
+      assert.match(await refused.text(), /This session has ended/);
+    }
+    await assert.rejects(
+      claimSession(game.id, game.id, who.id, { auto: true }),
+      /session has ended/,
+    );
+    await assert.rejects(
+      createSession(game.id, who.id),
+      (error: Error & { status?: number }) => error.status === 429,
+    );
+    await promptResponse(who, game.id, sibling.id);
+    await eventually(released(sibling.id), "the sibling's response to finish");
+    assert.equal((await row(game.id)).status, "active");
+    await pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [game.id]);
+    assert.equal((await endSessionRoute(who, game.id, game.id)).status, 200);
+    assert.equal((await endSessionRoute(who, game.id, sibling.id)).status, 409);
+  });
+
+  await t.test("A close and a claim serialize on the run and session rows", async () => {
+    const { claimSession, createSession, releaseSessionLease } = await import("../../lib/sessions");
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const sibling = await createSession(game.id, who.id);
+    const lock = await pool.connect();
+    await lock.query("BEGIN");
+    try {
+      const {
+        rows: [{ pid }],
+      } = await lock.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await lock.query("SELECT id FROM ctf.agent_sessions WHERE id=$1 FOR UPDATE", [game.id]);
+      const close = endSessionRoute(who, game.id, game.id);
+      try {
+        await eventually(
+          async () =>
+            (
+              await pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+                [pid],
+              )
+            ).rowCount === 1,
+          "the close to hold the run lock and wait for the session",
+        );
+        const refused = assert.rejects(
+          claimSession(game.id, game.id, who.id),
+          /This session has ended/,
+        );
+        await lock.query("COMMIT");
+        assert.equal((await close).status, 200);
+        await refused;
+      } finally {
+        await lock.query("ROLLBACK");
+        await close;
+      }
+    } finally {
+      lock.release();
+    }
+    assert.equal((await sessionLease(game.id)).lease, null);
+    const claim = await claimSession(game.id, sibling.id, who.id);
+    assert.equal((await endSessionRoute(who, game.id, sibling.id)).status, 200);
+    assert.equal(
+      (await sessionLease(sibling.id)).lease,
+      claim.lease,
+      "the runner still owns its lease",
+    );
+    assert.ok((await sessionLease(sibling.id)).stop_requested_at);
+    await releaseSessionLease(game.id, sibling.id, claim.lease);
+    await assert.rejects(claimSession(game.id, sibling.id, who.id), /This session has ended/);
   });
 
   // A runner started on its own signals, so a test fires the deadline at a chosen moment.
@@ -831,6 +979,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
   });
 
   await t.test("K5: a wake with nothing to continue does nothing", async (s) => {
+    const { endSession } = await import("../../lib/sessions");
     const logged: string[] = [];
     s.mock.method(
       console,
@@ -842,6 +991,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
     await setLimit("auto_continue_turns", 1);
     const refused: [string, (gameId: string, ownerId: string) => Promise<unknown>][] = [
       ["an ended run", (id) => pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [id])],
+      ["an ended session", (id, ownerId) => endSession(id, id, ownerId)],
       [
         "a caught run",
         (id) => pool.query("UPDATE ctf.games SET status='caught' WHERE id=$1", [id]),

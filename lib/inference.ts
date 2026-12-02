@@ -56,12 +56,7 @@ type CatalogModel = {
   supported_parameters: string[];
 };
 let catalog: { expires: number; models: CatalogModel[] } | undefined;
-export async function getModel(
-  id: string,
-  signal?: AbortSignal,
-): Promise<Model<"openai-completions">> {
-  signal?.throwIfAborted();
-  if (!MODELS.some((model) => model === id)) throw new GameError("Unsupported model.");
+async function readModelCatalog(signal?: AbortSignal) {
   if (!catalog || catalog.expires < Date.now()) {
     const response = await fetch("https://openrouter.ai/api/v1/models", {
       signal: signal
@@ -70,11 +65,34 @@ export async function getModel(
       cache: "no-store",
     });
     if (!response.ok) throw new Error("Model catalog is unavailable.");
-    const data = await response.json();
-    catalog = { expires: Date.now() + 300000, models: data.data };
+    const data = (await response.json())?.data;
+    if (!Array.isArray(data)) throw new Error("Model catalog is unavailable.");
+    catalog = { expires: Date.now() + 300000, models: data };
   }
+  return catalog.models;
+}
+
+export async function modelContextWindows(): Promise<Record<string, number>> {
+  const models = await readModelCatalog();
+  return Object.fromEntries(
+    MODELS.flatMap((id) => {
+      const tokens = models.find((entry) => entry?.id === id)?.context_length;
+      return typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0
+        ? [[id, tokens] as const]
+        : [];
+    }),
+  );
+}
+
+export async function getModel(
+  id: string,
+  signal?: AbortSignal,
+): Promise<Model<"openai-completions">> {
   signal?.throwIfAborted();
-  const entry = catalog.models.find((model) => model.id === id);
+  if (!MODELS.some((model) => model === id)) throw new GameError("Unsupported model.");
+  const models = await readModelCatalog(signal);
+  signal?.throwIfAborted();
+  const entry = models.find((model) => model.id === id);
   if (!entry || Number(entry.pricing.request ?? 0) !== 0)
     throw new GameError("The selected model is unavailable for this game.", 503);
   const reasoning = entry.supported_parameters.includes("reasoning");

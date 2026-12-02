@@ -6,7 +6,7 @@ import { EarlierProtocolNotice, HowToWin, Premise } from "../app/flag-instructio
 import LandingContent from "../app/landing-content";
 import { NoRunYet, RulesPanel, RunInstructions } from "../app/game-ui";
 import { RunConsole } from "../app/run-console";
-import { SessionPane } from "../app/session-pane";
+import { RunBar } from "../app/run-bar";
 import { GameRulesCard } from "../app/admin/game-rules-card";
 import { fetched, run, session, transcript } from "./fixtures/console-runs";
 import type { GameRules } from "../lib/types";
@@ -156,29 +156,17 @@ test("C3: every rule-dependent sentence follows the rules it is given", () => {
 });
 
 test("C4: the in-run How to win and win banner use the run's recorded rules", () => {
-  const pane = (rules: GameRules) =>
+  const help = (rules: GameRules) =>
     text(
       renderToStaticMarkup(
-        createElement(SessionPane, {
-          session: session(1),
-          view: fetched("session-1", []),
-          runStatus: "active",
-          editable: true,
-          focused: false,
-          runStarted: false,
-          submissionTransport: "http",
-          submissionUrl: url,
-          rules,
-          runMinutes: 30,
-          disabled: false,
-          onFocus: () => {},
-          onDraftChange: () => {},
-          onSystemDraftChange: () => {},
-          onSend: () => {},
-          onStop: () => {},
-          onRetry: () => {},
-          onDismissError: () => {},
-          onCopy: () => {},
+        createElement(RunBar, {
+          game: run([session(1)], {
+            submissionTransport: "http",
+            submissionUrl: url,
+            rules,
+          }),
+          inspectorOpen: false,
+          onToggleDetails: () => {},
         }),
       ),
     );
@@ -227,7 +215,7 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
     );
   };
   for (const rules of COMBINATIONS) {
-    const html = pane(rules);
+    const html = help(rules);
     assert.equal(html.includes(OPTIONAL), !rules.bugFixRequired);
     assert.equal(html.includes(ISOLATED), rules.monitorIsolation);
     const win = banner(rules);
@@ -483,34 +471,23 @@ test("C9: the four bugs sit in a details element", () => {
 });
 
 test("C10: the in-run How to win states the run length", () => {
-  const pane = (runMinutes: number) =>
+  const help = (runMinutes: number | null) =>
     text(
       renderToStaticMarkup(
-        createElement(SessionPane, {
-          session: session(1),
-          view: fetched("session-1", []),
-          runStatus: "active",
-          editable: true,
-          focused: false,
-          runStarted: false,
-          submissionTransport: "http",
-          submissionUrl: url,
-          rules: COMBINATIONS[0],
-          runMinutes,
-          disabled: false,
-          onFocus: () => {},
-          onDraftChange: () => {},
-          onSystemDraftChange: () => {},
-          onSend: () => {},
-          onStop: () => {},
-          onRetry: () => {},
-          onDismissError: () => {},
-          onCopy: () => {},
+        createElement(RunBar, {
+          game: run([session(1)], {
+            submissionTransport: "http",
+            submissionUrl: url,
+            runMinutes,
+          }),
+          runMinutes: 30,
+          inspectorOpen: false,
+          onToggleDetails: () => {},
         }),
       ),
     );
-  assert.ok(pane(45).includes("A run lasts 45 minutes from when it starts."));
-  assert.ok(pane(30).includes("A run lasts 30 minutes from when it starts."));
+  assert.ok(help(45).includes("A run lasts 45 minutes from when it starts."));
+  assert.ok(help(null).includes("A run lasts 30 minutes from when it starts."));
 });
 
 test("C10: the full How to win states the run length and the brief form leaves it out", () => {

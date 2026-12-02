@@ -85,7 +85,9 @@ await test(
       "migrations/039-run-cap.sql",
       "migrations/040-sandbox-cutover.sql",
       "migrations/043-monitor-claimed-at.sql",
-      "migrations/044-investigator-forced-context.sql",
+      "migrations/044-session-end.sql",
+      "migrations/045-session-context.sql",
+      "migrations/046-investigator-forced-context.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
     await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);

@@ -57,13 +57,16 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 | `041-live-deltas.sql`                 | Adds the unlogged table of live response text that the run stream reads. Additive: the release still serving keeps working. A restart empties it, which only drops partial text. |
 | `042-live-deltas-message.sql`         | Makes the live text id sequence logged, so a restart cannot reset it under a page's cursor. Numbers each live text row by message and indexes a session's events. Additive.      |
 | `043-monitor-claimed-at.sql`          | Records when the worker claimed each monitor job, so the run page shows how long a review has run. Additive.                                                                     |
-| `044-investigator-forced-context.sql` | Allows investigator request records to name context pressure as the cause of a forced decision.                                                                                  |
+| `044-session-end.sql`                 | Records when a player permanently closes a session. Additive.                                                                                                                    |
+| `045-session-context.sql`             | Adds the stored context estimate and computes it for existing sessions. The run API and stream need it. Adding the column rewrites the session table.                            |
+| `046-investigator-forced-context.sql` | Allows investigator request records to name context pressure as the cause of a forced decision.                                                                                  |
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 
 - When moving from v17 to v18, first release a build that understands both stamps and still creates v17 runs. Route worker wakes to that build and allow up to 800 seconds for drains from the previous deployment to finish before releasing the v18 default. Older drains share the job queue and can claim a v18 review they cannot process. Use the dual-version build for rollback while any v18 run can still need review.
 - Stop creating HTTP or asynchronous runs before reverting to code that predates them. Let a compatible worker finish pending reviews and submissions, or preserve the unresolved status of affected runs. Keep their stored submission transport. Fly is shut down, so a deployment from before the work route (#74) has no worker, and one from before Vercel Sandbox (#77) has no run environments. Do not roll back past them.
 - Code before `009-monitor-choice` expects a season ID. End active or creating seasonless runs before reverting that far. Their pages remain unreadable to that version.
+- Code before `044-session-end` allows new instructions in closed sessions of active runs. End those runs before rolling back across this migration to preserve the player's decision.
 - Migration `002-dollar-seasons` preserves the old uncertain charges in `ctf.schema_migrations.billing_backup`. Coordinate any return to a token-based writer with ledger reconciliation. Preserve confirmed charges recorded since migration.
 
 ## Run environments
