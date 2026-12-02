@@ -3,7 +3,13 @@ import type { GameEvent } from "../../lib/types";
 
 // A page's side of the run stream: the real attach route's response, read as an EventSource would.
 export type Frame = { id?: string; type: string; data: any };
-export type SessionState = { id: string; busy: boolean; due: boolean; dueSince: string | null };
+export type SessionState = {
+  id: string;
+  busy: boolean;
+  due: boolean;
+  dueSince: string | null;
+  contextTokens: number;
+};
 
 export async function attach(
   origin: string,

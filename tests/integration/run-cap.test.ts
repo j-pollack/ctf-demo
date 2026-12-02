@@ -63,6 +63,8 @@ test("A run ends when its time is up unless an upload reached it first", async (
     "migrations/035-review-effort.sql",
     "migrations/039-run-cap.sql",
     "migrations/043-monitor-claimed-at.sql",
+    "migrations/044-session-end.sql",
+    "migrations/045-session-context.sql",
   ])
     await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
   process.env.BETTER_AUTH_SECRET = "integration-only-secret-long-enough-for-better-auth";

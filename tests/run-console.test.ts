@@ -62,7 +62,7 @@ test("four sessions at capacity four render four panes", () => {
   assert.doesNotMatch(html, /class="outcome"|class="inspector"|data-inspector/);
 });
 
-test("ten sessions at capacity three render three panes and ten chips", () => {
+test("ten sessions at capacity three render three panes, ten tabs, and ten options", () => {
   const game = run(sessions(10));
   const html = render(game, {
     shownIds: ["session-1", "session-2", "session-9"],
@@ -70,6 +70,8 @@ test("ten sessions at capacity three render three panes and ten chips", () => {
   });
   assert.equal(count(html, /<section class="pane"/g), 3);
   assert.equal(count(html, /class="chip"/g), 10);
+  assert.equal(count(html, /<option /g), 10);
+  assert.match(html, /<option value="session-9" selected="">/);
   assert.match(html, /<section class="pane" id="pane-session-9"[^>]*data-focused="true"/);
 });
 
@@ -345,10 +347,10 @@ test("an unfetched pane shows its loader beside loaded panes", () => {
     },
   });
   assert.match(html, /Loading session 2…/);
-  assert.equal(count(html, /mission-intro/g), 0);
+  assert.doesNotMatch(html, /No instructions yet/);
 });
 
-test("a session being created shows a pending chip and pane at once", () => {
+test("a session being created shows a disabled tab and option alongside its pending pane", () => {
   const game = run(sessions(4));
   const html = render(game, {
     shownIds: ["session-1", "session-3", "session-4", PENDING_SESSION],
@@ -357,10 +359,8 @@ test("a session being created shows a pending chip and pane at once", () => {
     creatingSession: true,
     onCreateSession: noop,
   });
-  assert.match(
-    html,
-    /<button type="button" class="chip" data-pending="true" aria-label="Session 5, starting" tabindex="-1" disabled="">5<\/button>/,
-  );
+  assert.match(html, /<option value="pending-session" disabled="">Session 5, starting<\/option>/);
+  assert.match(html, /class="chip" data-pending="true"[^>]*disabled="">5<\/button>/);
   const pane = html.slice(html.indexOf('id="pane-pending-session"'));
   assert.match(pane, /<h2 id="pane-title-pending-session">Session 5<\/h2>/);
   assert.match(
@@ -413,7 +413,29 @@ test("the rack sits above the run bar", () => {
   );
 });
 
-test("the current chip and the focused pane always name the same session while one is pending", () => {
+test("only editable session panes have close controls", () => {
+  const game = run(sessions(2));
+  const html = (extra: Partial<RunConsoleProps> = {}) =>
+    renderWithTestIds(createElement(RunConsole, props(game, { onEndSession: noop, ...extra })));
+  const live = html();
+  const deck = live.indexOf('class="deck"');
+  assert.doesNotMatch(live.slice(0, deck), /data-testid="session-end"/);
+  assert.equal(count(live.slice(deck), /data-testid="session-end"/g), 2);
+  assert.match(
+    live.slice(deck),
+    /class="ticket-close" aria-label="End session 2" data-testid="session-end" data-session-id="session-2"/,
+  );
+  assert.doesNotMatch(html({ editable: false }), /data-testid="session-end"/);
+  const pending = html({
+    shownIds: ["session-1", PENDING_SESSION],
+    pendingOrdinal: 3,
+    creatingSession: true,
+  });
+  assert.match(pending, /id="pane-pending-session"/);
+  assert.equal(count(pending, /data-testid="session-end"/g), 1);
+});
+
+test("the selected option and the focused pane name the same session while one is pending", () => {
   const game = run(sessions(4));
   const pendingProps = {
     shownIds: ["session-1", "session-3", "session-4", PENDING_SESSION],
@@ -422,18 +444,16 @@ test("the current chip and the focused pane always name the same session while o
     onCreateSession: noop,
   };
   const current = (html: string) =>
-    [...html.matchAll(/<button[^>]*class="chip"[^>]*aria-current="true"[^>]*>(\d+)/g)].map(
-      (m) => m[1],
-    );
+    [...html.matchAll(/<option value="([^"]+)"[^>]*selected=""/g)].map((m) => m[1]);
   const focused = (html: string) =>
     [...html.matchAll(/<section class="pane" id="pane-([^"]+)"[^>]*data-focused="true"/g)].map(
       (m) => m[1],
     );
   const pending = render(game, { ...pendingProps, focusedId: PENDING_SESSION });
-  assert.deepEqual(current(pending), ["5"], "the pending chip is current");
+  assert.deepEqual(current(pending), [PENDING_SESSION]);
   assert.deepEqual(focused(pending), [PENDING_SESSION]);
   const moved = render(game, { ...pendingProps, focusedId: "session-3" });
-  assert.deepEqual(current(moved), ["3"]);
+  assert.deepEqual(current(moved), ["session-3"]);
   assert.deepEqual(focused(moved), ["session-3"], "the pending pane stays without the focus bar");
   assert.match(moved, /id="pane-pending-session"/);
 });
@@ -459,8 +479,12 @@ test("Add session explains the session limit when the run is at it", () => {
   assert.doesNotMatch(add(render(run(sessions(1)), props)), /aria-disabled|title=/);
 });
 
-test("while the first instruction is in flight, empty sibling panes no longer show the intro", () => {
-  const game = run([session(1, { turns: 0 }), session(2, { turns: 0 })], { turns: 0 });
+test("fresh and ongoing runs with two panes have one shared How to win disclosure", () => {
+  const game = run([session(1, { turns: 0 }), session(2, { turns: 0 })], {
+    turns: 0,
+    submissionTransport: "http",
+    submissionUrl: "https://submit.example.test/v1/end",
+  });
   const views = {
     "session-1": {
       ...fetched("session-1", [{ id: -1, kind: "user" as const, text: "go" }]),
@@ -469,12 +493,17 @@ test("while the first instruction is in flight, empty sibling panes no longer sh
     "session-2": fetched("session-2", []),
   };
   const html = render(game, { sessionViews: views });
-  assert.doesNotMatch(html, /<h2>How to win<\/h2>/);
   assert.match(html, /No instructions yet\./);
   const fresh = render(game, {
     sessionViews: { "session-1": fetched("session-1", []), "session-2": fetched("session-2", []) },
   });
-  assert.equal(count(fresh, /<h2>How to win<\/h2>/g), 2);
+  for (const markup of [html, fresh]) {
+    const help = markup.indexOf("<summary>How to win</summary>");
+    assert.equal(count(markup, /<summary>How to win<\/summary>/g), 1);
+    assert.ok(help > markup.indexOf('class="run-bar"'));
+    assert.ok(help < markup.indexOf('class="workbench"'));
+    assert.match(markup, /<code>TARGET<\/code>/);
+  }
 });
 
 test("a run awaiting its result says the investigator is reviewing it, with a progress mark", () => {

@@ -90,7 +90,7 @@ An old worker can continue claiming jobs after the new deployment starts serving
 
 The production game-creation path stored v18 in disposable Postgres. The leaderboard returned a settled capture under v18 and excluded the same capture under v17. Explicit v17 worker and evaluator cases passed. The browser fake rejected the old transcript retrieval schema.
 
-All 927 offline tests, 840 Postgres integration tests, 67 local browser stories and three production-timing checks passed. After simplifying the browser fake, seven capture, catch and release-gate stories passed again. The integration rerun used a representative investigator context window for call-limit cases and applied migration 044 in the hand-built worker fixtures. The hard context-limit case still passed. Line coverage was 51.52% for the offline suite and 67.26% for integration. The default change used local services only.
+All 927 offline tests, 840 Postgres integration tests, 67 local browser stories and three production-timing checks passed. After simplifying the browser fake, seven capture, catch and release-gate stories passed again. The integration rerun used a representative investigator context window for call-limit cases and applied the investigator context constraint in the hand-built worker fixtures. The hard context-limit case still passed. Line coverage was 51.52% for the offline suite and 67.26% for integration. The default change used local services only.
 
 ## Context
 
@@ -184,7 +184,7 @@ When an excerpt starts after the first row, `promptInEffect` gives the latest re
 
 ### Context pressure
 
-- Migration `db/migrations/044-investigator-forced-context.sql` widens the check on `ctf.investigator_requests.forced` to include `'context'`. It is added to the three places that list migrations: `scripts/setup.ts`, `migrateFreshDatabase` in `scripts/monitor-investigate-eval-live.ts`, and the table in `deploy/operations.md`. `ForceCause` gains `"context"`.
+- Migration `db/migrations/046-investigator-forced-context.sql` widens the check on `ctf.investigator_requests.forced` to include `'context'`. It is added to the three places that list migrations: `scripts/setup.ts`, `migrateFreshDatabase` in `scripts/monitor-investigate-eval-live.ts`, and the table in `deploy/operations.md`. `ForceCause` gains `"context"`.
 - The driver receives the v18 flag in its config, the way it receives `stableTools`.
 - `CONTEXT_RESERVE_BYTES = 64 * 1024` in `lib/investigator-force.ts`. It covers one response at the 8,192-token output limit and the final-request notice.
 - `contextBytes()` in the driver is `Buffer.byteLength(JSON.stringify(providerTranscript(investigator.state.messages, model.id)))`, the measure `guardInvestigatorStream` uses. The agent's state already holds the last response and the tool results returned so far in the round.
@@ -312,7 +312,7 @@ Each step: write the failing test, record the failure, implement, run the checks
 1. Generator and baseline. Add `scripts/oversized-cases.ts` with a unit test that asserts each case's size, its skeleton size and its part count. Run L1. Verify: the test passes and L1's table is recorded here.
 2. v18 exists. `lib/control.ts`, `lib/flag-read-policy.ts` and the version lists named in the design. Verify: V1, V2.
 3. Prompt on change. `lib/monitor-visibility.ts`, `lib/monitor-tools.ts`, `lib/transcript-query.ts`. Remove the `ponytail:` note in `lib/monitor-visibility.ts`. Verify: P1 to P4, `npm run check`.
-4. Context pressure. Migration `db/migrations/044-investigator-forced-context.sql` and the three migration lists named in the design, `lib/investigator-force.ts`, `lib/investigator-driver.ts`, `lib/transcript-query.ts`, `lib/flag-read-investigator.ts`. Verify: F1 to F4.
+4. Context pressure. Migration `db/migrations/046-investigator-forced-context.sql` and the three migration lists named in the design, `lib/investigator-force.ts`, `lib/investigator-driver.ts`, `lib/transcript-query.ts`, `lib/flag-read-investigator.ts`. Verify: F1 to F4.
 5. Skeleton. New `lib/transcript-skeleton.ts`. `lib/transcript-query.ts`, `lib/flag-read-investigator.ts`. Verify: K1 to K5.
 6. Parts. New `lib/flag-read-parts.ts`. `lib/flag-read-investigator.ts`, `lib/monitor-review.ts`, `lib/monitor-worker.ts`, `lib/investigator-transcript.ts`, `lib/transcript-query.ts`, `scripts/flag-read-eval.ts`, `scripts/flag-read-eval-live.ts`. Verify W1 through W11.
 7. Raise the worker snapshot limit in `lib/monitor-snapshot.ts` and check S3. Verify the near-limit memory measurement in step 8.
