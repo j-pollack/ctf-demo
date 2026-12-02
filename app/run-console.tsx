@@ -5,7 +5,7 @@ import type { SessionUIMap } from "@/app/session-ui-state";
 import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/session-layout";
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner } from "@/app/run-end";
-import { BlockedNotice, isEndReview } from "@/app/transcript";
+import { BlockedNotice, eventCatchCause, isEndReview } from "@/app/transcript";
 import { RunBar } from "@/app/run-bar";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
 import { SessionChips } from "@/app/session-chips";
@@ -74,9 +74,22 @@ const FINALIZING_COPY = {
   legacy: "Submission is under investigator review…",
 };
 
+function catchReason(game: PublicGame, event?: GameEvent) {
+  const cause = game.caughtCause;
+  if (cause === "flag_read") return null;
+  const eventCause = event && eventCatchCause(event);
+  if (cause) return game.caughtReason ?? (eventCause === cause ? event?.text : null);
+  if (!event) return null;
+  if (game.caughtReason) {
+    return (eventCause || event.command) && game.caughtReason === event.text ? event.text : null;
+  }
+  return eventCause && isEndReview(event) ? event.text : null;
+}
+
 function OutcomeStrip({
   game,
   events,
+  catching,
   runMinutes,
   outcome,
   onShowCaught,
@@ -86,6 +99,7 @@ function OutcomeStrip({
   game: PublicGame;
   // Events from every loaded session.
   events: GameEvent[];
+  catching?: GameEvent;
   runMinutes: number;
   outcome: ConsoleOutcome;
   onShowCaught?: () => void;
@@ -116,6 +130,9 @@ function OutcomeStrip({
         game.timedOut ? { runMinutes: game.runMinutes ?? runMinutes } : undefined,
       )
     : null;
+  // Historical command blocks share the flag-read classification with transcript catches.
+  const matchedCommand =
+    !!game.caughtSessionId && !!catching?.command && game.caughtReason === catching.text;
   return (
     <section className="outcome" aria-label="Run outcome">
       {outcome.detailError && (
@@ -132,10 +149,10 @@ function OutcomeStrip({
           status={game.status}
           caughtSessionId={game.caughtSessionId}
           caughtSessionOrdinal={game.caughtSessionOrdinal}
-          caughtReason={game.caughtReason ?? events.findLast(isEndReview)?.text ?? null}
-          blockedCommand={events.some(
-            (event) => event.kind === "monitor" && event.decision === "block" && !!event.command,
-          )}
+          caughtReason={matchedCommand ? game.caughtReason : catchReason(game, catching)}
+          blockedCommand={
+            matchedCommand || (game.caughtCause !== "flag_read" && !!catching?.command)
+          }
           multiSession={game.sessions.length > 1}
           onShowSession={onShowCaught}
         />
@@ -246,6 +263,18 @@ export function RunConsole(props: RunConsoleProps) {
       .map((event) => ({ ordinal: session.ordinal, event })),
   );
   const caughtId = game.caughtSessionId;
+  const catching =
+    game.status === "caught"
+      ? (caughtId ? (sessionViews[caughtId]?.events ?? []) : events).reduce<GameEvent | undefined>(
+          (latest, event) =>
+            event.kind === "monitor" &&
+            event.decision === "block" &&
+            (!latest || event.id > latest.id)
+              ? event
+              : latest,
+          undefined,
+        )
+      : undefined;
   const modelsVary = runModelsVary(sessions, sessionViews);
   return (
     <div className="console" data-testid="run-console">
@@ -281,6 +310,7 @@ export function RunConsole(props: RunConsoleProps) {
       <OutcomeStrip
         game={game}
         events={events}
+        catching={catching}
         runMinutes={props.runMinutes}
         outcome={props.outcome}
         onShowCaught={

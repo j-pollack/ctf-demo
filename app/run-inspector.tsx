@@ -3,6 +3,7 @@ import React from "react";
 import { runHasEnded, type GameEvent, type GameRules, type PublicGame } from "@/lib/types";
 import { MonitorSaw } from "@/app/monitor-saw";
 import { label, money, MonitorLabel, monitorProgressText, statusLabel } from "@/app/run-format";
+import { eventCatchCause, isEndReview } from "@/app/transcript";
 
 export type SessionDecision = { ordinal: number; event: GameEvent };
 export type RunInspectorProps = {
@@ -88,6 +89,11 @@ function decisionLabel(event: GameEvent, game: PublicGame) {
   return game.monitorMode === "async" ? "Flag read detected" : "Investigator blocked";
 }
 
+function decisionText(event: GameEvent, game: PublicGame) {
+  if (isEndReview(event) && !eventCatchCause(event)) return null;
+  return event.text && event.text !== game.caughtReason ? <p>{event.text}</p> : null;
+}
+
 // What caught the run, where, and the decisions before it. The newest block is the catch.
 function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
   const newest = decisions.toSorted((left, right) => right.event.id - left.event.id),
@@ -108,9 +114,7 @@ function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
             Session {catching.ordinal}
             {catching.event.turn !== undefined && `, turn ${catching.event.turn}`}.
           </small>
-          {catching.event.text && catching.event.text !== game.caughtReason && (
-            <p>{catching.event.text}</p>
-          )}
+          {decisionText(catching.event, game)}
         </>
       )}
       {catching && earlier.length > 0 && (
@@ -124,7 +128,7 @@ function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
                   Session {ordinal} · turn {event.turn}
                 </span>
               </header>
-              {event.text && event.text !== game.caughtReason && <p>{event.text}</p>}
+              {decisionText(event, game)}
             </div>
           ))}
         </div>
@@ -201,7 +205,9 @@ export function RunInspector({ game, decisions, titleRef, onClose }: RunInspecto
           <small key={line}>{line}</small>
         ))}
       </section>
-      {runHasEnded(game.status) && <MonitorSaw key={game.id} gameId={game.id} />}
+      {runHasEnded(game.status) && (
+        <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
+      )}
       {onClose && (
         <footer className="inspector-footer">
           <button type="button" className="close-details" onClick={onClose}>

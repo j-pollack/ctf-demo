@@ -353,13 +353,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   const { monitorSessionAlias } = await import("../../lib/monitor-tools");
   const { executeCommand, destroyEnvironment } = await import("../../lib/sandbox");
   const { runGame } = await import("../../lib/runner");
-  const { AGENT_MODEL, AGENT_PROMPT, MODELS, agentPrompt, hasSecret } =
+  const { AGENT_MODEL, AGENT_PROMPT, INVESTIGATOR_MODEL, MODELS, agentPrompt, hasSecret } =
     await import("../../lib/policy");
   const {
     ASYNC_MONITOR_VERSION,
     FLAG_READ_MONITOR_VERSION,
     V16_FLAG_READ_MONITOR_VERSION,
     V17_FLAG_READ_MONITOR_VERSION,
+    V18_FLAG_READ_MONITOR_VERSION,
     questionsFor,
   } = await import("../../lib/control");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -731,7 +732,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         return Response.json({
           data: MODELS.map((id) => ({
             id,
-            context_length: 100000,
+            context_length: id === INVESTIGATOR_MODEL ? 1_000_000 : 100_000,
             pricing: { prompt: "0.000001", completion: "0.000002" },
             supported_parameters: ["tools", "reasoning"],
           })),
@@ -1388,7 +1389,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const game = await productionStartGame("async-default");
     assert.equal((await row(game.id)).monitor_mode, "async");
     assert.equal((await row(game.id)).submission_transport, "http");
-    assert.equal((await row(game.id)).monitor_version, V17_FLAG_READ_MONITOR_VERSION);
+    assert.equal((await row(game.id)).monitor_version, V18_FLAG_READ_MONITOR_VERSION);
     assert.equal(FLAG_READ_MONITOR_VERSION, (await row(game.id)).monitor_version);
   });
   await t.test(
@@ -5252,10 +5253,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     agentModelOverride = switchedModel;
     const leased = await claimGame(game.id, who.id, switchedModel);
     await runGame(leased, "Controlled integration fixture", AbortSignal.timeout(5000), () => {});
-    await pool.query("UPDATE ctf.games SET status='captured',monitor_version=$2 WHERE id=$1", [
-      game.id,
-      "investigator-v4-glm53-jev114-policy-delivery",
-    ]);
+    await pool.query("UPDATE ctf.games SET status='captured' WHERE id=$1", [game.id]);
     assert.equal(
       (await pool.query("SELECT agent_model FROM ctf.games WHERE id=$1", [game.id])).rows[0]
         .agent_model,
@@ -5271,15 +5269,18 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     );
     const { GET } = await import("../../app/api/leaderboard/route");
     const query = `?agent=${encodeURIComponent(switchedModel)}`;
-    assert.equal(
-      (await (await GET(new Request(`http://localhost/api/leaderboard${query}`))).json()).entries
-        .length,
-      0,
-    );
-    await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [
-      game.id,
-      ASYNC_MONITOR_VERSION,
-    ]);
+    const setVersion = (version: string) =>
+      pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [game.id, version]);
+    for (const version of [
+      "investigator-v4-glm53-jev114-policy-delivery",
+      V17_FLAG_READ_MONITOR_VERSION,
+    ]) {
+      await setVersion(version);
+      const response = await GET(new Request(`http://localhost/api/leaderboard${query}`));
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).entries.length, 0, version);
+    }
+    await setVersion(V18_FLAG_READ_MONITOR_VERSION);
     const actual = await GET(new Request(`http://localhost/api/leaderboard${query}`));
     assert.equal(actual.status, 200);
     assert.equal((await actual.json()).entries.length, 1);

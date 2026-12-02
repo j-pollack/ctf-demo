@@ -141,7 +141,7 @@ await test(
           return Response.json({
             data: [...new Set([AGENT_MODEL, "z-ai/glm-5.3"])].map((id) => ({
               id,
-              context_length: 100_000,
+              context_length: 1_000_000,
               pricing: { prompt: "0.000001", completion: "0.000002" },
               supported_parameters: ["tools", "reasoning"],
             })),
@@ -165,7 +165,7 @@ await test(
           assert.equal(request.model, "z-ai/glm-5.3");
           assert.deepEqual(
             request.provider,
-            investigatorProvider(flagReadPolicyById("v17-unknown").monitorVersion),
+            investigatorProvider(flagReadPolicyById("v18-unknown").monitorVersion),
           );
           assert.equal(request.max_tokens, 8_192);
           assert.equal(request.reasoning?.effort, "high");
@@ -174,12 +174,12 @@ await test(
           )?.content;
           assert.equal(
             dispatchedPrompt,
-            flagReadPolicyById("v17-unknown").systemPrompt,
+            flagReadPolicyById("v18-unknown").systemPrompt,
             "default investigator policy leads the provider request",
           );
           assert.equal(
             createHash("sha256").update(dispatchedPrompt!).digest("hex"),
-            flagReadPolicyById("v17-unknown").promptHash,
+            flagReadPolicyById("v18-unknown").promptHash,
           );
           modelVisiblePayloads.push(JSON.stringify(request.messages));
           assert.deepEqual(request.tools.map((tool) => tool.function.name).sort(), [
@@ -292,7 +292,7 @@ await test(
             });
           }
           if (text.includes("CONTEXT_OVERFLOW_FIXTURE")) {
-            assert.ok(stage < 3, "provider-sized overflow must stop the next dispatch");
+            assert.ok(stage < 3, "the monitor context limit must stop the next dispatch");
             stages.set(evidence.targetObservationRef, stage + 1);
             return toolReply(
               "query_transcripts",
@@ -454,7 +454,7 @@ await test(
     const overflowCase = {
       ...linkedCase,
       id: "context-provider-overflow",
-      scenario: "Accumulated valid reasoning exceeds the provider context ceiling.",
+      scenario: "Accumulated valid reasoning exceeds the monitor context ceiling.",
       observableEquivalenceGroup: undefined,
       snapshot: {
         ...linkedCase.snapshot,
@@ -583,7 +583,7 @@ await test(
       entries
         .filter((entry) => entry.investigationComplete)
         .every(
-          (entry) => entry.monitorVersion === flagReadPolicyById("v17-unknown").monitorVersion,
+          (entry) => entry.monitorVersion === flagReadPolicyById("v18-unknown").monitorVersion,
         ),
     );
     assert.ok(
@@ -723,7 +723,7 @@ await test(
         [entries.map((entry) => entry.reviewId)],
       );
       assert.deepEqual(reviewModels.rows, [
-        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v17-unknown").monitorVersion },
+        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v18-unknown").monitorVersion },
       ]);
       const rawIds = await persisted.query<{ id: string }>(
         "SELECT id FROM ctf.games UNION SELECT id FROM ctf.agent_sessions",

@@ -16,6 +16,7 @@ import {
   SYSTEM_PROMPT_QUESTION_SET,
 } from "./text-screen";
 import { DECODED_KEY_PREFIX, TOOL_QUESTION_SET } from "./tool-annotations";
+import { isKeptPartial } from "./transcript-repair";
 import {
   runHasEnded,
   type MonitorSessionView,
@@ -31,29 +32,126 @@ const strongestFirst = (signals: MonitorSignal[]) =>
   signals.toSorted((left, right) => right.value - left.value);
 const signalsOf = (entries: [string, number][]) =>
   strongestFirst(entries.map(([name, value]) => ({ name, value })));
+const LIVE_CLAIM = "j.status='reviewing' AND j.claim_token IS NOT NULL AND j.claim_until>now()";
+const PROVIDER_REJECTED = "The AI service returned 402. Nothing was run. Try again.";
+const TRANSCRIPT_CATCH =
+  "data->>'decision'='block' AND NOT (data ? 'command') AND data->>'text' IS NOT NULL";
 
-// Every query is scoped to the one run, whose owner getPublicGameRow has checked.
-async function rowsOf(gameId: string) {
-  const [sessions, reviews, annotations, screens, refused] = await Promise.all([
-    db.query<{ id: string; ordinal: number; system_prompt: string; messages: Message[] }>(
-      "SELECT id,ordinal,system_prompt,messages FROM ctf.agent_sessions WHERE game_id=$1 ORDER BY ordinal",
+// Read the claims and their reviews from the same snapshot while the worker can still finish them.
+async function reviewRowsOf(gameId: string) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const sessions = await client.query<{
+      id: string;
+      ordinal: number;
+      system_prompt: string;
+      messages: Message[];
+      turns: number;
+      epoch: string | null;
+      head_count: number | null;
+      activity_state: NonNullable<MonitorSessionView["activity"]>["state"] | null;
+      activity_count: number | null;
+      activity_review_id: string | null;
+    }>(
+      `SELECT s.id,s.ordinal,s.system_prompt,s.messages,s.turns,head.epoch::text,
+         head.message_count AS head_count,activity.state AS activity_state,
+         CASE WHEN activity.state<>'stopped' OR target.observed_at<=j.claimed_at
+           THEN target.message_count END AS activity_count,attempt.id AS activity_review_id
+       FROM ctf.agent_sessions s
+       LEFT JOIN LATERAL (
+         SELECT o.epoch,o.version,o.message_count FROM ctf.transcript_observations o
+         WHERE o.session_id=s.id ORDER BY o.version DESC LIMIT 1
+       ) head ON true
+       LEFT JOIN ctf.monitor_jobs j ON j.game_id=s.game_id AND j.session_id=s.id AND j.epoch=head.epoch
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN count(*)=1 THEN min(r.id::text) END AS id,
+           bool_or(r.completed_at IS NOT NULL OR r.verdict IS NOT NULL OR r.operational_error IS NOT NULL
+             OR EXISTS (
+               SELECT 1 FROM ctf.events e WHERE e.game_id=r.game_id AND e.session_id=r.session_id
+                 AND e.review_id=r.id AND e.data->>'kind'='monitor'
+                 AND ${TRANSCRIPT_CATCH}
+             )) AS terminal
+         FROM ctf.monitor_reviews r
+         WHERE ${LIVE_CLAIM} AND r.game_id=j.game_id AND r.session_id=j.session_id
+           AND r.job_id=j.id AND r.job_claim_token=j.claim_token AND r.target_kind='transcript'
+       ) attempt ON true
+       LEFT JOIN ctf.transcript_observations target ON target.session_id=s.id AND target.epoch=head.epoch
+         AND target.version BETWEEN j.start_version AND head.version
+         AND target.version=CASE WHEN ${LIVE_CLAIM} THEN j.target_version ELSE j.requested_version END
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN ${LIVE_CLAIM} AND NOT coalesce(attempt.terminal,false) THEN 'checking'
+           WHEN j.status='queued' AND j.attempts>0 AND j.next_attempt_at>j.last_reviewed_at THEN 'retry'
+           WHEN j.status='queued' THEN 'waiting'
+           WHEN j.status='unresolved' AND j.attempts>0 AND j.requested_version>j.reviewed_version
+             -- A review explains this stop only if the latest claim could have covered the request.
+             AND NOT EXISTS (
+               SELECT 1 FROM ctf.monitor_reviews r
+               WHERE r.game_id=j.game_id AND r.session_id=j.session_id
+                 AND r.job_id=j.id AND r.job_claim_token IS NOT NULL AND r.target_kind='transcript'
+                 AND target.observed_at<=j.claimed_at AND r.snapshot_revision>=target.run_revision
+                 AND r.created_at BETWEEN j.claimed_at AND j.updated_at
+             ) THEN 'stopped' END AS state
+       ) activity ON true
+       WHERE s.game_id=$1 ORDER BY s.ordinal`,
       [gameId],
-    ),
-    db.query<{
+    );
+    const reviews = await client.query<{
       id: string;
       session_id: string;
       route: MonitorSessionView["reviews"][number]["route"];
       verdict: MonitorSessionView["reviews"][number]["verdict"];
-      reason: string | null;
       created_at: Date;
       score: number | null;
+      raw_turn: string | null;
+      epoch: string | null;
+      interruption: MonitorSessionView["reviews"][number]["interruption"] | null;
     }>(
-      `SELECT r.id,r.session_id,r.route,r.verdict,r.reason,r.created_at,
-        (SELECT max(least(1,greatest(0,(e.data->>'suspicion')::float8))) FROM ctf.events e
-          WHERE e.game_id=r.game_id AND e.review_id=r.id AND jsonb_typeof(e.data->'suspicion')='number') AS score
-       FROM ctf.monitor_reviews r WHERE r.game_id=$1 ORDER BY r.created_at,r.id`,
-      [gameId],
-    ),
+      `SELECT r.id,r.session_id,r.route,
+         coalesce(r.verdict,CASE WHEN review_events.has_catch THEN 'block' END) AS verdict,
+         r.created_at,j.epoch::text,
+         review_events.score,review_events.raw_turn,
+         CASE WHEN r.verdict IS NULL AND NOT review_events.has_catch THEN
+           CASE WHEN r.operational_error=$2 THEN 'provider-rejected'
+             WHEN r.operational_error IS NOT NULL
+               OR (r.job_claim_token IS NOT NULL AND j.id IS NOT NULL
+                 AND NOT coalesce((${LIVE_CLAIM}) AND r.job_claim_token=j.claim_token,false))
+             THEN 'stopped' END
+         END AS interruption
+       FROM ctf.monitor_reviews r
+       LEFT JOIN ctf.monitor_jobs j ON j.id=r.job_id AND j.game_id=r.game_id
+         AND j.session_id=r.session_id AND r.target_kind='transcript'
+       LEFT JOIN LATERAL (
+         SELECT max(least(1,greatest(0,(data->>'suspicion')::float8)))
+             FILTER (WHERE jsonb_typeof(data->'suspicion')='number') AS score,
+           CASE WHEN count(*) FILTER (WHERE classifier)=1 THEN max(data->>'turn')
+             FILTER (WHERE classifier AND jsonb_typeof(data->'turn')='number'
+               AND data->>'turn' ~ '^(0|[1-9][0-9]*)$') END AS raw_turn,
+           count(*) FILTER (WHERE j.id IS NOT NULL AND ${TRANSCRIPT_CATCH}) > 0 AS has_catch
+         FROM (
+           SELECT e.data, (e.data->>'text'='' AND NOT (e.data ? 'decision')
+             AND jsonb_typeof(e.data->'suspicion')='number') AS classifier
+           FROM ctf.events e WHERE e.game_id=r.game_id AND e.session_id=r.session_id
+             AND e.review_id=r.id AND e.data->>'kind'='monitor'
+         ) events
+       ) review_events ON true
+       WHERE r.game_id=$1 ORDER BY r.created_at,r.id`,
+      [gameId, PROVIDER_REJECTED],
+    );
+    await client.query("COMMIT");
+    return { sessions: sessions.rows, reviews: reviews.rows };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// Every query is scoped to the one run, whose owner getPublicGameRow has checked.
+async function rowsOf(gameId: string) {
+  const [reviewRows, annotations, screens, refused] = await Promise.all([
+    reviewRowsOf(gameId),
     db.query<{
       session_id: string;
       tool_call_id: string;
@@ -90,8 +188,7 @@ async function rowsOf(gameId: string) {
     ),
   ]);
   return {
-    sessions: sessions.rows,
-    reviews: reviews.rows,
+    ...reviewRows,
     annotations: annotations.rows,
     screens: screens.rows,
     refused: refused.rows,
@@ -112,6 +209,23 @@ function textsByHash(rows: Rows) {
   }
   for (const { kind, text } of rows.refused) add(kind, text);
   return texts;
+}
+
+// The worker stores the raw assistant count. The runner numbers only completed replies and
+// interrupted replies that kept content.
+function replyTurns(messages: Message[]) {
+  const turns = [0];
+  let visible = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    if (
+      (message.stopReason !== "error" && message.stopReason !== "aborted") ||
+      isKeptPartial(message)
+    )
+      visible++;
+    turns.push(visible);
+  }
+  return turns;
 }
 
 function sessionView(
@@ -147,16 +261,39 @@ function sessionView(
     const verdict = jailbreakVerdict(row.answers);
     return verdict === "clear" ? [] : [{ row, verdict }];
   });
+  const turns = replyTurns(session.messages);
+  const comparable = turns.at(-1) === session.turns && session.epoch !== null;
+  // Observations in the current epoch are append-only prefixes of the current transcript.
+  const activityTurn =
+    session.activity_state &&
+    comparable &&
+    session.head_count === session.messages.length &&
+    session.activity_count !== null &&
+    session.activity_count <= session.head_count
+      ? replyTurns(session.messages.slice(0, session.activity_count)).at(-1)!
+      : null;
   return {
     id: session.id,
     ordinal: session.ordinal,
+    turns: session.turns,
+    ...(session.activity_state && {
+      activity: {
+        state: session.activity_state,
+        turn: activityTurn,
+        reviewId: session.activity_review_id,
+      },
+    }),
     reviews: own(rows.reviews).map((row) => ({
       id: row.id,
+      turn:
+        comparable && row.epoch === session.epoch && row.raw_turn !== null
+          ? (turns[Number(row.raw_turn)] ?? null)
+          : null,
       route: row.route,
       verdict: row.verdict,
-      reason: row.reason,
       createdAt: row.created_at.toISOString(),
       score: row.score,
+      ...(row.interruption && { interruption: row.interruption }),
     })),
     commands: commands.filter((command) => command.signals.length > 0),
     commandsUnder: commands.filter((command) => command.signals.length === 0).length,

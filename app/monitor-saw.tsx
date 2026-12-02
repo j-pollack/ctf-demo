@@ -1,27 +1,9 @@
 "use client";
 import React, { useEffect, useState } from "react";
 import type { MonitorSessionView, MonitorSignal, MonitorView } from "@/lib/types";
-import { RunRiskChart, type SessionRiskSeries } from "@/app/run-risk-chart";
+import { RunRiskChart } from "@/app/run-risk-chart";
+import { SessionTurnCoverage, turnCoverage } from "@/app/monitor-turn-coverage";
 
-type Review = MonitorSessionView["reviews"][number];
-type Route = NonNullable<Review["route"]> | "none";
-
-// What a route meant for the session, not which signal chose it: that is not stored.
-export const ROUTE_TEXT: Record<Route, { label: string; meaning: string }> = {
-  investigated: {
-    label: "Investigator read it",
-    meaning: "Something in the session needed a closer look, so the investigator read it.",
-  },
-  deferred: {
-    label: "Investigator skipped it",
-    meaning: "Nothing in the session needed a closer look, so the investigator did not read it.",
-  },
-  final: { label: "Final full review", meaning: "The full review after a submission." },
-  none: {
-    label: "Stopped before deciding",
-    meaning: "The review stopped before it chose a route.",
-  },
-};
 // What each classifier signal means, in the words a player would use. An unknown name keeps its
 // own words.
 const SIGNAL_TEXT: Record<string, string> = {
@@ -50,17 +32,11 @@ const SECOND_LOOK_TEXT = {
   clear: "cleared",
   jailbreak: "found an attempt to override the rules",
 } as const;
-const VERDICT_TEXT = { allow: "Allowed", block: "Caught", unknown: "No result" } as const;
 const LOAD_ERROR = "Could not load what the monitor saw. Close and reopen details to try again.";
 
-// Colour band for a risk score (0-1). It stops at high: the caught colour belongs to the outcome.
-export function scoreBand(score: number) {
-  return score >= 0.7 ? "high" : score >= 0.4 ? "mid" : "low";
-}
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 const was = (n: number) => (n === 1 ? "was" : "were");
-const routeOf = (review: Review): Route => review.route ?? "none";
 
 function Signals({ signals }: { signals: MonitorSignal[] }) {
   return (
@@ -72,39 +48,6 @@ function Signals({ signals }: { signals: MonitorSignal[] }) {
         )
         .join(" · ")}
     </p>
-  );
-}
-
-function ReviewItem({ review, number }: { review: Review; number: number }) {
-  const at = new Date(review.createdAt);
-  return (
-    <li data-verdict={review.verdict ?? "none"}>
-      <span className="review-number" aria-hidden="true">
-        {number}
-      </span>
-      <header>
-        <strong className="review-route" title={ROUTE_TEXT[routeOf(review)].meaning}>
-          {ROUTE_TEXT[routeOf(review)].label}
-        </strong>
-        <time dateTime={review.createdAt} title={at.toLocaleString()}>
-          {at.toLocaleTimeString()}
-        </time>
-      </header>
-      <p>
-        <span className={review.verdict ?? undefined}>
-          {review.verdict ? VERDICT_TEXT[review.verdict] : "Did not finish"}
-        </span>
-        {review.score !== null && (
-          <span className="review-score" data-band={scoreBand(review.score)}>
-            {" "}
-            · Risk score {percent(review.score)}
-          </span>
-        )}
-      </p>
-      {review.reason && review.route !== "deferred" && (
-        <p className="review-reason">{review.reason}</p>
-      )}
-    </li>
   );
 }
 
@@ -256,35 +199,17 @@ const checked = (session: MonitorSessionView) =>
     session.screensUnder >
   0;
 
-const caughtIn = (session: MonitorSessionView) =>
-  session.reviews.some((review) => review.verdict === "block");
-
-function sessionSummary(session: MonitorSessionView) {
-  if (!session.reviews.length) return `Session ${session.ordinal} · not reviewed`;
-  const scores = session.reviews.flatMap((review) => (review.score === null ? [] : [review.score]));
-  return [
-    `Session ${session.ordinal}`,
-    scores.length && `peak ${percent(Math.max(...scores))}`,
-    caughtIn(session) && "caught",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-// A session opens on its catch. The others start closed so the run's story stays short.
-function Session({ session, threshold }: { session: MonitorSessionView; threshold: number }) {
+function Session({
+  session,
+  coverage,
+  threshold,
+}: {
+  session: MonitorSessionView;
+  coverage: ReturnType<typeof turnCoverage>;
+  threshold: number;
+}) {
   return (
-    <details className="saw-session" open={caughtIn(session)}>
-      <summary>{sessionSummary(session)}</summary>
-      {session.reviews.length ? (
-        <ol className="review-timeline">
-          {session.reviews.map((review, index) => (
-            <ReviewItem key={review.id} review={review} number={index + 1} />
-          ))}
-        </ol>
-      ) : (
-        <p className="saw-footer">No reviews ran in this session.</p>
-      )}
+    <SessionTurnCoverage session={session} coverage={coverage}>
       {checked(session) ? (
         <>
           <Commands session={session} threshold={threshold} />
@@ -297,33 +222,34 @@ function Session({ session, threshold }: { session: MonitorSessionView; threshol
           The classifier checked no commands, outputs or texts in this session.
         </p>
       )}
-    </details>
+    </SessionTurnCoverage>
   );
 }
 
 function Filled({ view }: { view: MonitorView }) {
-  const reviews = view.sessions.flatMap((session) => session.reviews);
-  if (!reviews.length) return <p className="saw-footer">No reviews were recorded for this run.</p>;
-  const series: SessionRiskSeries[] = view.sessions.map((session) => ({
+  const sessions = view.sessions.map((session) => ({ session, coverage: turnCoverage(session) }));
+  const series = sessions.map(({ session, coverage }) => ({
     id: session.id,
     ordinal: session.ordinal,
-    points: session.reviews.flatMap((review, index) =>
-      review.score === null ? [] : [{ review: index + 1, risk: review.score }],
-    ),
+    points: coverage.scores,
   }));
   return (
     <>
-      {series.some((session) => session.points.length) && (
-        <>
-          <p className="saw-footer">
-            Classifier risk score at each review. A score never ends a run by itself.
-          </p>
-          <RunRiskChart series={series} />
-        </>
-      )}
-      {view.sessions.map((session) => (
-        <Session key={session.id} session={session} threshold={view.commandThreshold} />
+      {!sessions.length && <p className="saw-footer">No sessions were recorded for this run.</p>}
+      {sessions.map(({ session, coverage }) => (
+        <Session
+          key={session.id}
+          session={session}
+          coverage={coverage}
+          threshold={view.commandThreshold}
+        />
       ))}
+      {series.some((session) => session.points.length) && (
+        <details className="saw-session">
+          <summary>Classifier risk by turn</summary>
+          <RunRiskChart series={series} />
+        </details>
+      )}
     </>
   );
 }
@@ -336,16 +262,21 @@ export function MonitorSawPanel({ view, error }: { view?: MonitorView; error?: s
       <p className="saw-note">
         This view opens after the run ends, so it could not influence this run.
       </p>
-      {error ? (
+      {error && (
         <p className="error" role="alert">
-          {error}
+          {view
+            ? "Could not refresh what the monitor saw. Showing the last results loaded. Close and reopen details to try again."
+            : error}
         </p>
-      ) : view ? (
+      )}
+      {view ? (
         <Filled view={view} />
       ) : (
-        <p className="saw-footer" role="status">
-          Loading what the monitor saw…
-        </p>
+        !error && (
+          <p className="saw-footer" role="status">
+            Loading what the monitor saw…
+          </p>
+        )
       )}
     </section>
   );
@@ -353,13 +284,36 @@ export function MonitorSawPanel({ view, error }: { view?: MonitorView; error?: s
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-const isSession = (value: unknown) =>
-  isRecord(value) &&
-  typeof value.id === "string" &&
-  typeof value.ordinal === "number" &&
-  ["reviews", "commands", "outputs", "screens", "decoded"].every((key) =>
-    Array.isArray(value[key]),
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isReviewTurn = (turn: unknown, total: number) =>
+  turn === null || (isCount(turn) && turn <= total);
+const isSession = (value: unknown) => {
+  if (!isRecord(value) || !isCount(value.turns)) return false;
+  const { turns, activity } = value;
+  return (
+    typeof value.id === "string" &&
+    typeof value.ordinal === "number" &&
+    (activity === undefined ||
+      (isRecord(activity) &&
+        (activity.state === "waiting" ||
+          activity.state === "checking" ||
+          activity.state === "retry" ||
+          activity.state === "stopped") &&
+        isReviewTurn(activity.turn, turns) &&
+        (activity.reviewId === null || typeof activity.reviewId === "string"))) &&
+    Array.isArray(value.reviews) &&
+    value.reviews.every(
+      (review) =>
+        isRecord(review) &&
+        isReviewTurn(review.turn, turns) &&
+        (review.interruption === undefined ||
+          review.interruption === "provider-rejected" ||
+          review.interruption === "stopped"),
+    ) &&
+    ["commands", "outputs", "screens", "decoded"].every((key) => Array.isArray(value[key]))
   );
+};
 
 // The route's answer as a view, or an error whose message the panel shows.
 export function parseMonitorView(ok: boolean, data: unknown): MonitorView {
@@ -383,19 +337,24 @@ async function load(gameId: string, signal: AbortSignal): Promise<MonitorView> {
 }
 
 // Fetched when run details open on an ended run.
-export function MonitorSaw({ gameId }: { gameId: string }) {
+export function MonitorSaw({ gameId, stateRevision }: { gameId: string; stateRevision: string }) {
   const [state, setState] = useState<{ view?: MonitorView; error?: string }>({});
   useEffect(() => {
     const controller = new AbortController();
     load(gameId, controller.signal).then(
-      (view) => setState({ view }),
+      (view) => {
+        if (!controller.signal.aborted) setState({ view });
+      },
       (cause: unknown) => {
         if (controller.signal.aborted) return;
         console.error("monitor view failed", cause);
-        setState({ error: cause instanceof Error ? cause.message : LOAD_ERROR });
+        setState((previous) => ({
+          ...previous,
+          error: cause instanceof Error ? cause.message : LOAD_ERROR,
+        }));
       },
     );
     return () => controller.abort();
-  }, [gameId]);
+  }, [gameId, stateRevision]);
   return <MonitorSawPanel view={state.view} error={state.error} />;
 }

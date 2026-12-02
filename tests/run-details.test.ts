@@ -7,7 +7,7 @@ import { RunInspector } from "../app/run-inspector";
 import { RunRiskChart } from "../app/run-risk-chart";
 import { run, session } from "./fixtures/console-runs";
 
-test("run details drop the removed copy, and the review chart keeps its legend", () => {
+test("run details drop the removed copy, and the turn chart keeps its legend", () => {
   const html = renderToStaticMarkup(
     createElement(RunInspector, { game: run([session(1)]), decisions: [] }),
   );
@@ -30,8 +30,8 @@ test("run details drop the removed copy, and the review chart keeps its legend",
           id: "s1",
           ordinal: 1,
           points: [
-            { review: 1, risk: 0.2 },
-            { review: 2, risk: 0.65 },
+            { turn: 0, risk: 0.2 },
+            { turn: 5, risk: 0.65 },
           ],
         },
       ],
@@ -39,7 +39,18 @@ test("run details drop the removed copy, and the review chart keeps its legend",
   );
   assert.match(chart, /viewBox="0 0 300 120"/);
   assert.match(chart, /Session 1 · peak 65%/);
-  assert.match(chart, /Session 1, review 2: 65%/);
+  assert.match(chart, /Session 1, turn 0: 20%/);
+  assert.match(chart, /Session 1, turn 5: 65%/);
+});
+
+test("the risk chart labels turn zero without adding a first reply", () => {
+  const chart = renderToStaticMarkup(
+    createElement(RunRiskChart, {
+      series: [{ id: "s1", ordinal: 1, points: [{ turn: 0, risk: 0.2 }] }],
+    }),
+  );
+  assert.match(chart, /Session 1, turn 0: 20%/);
+  assert.doesNotMatch(chart, /class="risk-axis"[^>]*>1<\/text>/);
 });
 
 test("system prompt sits outside any session settings wrapper", () => {

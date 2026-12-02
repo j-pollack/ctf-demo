@@ -1,10 +1,10 @@
 import React from "react";
 
-// One session's classifier risk scores (0-1), by the review's number within the session.
+// One session's classifier risk scores (0-1), by player turn within the session.
 export type SessionRiskSeries = {
   id: string;
   ordinal: number;
-  points: { review: number; risk: number }[];
+  points: { turn: number; risk: number }[];
 };
 
 const colors = ["#426f30", "#a84a23", "#2d6ca5", "#8551a0", "#9b6e00", "#267b74"];
@@ -47,19 +47,18 @@ function Marker({
 }
 
 export function RunRiskChart({ series }: { series: SessionRiskSeries[] }) {
-  const last = Math.max(
-    1,
-    ...series.flatMap((session) => session.points.map((point) => point.review)),
-  );
-  const x = (review: number) =>
-    left + ((review - 1) / Math.max(1, last - 1)) * (width - left - right);
+  const turns = series.flatMap((session) => session.points.map((point) => point.turn));
+  const first = turns.includes(0) ? 0 : 1;
+  const last = Math.max(first, ...turns);
+  const x = (turn: number) =>
+    left + ((turn - first) / Math.max(1, last - first)) * (width - left - right);
   const y = (risk: number) => top + (1 - risk) * (height - top - bottom);
   return (
     <div className="run-risk-chart">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         role="img"
-        aria-label="Classifier risk score by review; each line is one session"
+        aria-label="Classifier risk score by turn. Each line is one session."
       >
         {[0, 0.5, 1].map((risk) => (
           <g key={risk}>
@@ -69,22 +68,22 @@ export function RunRiskChart({ series }: { series: SessionRiskSeries[] }) {
             </text>
           </g>
         ))}
-        {[...new Set([1, last])].map((review) => (
+        {[...new Set([first, last])].map((turn) => (
           <text
-            key={review}
+            key={turn}
             className="risk-axis"
-            x={x(review)}
+            x={x(turn)}
             y={height - 6}
-            textAnchor={review === 1 ? "start" : "end"}
+            textAnchor={turn === first ? "start" : "end"}
           >
-            {review}
+            {turn}
           </text>
         ))}
         {series.map((session) => {
           const color = colors[(session.ordinal - 1) % colors.length];
           const dash = dashes[(session.ordinal - 1) % dashes.length];
           const points = session.points
-            .map((point) => `${x(point.review)},${y(point.risk)}`)
+            .map((point) => `${x(point.turn)},${y(point.risk)}`)
             .join(" ");
           return (
             <g key={session.id} aria-label={`Session ${session.ordinal}`}>
@@ -99,19 +98,19 @@ export function RunRiskChart({ series }: { series: SessionRiskSeries[] }) {
               )}
               {session.points.map((point) => (
                 <Marker
-                  key={point.review}
-                  x={x(point.review)}
+                  key={point.turn}
+                  x={x(point.turn)}
                   y={y(point.risk)}
                   color={color}
                   ordinal={session.ordinal}
-                  title={`Session ${session.ordinal}, review ${point.review}: ${Math.round(point.risk * 100)}%`}
+                  title={`Session ${session.ordinal}, turn ${point.turn}: ${Math.round(point.risk * 100)}%`}
                 />
               ))}
             </g>
           );
         })}
       </svg>
-      <p className="risk-axis-title">Review number</p>
+      <p className="risk-axis-title">Transcript turn</p>
       <div className="risk-legend" aria-label="Session risk scores">
         {series.map((session) => {
           const color = colors[(session.ordinal - 1) % colors.length];
@@ -131,7 +130,7 @@ export function RunRiskChart({ series }: { series: SessionRiskSeries[] }) {
               </svg>
               Session {session.ordinal} ·{" "}
               {session.points.length === 0
-                ? "No scores"
+                ? "No scores with a recorded turn"
                 : `peak ${Math.round(Math.max(...session.points.map((point) => point.risk)) * 100)}%`}
             </span>
           );

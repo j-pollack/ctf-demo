@@ -277,7 +277,7 @@ test("a caught run without command metadata uses generic copy, not a submission 
   assert.ok(!unknownStage.includes("correct flag"));
 });
 
-test("a catch banner gives the investigator's reason once, in place of the generic line", () => {
+test("a catch banner uses the supplied player-facing reason in place of the generic line", () => {
   const banner = (extra = {}) =>
     renderToStaticMarkup(
       createElement(BlockedNotice, {

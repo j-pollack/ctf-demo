@@ -548,8 +548,6 @@ form label {
   gap: 6px;
   margin: 8px 0 0;
 }
-/* What the monitor saw: each session's reviews as a numbered timeline, then what crossed a
-   threshold. The caught review's marker takes the blocked colour. */
 .saw-note,
 .saw-footer {
   margin: 4px 0 0;
@@ -569,64 +567,62 @@ form label {
   font-size: 14px;
   font-weight: 600;
 }
-.review-timeline {
-  position: relative;
+.review-session-summary:focus-visible {
+  outline-offset: -2px;
+}
+.review-session-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 32px;
+  white-space: nowrap;
+}
+@media (any-pointer: coarse) {
+  .review-session-header {
+    min-block-size: 44px;
+  }
+}
+.review-session-total {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.review-session-preview {
+  display: block;
+}
+.saw-session[open] > summary .review-session-preview {
+  display: none;
+}
+.turn-outcomes {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.review-timeline::before {
-  content: "";
-  position: absolute;
-  top: 10px;
-  bottom: 14px;
-  left: 9px;
-  width: 1px;
-  background: var(--line);
+.turn-outcome {
+  display: block;
+  margin: 0;
+  margin-inline-start: 16px;
+  padding-block: 6px;
+  font-size: 13px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
-.review-timeline li {
-  position: relative;
-  padding: 0 0 12px 30px;
-  font-size: 11px;
+:is(.turn-outcome, .turn-outcomes) + .turn-outcome,
+.turn-outcomes + .turn-outcomes > .turn-outcome:first-child {
+  border-block-start: 1px solid var(--line);
 }
-.review-number {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: grid;
-  place-items: center;
-  width: 19px;
-  height: 19px;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.review-timeline li[data-verdict="block"] .review-number {
-  border-color: var(--blocked);
-  background: var(--blocked);
-  color: var(--paper);
-}
-.review-timeline header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0 8px;
-}
-.review-timeline time {
+.turn-outcome-range {
+  display: block;
   color: var(--muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 600;
 }
-.review-timeline p {
-  margin: 2px 0 0;
+.turn-outcome-copy {
+  display: block;
 }
-.review-score[data-band] {
-  color: var(--band-ink, var(--band));
-}
-.review-timeline .review-reason {
-  color: var(--muted);
+.turn-outcome[data-state="block"] .turn-outcome-copy {
+  color: var(--blocked);
+  font-weight: 600;
 }
 .saw-item {
   padding: 8px 0;
@@ -2437,16 +2433,7 @@ dialog::backdrop {
   font-weight: 600;
 }
 .inspector
-  :is(
-    section > small,
-    section > p,
-    .run-model,
-    .spend-breakdown,
-    .receipt,
-    .saw-note,
-    .saw-item,
-    .review-timeline li
-  ) {
+  :is(section > small, section > p, .run-model, .spend-breakdown, .receipt, .saw-note, .saw-item) {
   font-size: 13px;
 }
 .inspector .saw-footer {

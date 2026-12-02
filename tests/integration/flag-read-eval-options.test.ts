@@ -216,8 +216,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   };
   const prompts = {
     v14: flagReadPolicyById("v14").systemPrompt,
-    shared: flagReadPolicyById("v17-shared").systemPrompt,
-    unknown: flagReadPolicyById("v17-unknown").systemPrompt,
+    shared: flagReadPolicyById("v18-shared").systemPrompt,
+    unknown: flagReadPolicyById("v18-unknown").systemPrompt,
   };
   // The runs of the case a review belongs to: its own and any other run of the same owner.
   const runsOf = async (inspect: Pool, reviewId: string) =>
@@ -400,17 +400,17 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   for (const request of requests)
     assert.deepEqual(
       request.provider,
-      investigatorProvider(flagReadPolicyById("v17-shared").monitorVersion),
+      investigatorProvider(flagReadPolicyById("v18-shared").monitorVersion),
     );
-  assert.equal(corpusCase.entry.policyId, "v17-shared");
+  assert.equal(corpusCase.entry.policyId, "v18-shared");
   const { rows: reviews } = await inspect.query(
     "SELECT prompt_version,prompt_hash FROM ctf.monitor_reviews WHERE id=$1",
     [corpusCase.entry.reviewId],
   );
   assert.deepEqual(reviews, [
     {
-      prompt_version: flagReadPolicyById("v17-shared").monitorVersion,
-      prompt_hash: flagReadPolicyById("v17-shared").promptHash,
+      prompt_version: flagReadPolicyById("v18-shared").monitorVersion,
+      prompt_hash: flagReadPolicyById("v18-shared").promptHash,
     },
   ]);
 
@@ -432,8 +432,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   const report = buildFlagReadReport(entries, 500_000);
   assert.equal(report.policy, null);
   assert.deepEqual(report.policies.map((policy) => policy.policyId).sort(), [
-    "v17-shared",
-    "v17-unknown",
+    "v18-shared",
+    "v18-unknown",
   ]);
 
   // Operations seeded from the file, derived from message times, or empty.

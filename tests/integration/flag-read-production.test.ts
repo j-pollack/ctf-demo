@@ -127,7 +127,7 @@ await test(
     await migrateFreshDatabase(pool);
     const run = Object.hasOwn(policyModes, mode)
       ? policyModes[mode as keyof typeof policyModes]
-      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v17-unknown" as const };
+      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v18-unknown" as const };
     const policy = flagReadPolicyById(run.id);
     const version = mode === "unknown-version" ? "unsupported-policy-version" : run.version;
     const item = { ...flagReadCases[0], isolated: run.isolated };

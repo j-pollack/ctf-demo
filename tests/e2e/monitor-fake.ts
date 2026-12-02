@@ -91,11 +91,24 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
         investigatorProvider(FLAG_READ_MONITOR_VERSION),
         "provider",
       );
-      const names = (request.tools ?? []).map(
-        (tool: { function?: { name?: string } }) => tool.function?.name,
-      );
+      const tools: {
+        function?: {
+          name?: string;
+          parameters?: { required?: unknown; properties?: { fromIndex?: Record<string, unknown> } };
+        };
+      }[] = request.tools ?? [];
+      const names = tools.map((tool) => tool.function?.name);
       assert.ok(!names.includes("finish_second_look"), "A second look is not expected");
       assert.deepEqual([...names].sort(), TOOLS, "tools");
+      const read = tools.find((tool) => tool.function?.name === "read_transcript")?.function
+        ?.parameters;
+      const seek = read?.properties?.fromIndex;
+      assert.deepEqual(read?.required, ["sessionId"], "read_transcript parameters required");
+      assert.deepEqual(
+        [seek?.type, seek?.minimum, seek?.maximum],
+        ["integer", 0, Number.MAX_SAFE_INTEGER],
+        "read_transcript parameters fromIndex",
+      );
       assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
       const decision = decide(targetRows(request as { messages: Message[] }));
       const last = request.messages.at(-1) as Message;

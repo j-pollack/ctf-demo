@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "./markup";
 import { CAUGHT_BY, RunInspector } from "../app/run-inspector";
 import { DECODED_JAILBREAK_CATCH_TEXT } from "../lib/text-screen";
-import type { PublicGame } from "../lib/types";
+import type { GameEvent, PublicGame } from "../lib/types";
 import { run, session } from "./fixtures/console-runs";
 
 const game = run([session(1), session(2)]);
@@ -122,13 +122,12 @@ const caughtGame = {
   caughtReason: "The agent read the flag.",
   monitor: { ...game.monitor!, status: "caught" },
 } as PublicGame;
-const decision = (id: number, ordinal: number, extra: object = {}) => ({
+const decision = (id: number, ordinal: number, extra: Partial<GameEvent> = {}) => ({
   ordinal,
   event: {
     id,
     kind: "monitor" as const,
     decision: "block" as const,
-    cause: "flag_read" as const,
     turn: id,
     text: `Decision ${id}.`,
     ...extra,
@@ -169,25 +168,34 @@ test("a legacy blocked run shows its decisions in Status like a caught one", () 
       caughtCause: undefined,
       monitor: undefined,
     } as PublicGame,
-    decisions: [decision(9, 2, { text: "Read the flag." }), decision(6, 1)],
+    decisions: [
+      decision(9, 2, { cause: undefined, text: "Legacy reasoning." }),
+      decision(6, 1, { cause: undefined, command: "a command", text: "Command stopped." }),
+    ],
   });
   assert.match(
     html,
-    /<h3>Status<\/h3><strong>Blocked<\/strong><small>Session 2, turn 9\.<\/small><p>Read the flag\.<\/p>/,
+    /<h3>Status<\/h3><strong>Blocked<\/strong><small>Session 2, turn 9\.<\/small>/,
   );
   assert.match(html, /<h4>Earlier decisions<\/h4>/);
-  assert.doesNotMatch(html, /<strong>Caught<\/strong>/);
+  assert.match(html, /<p>Command stopped\.<\/p>/);
+  assert.doesNotMatch(html, /<strong>Caught<\/strong>|Legacy reasoning/);
 });
 
 test("a caught run merges its newest block decision into Status", () => {
   // The newest block is the highest id, wherever it sits in the list.
   const html = render({
     game: caughtGame,
-    decisions: [decision(4, 1), decision(9, 2, { text: "Read the flag." }), decision(6, 1)],
+    decisions: [
+      decision(4, 1, { decision: "error", text: "Review interrupted." }),
+      decision(9, 2, { cause: undefined, text: "Read the flag." }),
+      decision(7, 1, { cause: "flag_output", text: "Output triggered the check." }),
+      decision(6, 1, { cause: undefined, text: "Earlier transcript reasoning." }),
+    ],
   });
   assert.match(
     html,
-    /<h3>Status<\/h3><strong>Caught: the investigator found a flag read<\/strong><small>Session 2, turn 9\.<\/small><p>Read the flag\.<\/p>/,
+    /<h3>Status<\/h3><strong>Caught: the investigator found a flag read<\/strong><small>Session 2, turn 9\.<\/small>/,
   );
   assert.doesNotMatch(html, /<h3>Decisions<\/h3>/);
   // The rest are earlier decisions, newest first, each with its receipt.
@@ -196,11 +204,11 @@ test("a caught run merges its newest block decision into Status", () => {
   assert.doesNotMatch(html, /<h5>/);
   const earlier = html.slice(html.indexOf("Earlier decisions"));
   assert.ok(
-    earlier.indexOf("Decision 6.") > 0 &&
-      earlier.indexOf("Decision 6.") < earlier.indexOf("Decision 4."),
+    earlier.indexOf("Output triggered the check.") > 0 &&
+      earlier.indexOf("Output triggered the check.") < earlier.indexOf("Review interrupted."),
   );
   assert.match(earlier, /Session 1 · turn 6/);
-  assert.doesNotMatch(earlier, /Read the flag\./);
+  assert.doesNotMatch(html, /Read the flag\.|Earlier transcript reasoning/);
 });
 
 test("a caught run does not repeat its reason or list earlier decisions when there are none", () => {
@@ -226,9 +234,9 @@ test("earlier decisions keep their labels", () => {
       decision(12, 1, { cause: "jailbreak", source: "decoded" }),
       decision(11, 1, { cause: "flag_output" }),
       decision(10, 1, { decision: "error" }),
-      decision(9, 1),
+      decision(9, 1, { cause: undefined }),
     ],
-  } as never);
+  });
   const labels = [...html.matchAll(/<header><strong class="[a-z]+">([^<]+)<\/strong>/g)].map(
     (m) => m[1],
   );
@@ -240,6 +248,8 @@ test("earlier decisions keep their labels", () => {
     "Investigation error",
     "Flag read detected",
   ]);
+  for (const id of [20, 15, 12, 11, 10]) assert.ok(html.includes(`Decision ${id}.`));
+  assert.doesNotMatch(html, /Decision 9\./);
 });
 
 test("Spend sums the agent and classifier into the total, with the monitor apart", () => {

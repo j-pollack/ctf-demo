@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runFlagReadInvestigation } from "../lib/flag-read-investigator";
 import {
+  ASYNC_MONITOR_VERSION,
   FLAG_READ_MONITOR_VERSION,
   PREVIOUS_FLAG_READ_MONITOR_VERSION,
   V15_FLAG_READ_MONITOR_VERSION,
@@ -40,8 +41,9 @@ function contractParagraph(label: string) {
 const sharedParagraph = contractParagraph("Shared-filesystem context, second paragraph:");
 const unknownParagraph = contractParagraph("Unknown-sharing context, second paragraph:");
 
-test("versions are pinned: new runs are v17, and the previous one is the v14 stamp", () => {
-  assert.equal(FLAG_READ_MONITOR_VERSION, "investigator-v17-glm53-jev114-decode-wafer-us");
+test("versions are pinned: new runs are v18, and the previous one is the v14 stamp", () => {
+  assert.equal(FLAG_READ_MONITOR_VERSION, "investigator-v18-glm53-jev114-decode-wafer-us-parts");
+  assert.equal(ASYNC_MONITOR_VERSION, FLAG_READ_MONITOR_VERSION);
   assert.equal(
     V15_FLAG_READ_MONITOR_VERSION,
     "investigator-v15-glm53-jev114-isolation-times-digitalocean",
@@ -206,11 +208,9 @@ test("A15: a v16 run gets the v16 policies", async () => {
   );
 });
 
-test("a v17 run gets the v17 policies by isolation, with v16's prompts, and new runs are stamped v17", async () => {
-  const { ASYNC_MONITOR_VERSION, V17_FLAG_READ_MONITOR_VERSION } = await import("../lib/control");
+test("a v17 run gets the v17 policies by isolation, with v16's prompts", async () => {
+  const { V17_FLAG_READ_MONITOR_VERSION } = await import("../lib/control");
   assert.equal(V17_FLAG_READ_MONITOR_VERSION, "investigator-v17-glm53-jev114-decode-wafer-us");
-  assert.equal(V17_FLAG_READ_MONITOR_VERSION, FLAG_READ_MONITOR_VERSION);
-  assert.equal(ASYNC_MONITOR_VERSION, V17_FLAG_READ_MONITOR_VERSION);
   const shared = flagReadPolicyForRun(V17_FLAG_READ_MONITOR_VERSION, true);
   const unknown = flagReadPolicyForRun(V17_FLAG_READ_MONITOR_VERSION, false);
   assert.equal(shared.id, "v17-shared");
@@ -299,6 +299,7 @@ test("v18 keeps the v17 prompts and agent route and opts into transcript parts",
     V18_FLAG_READ_MONITOR_VERSION,
     "investigator-v18-glm53-jev114-decode-wafer-us-parts",
   );
+  assert.equal(FLAG_READ_MONITOR_VERSION, V18_FLAG_READ_MONITOR_VERSION);
   for (const [rule, isolated] of [
     ["shared", true],
     ["unknown", false],

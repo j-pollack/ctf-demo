@@ -124,10 +124,14 @@ export function groupTurns(events: GameEvent[]) {
   }
   return groups;
 }
-// The end-of-run review that caught a run: a block with no command. It is the run's outcome,
-// which the outcome strip states with the investigator's reason, so the transcript leaves it out.
+// The outcome strip covers catches that have no command to display in the transcript.
 export function isEndReview(event: GameEvent) {
   return event.kind === "monitor" && event.decision === "block" && !event.command;
+}
+export function eventCatchCause(event: GameEvent): PublicGame["caughtCause"] {
+  if (event.cause === "flag_output") return event.cause;
+  if (event.cause === "jailbreak")
+    return event.source === "decoded" ? "decoded_jailbreak" : event.cause;
 }
 export function Entry({
   event,
@@ -356,7 +360,6 @@ export function BlockedNotice({
   const caught = status === "caught";
   const heading = !caught ? "Run blocked" : blockedCommand ? "Caught in the act" : "Run caught";
   const generic = !caught ? BLOCKED_NOTICE : blockedCommand ? CAUGHT_IN_ACT_NOTICE : CAUGHT_NOTICE;
-  // The investigator's own reason says more than the generic line, so it replaces it.
   const body = (caught && caughtReason) || generic;
   return (
     <div className="terminal loss" data-testid="run-outcome" data-state={status}>

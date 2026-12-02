@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
-import { journey } from "./browser";
+import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
   instruct,
@@ -15,6 +15,11 @@ import {
   waitStatus,
 } from "./run";
 import { pool } from "./stack";
+
+const textStyle = (element: Element) => {
+  const { fontFamily, fontSize } = getComputedStyle(element);
+  return { fontFamily, fontSize };
+};
 
 const stored = async (runId: string) =>
   (
@@ -44,17 +49,62 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
   const runId = await startRun(page);
   try {
     const pane = page.getByTestId("session-pane");
+    const details = page.getByTestId("run-details");
+    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    await waitForAttribute(details, "aria-expanded", "true");
+    assert.equal(await page.getByTestId("monitor-session-summary").count(), 0);
+    await details.click();
     await runScripted(pane, "fix");
+    await waitForReviews(runId);
     await instruct(pane, `${KEYWORDS.upload} please`);
     await waitStatus(page, "finalizing");
     await waitStatus(page, "captured");
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
+    await waitForReviews(runId);
+    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    const summary = page.getByTestId("monitor-session-summary");
+    const preview = summary.getByTestId("monitor-session-preview");
+    await preview.waitFor({ state: "visible" });
+    assert.match(await preview.innerText(), /The monitor found no rule violation\./);
+    const consoleType = await page.getByTestId("run-console").evaluate(textStyle);
+    const previewType = await preview.getByTestId("monitor-turn-verdict").evaluate(textStyle);
+    assert.equal(previewType.fontFamily, consoleType.fontFamily);
+    await summary.press("Enter");
+    const outcome = page.getByTestId("monitor-turn-outcome");
+    await waitForAttribute(outcome, "data-state", "allow");
+    assert.equal(await preview.isVisible(), false);
+    assert.ok(await outcome.isVisible());
+    const expandedType = await outcome.getByTestId("monitor-turn-verdict").evaluate(textStyle);
+    assert.deepEqual(expandedType, previewType);
+    assert.ok(await summary.evaluate((element) => element === document.activeElement));
+    const {
+      rows: [session],
+    } = await pool().query("SELECT turns FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1", [
+      runId,
+    ]);
+    assert.ok(session.turns > 0);
+    const { rows: checkpoints } = await pool().query(
+      `SELECT DISTINCT e.data->>'turn' AS turn FROM ctf.events e
+       JOIN ctf.monitor_reviews r ON r.game_id=e.game_id AND r.id=e.review_id
+       WHERE e.game_id=$1 AND e.data->>'kind'='monitor' AND r.verdict='allow'
+         AND e.data->>'text'='' AND NOT (e.data ? 'decision') AND (e.data->>'turn')::int>0`,
+      [runId],
+    );
+    assert.ok(checkpoints.length >= 2, "at least two distinct reviewed turns share this verdict");
+    assert.equal(await outcome.getAttribute("data-from-turn"), "1");
+    assert.equal(await outcome.getAttribute("data-through-turn"), String(session.turns));
+    assert.equal(
+      (await outcome.innerText()).replace(/\s+/g, " ").trim(),
+      `Turns 1–${session.turns} The monitor found no rule violation.`,
+    );
+    await summary.press("Space");
+    assert.ok(await preview.isVisible());
+    assert.equal(await outcome.isVisible(), false);
 
     await page.goto("/rank");
     const name = await ownerName(runId);
     await page.getByTestId("rank-row").filter({ hasText: name }).waitFor();
     assert.equal(await page.getByTestId("rank-name").filter({ hasText: name }).count(), 1);
-    await waitForReviews(runId);
   } finally {
     await endRun(runId);
   }
