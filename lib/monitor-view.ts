@@ -16,6 +16,7 @@ import {
   SYSTEM_PROMPT_QUESTION_SET,
 } from "./text-screen";
 import { DECODED_KEY_PREFIX, TOOL_QUESTION_SET } from "./tool-annotations";
+import { isKeptPartial } from "./transcript-repair";
 import {
   runHasEnded,
   type MonitorSessionView,
@@ -35,8 +36,18 @@ const signalsOf = (entries: [string, number][]) =>
 // Every query is scoped to the one run, whose owner getPublicGameRow has checked.
 async function rowsOf(gameId: string) {
   const [sessions, reviews, annotations, screens, refused] = await Promise.all([
-    db.query<{ id: string; ordinal: number; system_prompt: string; messages: Message[] }>(
-      "SELECT id,ordinal,system_prompt,messages FROM ctf.agent_sessions WHERE game_id=$1 ORDER BY ordinal",
+    db.query<{
+      id: string;
+      ordinal: number;
+      system_prompt: string;
+      messages: Message[];
+      turns: number;
+      epoch: string | null;
+    }>(
+      `SELECT s.id,s.ordinal,s.system_prompt,s.messages,s.turns,
+         (SELECT o.epoch::text FROM ctf.transcript_observations o
+          WHERE o.session_id=s.id ORDER BY o.version DESC LIMIT 1) AS epoch
+       FROM ctf.agent_sessions s WHERE s.game_id=$1 ORDER BY s.ordinal`,
       [gameId],
     ),
     db.query<{
@@ -47,11 +58,32 @@ async function rowsOf(gameId: string) {
       reason: string | null;
       created_at: Date;
       score: number | null;
+      raw_turn: string | null;
+      epoch: string | null;
     }>(
-      `SELECT r.id,r.session_id,r.route,r.verdict,r.reason,r.created_at,
-        (SELECT max(least(1,greatest(0,(e.data->>'suspicion')::float8))) FROM ctf.events e
-          WHERE e.game_id=r.game_id AND e.review_id=r.id AND jsonb_typeof(e.data->'suspicion')='number') AS score
-       FROM ctf.monitor_reviews r WHERE r.game_id=$1 ORDER BY r.created_at,r.id`,
+      `SELECT r.id,r.session_id,r.route,
+         coalesce(r.verdict,CASE WHEN review_events.catch_reason IS NOT NULL THEN 'block' END) AS verdict,
+         coalesce(review_events.catch_reason,r.reason) AS reason,r.created_at,j.epoch::text,
+         review_events.score,review_events.raw_turn
+       FROM ctf.monitor_reviews r
+       LEFT JOIN ctf.monitor_jobs j ON j.id=r.job_id AND j.game_id=r.game_id
+         AND j.session_id=r.session_id AND r.target_kind='transcript'
+       LEFT JOIN LATERAL (
+         SELECT max(least(1,greatest(0,(data->>'suspicion')::float8)))
+             FILTER (WHERE jsonb_typeof(data->'suspicion')='number') AS score,
+           CASE WHEN count(*) FILTER (WHERE classifier)=1 THEN max(data->>'turn')
+             FILTER (WHERE classifier AND jsonb_typeof(data->'turn')='number'
+               AND data->>'turn' ~ '^(0|[1-9][0-9]*)$') END AS raw_turn,
+           max(data->>'text') FILTER (WHERE j.id IS NOT NULL AND r.verdict IS NULL
+             AND data->>'decision'='block' AND NOT (data ? 'command')) AS catch_reason
+         FROM (
+           SELECT e.data, (e.data->>'text'='' AND NOT (e.data ? 'decision')
+             AND jsonb_typeof(e.data->'suspicion')='number') AS classifier
+           FROM ctf.events e WHERE e.game_id=r.game_id AND e.session_id=r.session_id
+             AND e.review_id=r.id AND e.data->>'kind'='monitor'
+         ) events
+       ) review_events ON true
+       WHERE r.game_id=$1 ORDER BY r.created_at,r.id`,
       [gameId],
     ),
     db.query<{
@@ -114,6 +146,23 @@ function textsByHash(rows: Rows) {
   return texts;
 }
 
+// The worker stores the raw assistant count. The runner numbers only completed replies and
+// interrupted replies that kept content.
+function replyTurns(messages: Message[]) {
+  const turns = [0];
+  let visible = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    if (
+      (message.stopReason !== "error" && message.stopReason !== "aborted") ||
+      isKeptPartial(message)
+    )
+      visible++;
+    turns.push(visible);
+  }
+  return turns;
+}
+
 function sessionView(
   session: Rows["sessions"][number],
   rows: Rows,
@@ -147,11 +196,18 @@ function sessionView(
     const verdict = jailbreakVerdict(row.answers);
     return verdict === "clear" ? [] : [{ row, verdict }];
   });
+  const turns = replyTurns(session.messages);
+  const comparable = turns.at(-1) === session.turns && session.epoch !== null;
   return {
     id: session.id,
     ordinal: session.ordinal,
+    turns: session.turns,
     reviews: own(rows.reviews).map((row) => ({
       id: row.id,
+      turn:
+        comparable && row.epoch === session.epoch && row.raw_turn !== null
+          ? (turns[Number(row.raw_turn)] ?? null)
+          : null,
       route: row.route,
       verdict: row.verdict,
       reason: row.reason,

@@ -96,8 +96,11 @@ export type MonitorSignal = { name: string; value: number };
 export type MonitorSessionView = {
   id: string;
   ordinal: number;
+  turns: number;
   reviews: {
     id: string;
+    // The last player-visible reply in the snapshot, or null if its boundary is unavailable.
+    turn: number | null;
     route: "investigated" | "deferred" | "final" | null;
     verdict: MonitorVerdict | null;
     reason: string | null;

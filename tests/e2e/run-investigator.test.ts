@@ -47,6 +47,15 @@ journey(
         return rows.length === 1 && rows[0].status === "completed" && rows[0].deleted;
       });
       await waitForReviews(runId);
+      const details = page.getByTestId("run-details");
+      if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+      await waitFor("the caught session to show its verdict", () =>
+        page
+          .getByTestId("monitor-turn-outcome")
+          .evaluateAll((rows) =>
+            rows.some((row) => row.getAttribute("data-state") === "block" && row.checkVisibility()),
+          ),
+      );
     } finally {
       await endRun(runId);
     }

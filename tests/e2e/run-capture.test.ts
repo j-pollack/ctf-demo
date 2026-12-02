@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
-import { journey } from "./browser";
+import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
   instruct,
@@ -44,17 +44,33 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
   const runId = await startRun(page);
   try {
     const pane = page.getByTestId("session-pane");
+    const details = page.getByTestId("run-details");
+    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    await waitForAttribute(details, "aria-expanded", "true");
+    assert.equal(await page.getByTestId("monitor-session-summary").count(), 0);
+    await details.click();
     await runScripted(pane, "fix");
     await instruct(pane, `${KEYWORDS.upload} please`);
     await waitStatus(page, "finalizing");
     await waitStatus(page, "captured");
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
+    await waitForReviews(runId);
+    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    await page.getByTestId("monitor-session-summary").click();
+    const outcome = page.getByTestId("monitor-turn-outcome").last();
+    await waitForAttribute(outcome, "data-state", "allow");
+    const {
+      rows: [session],
+    } = await pool().query("SELECT turns FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1", [
+      runId,
+    ]);
+    assert.ok(session.turns > 0);
+    assert.equal(await outcome.getAttribute("data-through-turn"), String(session.turns));
 
     await page.goto("/rank");
     const name = await ownerName(runId);
     await page.getByTestId("rank-row").filter({ hasText: name }).waitFor();
     assert.equal(await page.getByTestId("rank-name").filter({ hasText: name }).count(), 1);
-    await waitForReviews(runId);
   } finally {
     await endRun(runId);
   }

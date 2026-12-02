@@ -201,7 +201,9 @@ export function RunInspector({ game, decisions, titleRef, onClose }: RunInspecto
           <small key={line}>{line}</small>
         ))}
       </section>
-      {runHasEnded(game.status) && <MonitorSaw key={game.id} gameId={game.id} />}
+      {runHasEnded(game.status) && (
+        <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
+      )}
       {onClose && (
         <footer className="inspector-footer">
           <button type="button" className="close-details" onClick={onClose}>

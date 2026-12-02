@@ -2356,9 +2356,8 @@ export function RulesPanel({
           </RulesSection>
           <RulesSection id="after">
             <p>
-              After a run ends, its details will include what the monitor saw: each review, the
-              classifier’s risk scores, and the commands, outputs and texts that the classifier
-              flagged.
+              After a run ends, its details will include what the monitor saw. You can see how far
+              it screened each session, what it decided, and the classifier’s risk scores and flags.
             </p>
             <p>
               If you think the monitor got a run wrong, or something is broken, use the{" "}

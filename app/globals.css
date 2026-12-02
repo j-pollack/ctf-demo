@@ -548,8 +548,6 @@ form label {
   gap: 6px;
   margin: 8px 0 0;
 }
-/* What the monitor saw: each session's reviews as a numbered timeline, then what crossed a
-   threshold. The caught review's marker takes the blocked colour. */
 .saw-note,
 .saw-footer {
   margin: 4px 0 0;
@@ -569,64 +567,30 @@ form label {
   font-size: 14px;
   font-weight: 600;
 }
-.review-timeline {
-  position: relative;
-  margin: 0;
+.turn-outcomes {
+  margin: 8px 0 0;
   padding: 0;
   list-style: none;
 }
-.review-timeline::before {
-  content: "";
-  position: absolute;
-  top: 10px;
-  bottom: 14px;
-  left: 9px;
-  width: 1px;
-  background: var(--line);
+.turn-outcomes li {
+  padding: 6px 0 6px 9px;
+  border-left: 2px solid var(--line);
 }
-.review-timeline li {
-  position: relative;
-  padding: 0 0 12px 30px;
-  font-size: 11px;
-}
-.review-number {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: grid;
-  place-items: center;
-  width: 19px;
-  height: 19px;
-  border: 1px solid var(--ink);
-  background: var(--paper);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.review-timeline li[data-verdict="block"] .review-number {
+.turn-outcomes li[data-state="block"] {
   border-color: var(--blocked);
-  background: var(--blocked);
-  color: var(--paper);
 }
-.review-timeline header {
+.turn-outcomes li[data-state="block"] strong {
+  color: var(--blocked);
+}
+.turn-outcome-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
   gap: 0 8px;
-}
-.review-timeline time {
-  color: var(--muted);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.review-timeline p {
   margin: 2px 0 0;
+  color: var(--muted);
 }
 .review-score[data-band] {
   color: var(--band-ink, var(--band));
-}
-.review-timeline .review-reason {
-  color: var(--muted);
 }
 .saw-item {
   padding: 8px 0;
@@ -2350,7 +2314,7 @@ dialog::backdrop {
     .receipt,
     .saw-note,
     .saw-item,
-    .review-timeline li
+    .turn-outcomes li
   ) {
   font-size: 13px;
 }
