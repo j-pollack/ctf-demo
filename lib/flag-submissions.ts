@@ -134,14 +134,8 @@ export async function promoteHttpSubmission(
     [run.sprite_name],
   );
   if (busy) return "pending";
-  // Enable this writer in production only after older workers that can overwrite the loss drain.
-  const configured = process.env.CTF_V18_END_INCORRECT_UPLOADS;
-  const endIncorrectUploads =
-    configured === undefined ? process.env.VERCEL_ENV !== "production" : configured === "1";
   const endsOnIncorrectUpload =
-    endIncorrectUploads &&
-    !receipt.correct &&
-    run.monitor_version === V18_FLAG_READ_MONITOR_VERSION;
+    !receipt.correct && run.monitor_version === V18_FLAG_READ_MONITOR_VERSION;
   await client.query(
     `UPDATE ctf.games SET status=$2,submitted_flag_correct=$3,
      submitted_session_id=$4,execution_generation=execution_generation+1,

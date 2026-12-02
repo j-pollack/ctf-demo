@@ -434,14 +434,12 @@ test(
     await pool.query("UPDATE ctf.sprite_operations SET status='completed',output='' WHERE id=$1", [
       wrongOperationId,
     ]);
-    process.env.CTF_V18_END_INCORRECT_UPLOADS = "0";
-    t.after(() => delete process.env.CTF_V18_END_INCORRECT_UPLOADS);
     assert.equal(
       await transaction((client) => promoteHttpSubmission(client, wrongGameId)),
-      "promoted",
+      "ended",
     );
     const grading = await wrongRun();
-    assert.equal(grading.status, "finalizing");
+    assert.equal(grading.status, "ended");
     assert.equal(grading.submitted_flag_correct, false);
     assert.ok(grading.promoted_at);
     assert.equal((await post("wrong body", wrongToken)).status, 202);
