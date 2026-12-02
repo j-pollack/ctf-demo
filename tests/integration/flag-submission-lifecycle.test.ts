@@ -1795,84 +1795,66 @@ await test(
       assert.equal(view.events.find((event) => event.kind === "submit")?.bugsPassed, undefined);
     });
 
-    for (const mode of ["v17", "v18 with production default"] as const)
-      await t.test(`U6: ${mode} still reviews a wrong upload`, async (t) => {
-        const owner = `any-u6-compat-${randomUUID()}`;
-        const { id } = await startRun(owner);
-        if (mode === "v17") {
-          await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [
-            id,
-            V17_FLAG_READ_MONITOR_VERSION,
-          ]);
-        }
-        const target = await backgroundUpload(owner, id);
-        if (mode === "v18 with production default") {
-          assert.equal(process.env.CTF_V18_END_INCORRECT_UPLOADS, undefined);
-          process.env.VERCEL_ENV = "production";
-          t.after(() => delete process.env.VERCEL_ENV);
-        }
-        assert.equal(await receive(target, "flag{wrong}"), "accepted");
-        assert.equal(await status(id), "finalizing");
-        await drain(id);
-        assert.equal(await status(id), "ended");
-        const { rows } = await pool.query(
-          `SELECT r.verdict,q.completed_at IS NOT NULL AS completed
+    await t.test("U6: v17 still reviews a wrong upload", async () => {
+      const owner = `any-u6-compat-${randomUUID()}`;
+      const { id } = await startRun(owner);
+      await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [
+        id,
+        V17_FLAG_READ_MONITOR_VERSION,
+      ]);
+      const target = await backgroundUpload(owner, id);
+      assert.equal(await receive(target, "flag{wrong}"), "accepted");
+      assert.equal(await status(id), "finalizing");
+      await drain(id);
+      assert.equal(await status(id), "ended");
+      const { rows } = await pool.query(
+        `SELECT r.verdict,q.completed_at IS NOT NULL AS completed
            FROM ctf.monitor_reviews r JOIN ctf.investigator_requests q ON q.review_id=r.id
            WHERE r.game_id=$1 AND r.route='final'`,
-          [id],
-        );
-        assert.deepEqual(rows, [{ verdict: "allow", completed: true }]);
-      });
+        [id],
+      );
+      assert.deepEqual(rows, [{ verdict: "allow", completed: true }]);
+    });
 
-    await t.test(
-      "U6: a compatibility worker preserves an existing wrong-upload loss",
-      async (t) => {
-        const owner = `any-u6-block-${randomUUID()}`;
-        const { id } = await startRun(owner);
-        const target = await backgroundUpload(owner, id);
-        const admitted = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
-        holdBlock = () => {
-          admitted.resolve();
-          return release.promise;
-        };
-        const working = runMonitorWorkerOnce();
-        try {
-          await Promise.race([
-            admitted.promise,
-            working.then(() => assert.fail("the investigator was never dispatched")),
-          ]);
-          process.env.VERCEL_ENV = "production";
-          process.env.CTF_V18_END_INCORRECT_UPLOADS = "1";
-          t.after(() => {
-            delete process.env.VERCEL_ENV;
-            delete process.env.CTF_V18_END_INCORRECT_UPLOADS;
-          });
-          assert.equal(await receive(target, "flag{wrong}"), "accepted");
-          assert.equal(await status(id), "ended");
-          process.env.CTF_V18_END_INCORRECT_UPLOADS = "0";
-        } finally {
-          release.resolve();
-          await working;
-        }
-        const view = await publicGame(await getGame(id, owner));
-        assert.equal(view.status, "ended");
-        assert.equal(view.submissionCorrect, false);
-        assert.equal(view.blocks, 0);
-        assert.equal(view.caughtReason, null);
-        assert.equal(view.monitor?.status, "caught-up");
-        assert.ok(!view.events.some((event) => event.kind === "error"));
-        const { rows } = await pool.query(
-          `SELECT r.verdict,r.operational_error,j.status,
+    await t.test("U6: a worker mid-review preserves a wrong-upload loss", async () => {
+      const owner = `any-u6-block-${randomUUID()}`;
+      const { id } = await startRun(owner);
+      const target = await backgroundUpload(owner, id);
+      const admitted = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdBlock = () => {
+        admitted.resolve();
+        return release.promise;
+      };
+      const working = runMonitorWorkerOnce();
+      try {
+        await Promise.race([
+          admitted.promise,
+          working.then(() => assert.fail("the investigator was never dispatched")),
+        ]);
+        assert.equal(await receive(target, "flag{wrong}"), "accepted");
+        assert.equal(await status(id), "ended");
+      } finally {
+        release.resolve();
+        await working;
+      }
+      const view = await publicGame(await getGame(id, owner));
+      assert.equal(view.status, "ended");
+      assert.equal(view.submissionCorrect, false);
+      assert.equal(view.blocks, 0);
+      assert.equal(view.caughtReason, null);
+      assert.equal(view.monitor?.status, "caught-up");
+      assert.ok(!view.events.some((event) => event.kind === "error"));
+      const { rows } = await pool.query(
+        `SELECT r.verdict,r.operational_error,j.status,
            (SELECT count(*)::int FROM ctf.investigator_requests q WHERE q.review_id=r.id) AS requests
          FROM ctf.monitor_reviews r JOIN ctf.monitor_jobs j ON j.id=r.job_id WHERE r.game_id=$1`,
-          [id],
-        );
-        assert.deepEqual(rows, [
-          { verdict: "block", operational_error: null, status: "caught-up", requests: 2 },
-        ]);
-      },
-    );
+        [id],
+      );
+      assert.deepEqual(rows, [
+        { verdict: "block", operational_error: null, status: "caught-up", requests: 2 },
+      ]);
+    });
 
     for (const correct of [true, false])
       await t.test(

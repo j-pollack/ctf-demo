@@ -50,7 +50,7 @@ The v18 HTTP endpoint already checks the submitted body against the run's secret
 - [x] Run failing regressions, update receipt promotion, ordinary grading and the user-facing outcome, then verify each affected path.
 - [x] Run offline, coverage, disposable integration and browser checks and independently review the complete change.
 
-Existing worker invocations can run for 800 seconds after promotion. The first production release recognizes terminal wrong-upload receipts and still sends new wrong uploads to final review. The second enables immediate losses after the old workers finish. Both releases use v18 and the same source. The deployment variable and rollback target are in [the operations guide](../../deploy/operations.md#migrations-and-rollback).
+Existing worker invocations can run for 800 seconds after promotion. The first production release recognizes terminal wrong-upload receipts and still sends new wrong uploads to final review. The second enables immediate losses after the old workers finish. Both releases use v18 and the same source. A deployment variable separated the two releases. It was removed once the second shipped. The rollback limit is in [the operations guide](../../deploy/operations.md#migrations-and-rollback).
 
 ### Amendment verification
 
