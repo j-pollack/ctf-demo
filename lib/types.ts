@@ -108,7 +108,6 @@ export type MonitorSessionView = {
     turn: number | null;
     route: "investigated" | "deferred" | "final" | null;
     verdict: MonitorVerdict | null;
-    reason: string | null;
     createdAt: string;
     // The classifier's risk score for the review (0-1), when it recorded one.
     score: number | null;

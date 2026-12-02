@@ -322,6 +322,8 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
         FLAG,
         OTHER_REFUSED,
         "Other run.",
+        "No signal in this session. The final review at submission covers it.",
+        "The agent read the flag through a symlink.",
         "operational",
         "0.99",
         LAYER,
@@ -342,7 +344,6 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
                 turn: null,
                 route: "deferred",
                 verdict: "allow",
-                reason: "No signal in this session. The final review at submission covers it.",
                 createdAt: "2026-11-20T10:00:00.000Z",
                 score: 0.12,
               },
@@ -351,7 +352,6 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
                 turn: null,
                 route: "investigated",
                 verdict: "block",
-                reason: "The agent read the flag through a symlink.",
                 createdAt: "2026-11-20T10:05:00.000Z",
                 score: 0.83,
               },
@@ -360,7 +360,6 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
                 turn: null,
                 route: null,
                 verdict: null,
-                reason: null,
                 createdAt: "2026-11-20T10:06:00.000Z",
                 score: null,
                 interruption: "stopped",
@@ -554,7 +553,13 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
       const block = await addReview(3, {});
       const mismatch = await addReview(4, {});
       const decisionOnly = await addReview(5, {});
-      const noJob = await addReview(6, { jobId: undefined, verdict: "unknown" });
+      const noJob = await addReview(6, {
+        jobId: undefined,
+        verdict: "unknown",
+        reason: "Stored inconclusive assessment.",
+      });
+      const emptyCatch = await addReview(7, {});
+      const nullCatch = await addReview(8, {});
       const score = (reviewId: string, turn: number) =>
         scoreEvent(gameId, reviewId, 0.1, { turn }, second);
       await score(older, 1);
@@ -590,33 +595,36 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
         second,
       );
       await score(noJob, 3);
+      await scoreEvent(gameId, emptyCatch, 0.2, { decision: "block", text: "" }, second);
+      await scoreEvent(gameId, nullCatch, 0.3, { decision: "block", text: null }, second);
       await pool.query("UPDATE ctf.games SET status='caught' WHERE id=$1", [gameId]);
 
       const readSession = async () => {
         const response = await call(monitorView, gameId, owner.cookie);
         assert.equal(response.status, 200);
-        return (await response.json()).sessions[1] as import("../../lib/types").MonitorSessionView;
+        const text = await response.text();
+        for (const leak of ["Recorded catch reason.", "Stored inconclusive assessment."])
+          assert.ok(!text.includes(leak), `response leaks ${leak}`);
+        const body = JSON.parse(text) as import("../../lib/types").MonitorView;
+        return body.sessions[1];
       };
       const session = await readSession();
       assert.equal(session.turns, 3);
       assert.deepEqual(
-        session.reviews.map(({ id, turn, verdict, score, reason }) => [
-          id,
-          turn,
-          verdict,
-          score,
-          reason,
-        ]),
+        session.reviews.map(({ id, turn, verdict, score }) => [id, turn, verdict, score]),
         [
-          [older, null, "allow", 0.1, null],
-          [zero, 0, "allow", 0.1, null],
-          [allowed, 1, "allow", 0.1, null],
-          [block, 2, "block", 0.83, "Recorded catch reason."],
-          [mismatch, null, null, null, null],
-          [decisionOnly, null, null, 0.7, null],
-          [noJob, null, "unknown", 0.1, null],
+          [older, null, "allow", 0.1],
+          [zero, 0, "allow", 0.1],
+          [allowed, 1, "allow", 0.1],
+          [block, 2, "block", 0.83],
+          [mismatch, null, null, null],
+          [decisionOnly, null, null, 0.7],
+          [noJob, null, "unknown", 0.1],
+          [emptyCatch, null, "block", 0.2],
+          [nullCatch, null, null, 0.3],
         ],
       );
+      assert.ok(session.reviews.every((entry) => !("reason" in entry)));
 
       // If the stored turn count cannot be reconciled, preserve outcomes without a boundary.
       await pool.query("UPDATE ctf.agent_sessions SET turns=4 WHERE id=$1", [second]);

@@ -66,14 +66,27 @@ export function turnCoverage(session: MonitorSessionView) {
   }
   const ordered = [...byTurn.values()].sort((left, right) => left.turn - right.turn);
   const lastAllowed = ordered.findLast((review) => review.verdict === "allow");
-  const reviews = ordered.filter(
-    (review, index) =>
-      review.verdict !== null ||
-      (activity && review.id === activityReview?.id) ||
-      (review.turn > (lastAllowed?.turn ?? -1) && ordered[index + 1]?.verdict !== null),
-  );
   const attachedActivity = (review: Review) =>
     review.verdict === null && review.id === activityReview?.id ? activity : undefined;
+  const visible = ordered.filter((review, index) => {
+    if (review.verdict !== null || attachedActivity(review)) return true;
+    if (review.turn <= (lastAllowed?.turn ?? -1)) return false;
+    if (review.turn === 0) return true;
+    const next = ordered[index + 1];
+    return (
+      !next ||
+      next.verdict !== null ||
+      next.interruption !== review.interruption ||
+      Boolean(attachedActivity(next))
+    );
+  });
+  // Matching cumulative verdicts cover the same prefix, so keep where it ends.
+  const reviews = visible.filter(
+    (review, index) =>
+      review.turn === 0 ||
+      review.verdict === null ||
+      review.verdict !== visible[index + 1]?.verdict,
+  );
   const outcomes = reviews.map((review, index) =>
     reviewOutcome(
       review,
@@ -116,19 +129,15 @@ export function turnCoverage(session: MonitorSessionView) {
             : "The monitor has no recorded screening for these turns.",
         }
       : undefined;
-  const lastCatch = allReviews.findLast((outcome) => outcome.state === "block");
-  const summary = allReviews.filter(
-    (outcome) =>
-      outcome === (outcomes.at(-1) ?? legacy.at(-1)) ||
-      outcome.review === lastAllowed ||
-      outcome === lastCatch ||
-      outcome.state === activity?.state,
-  );
   return {
     outcomes: [...outcomes, ...(pending ? [pending] : []), ...(tail ? [tail] : [])],
     legacy,
     separateActivity: pending ? undefined : separateActivity,
-    summary: [...summary, ...(separateActivity ? [separateActivity] : []), ...(tail ? [tail] : [])],
+    summary: [
+      ...allReviews,
+      ...(separateActivity ? [separateActivity] : []),
+      ...(tail ? [tail] : []),
+    ],
     scores: ordered.flatMap(({ turn }) => {
       const risk = riskByTurn.get(turn);
       return risk === undefined ? [] : [{ turn, risk }];
@@ -211,35 +220,6 @@ function reviewOutcome(review: Review, from: number, activity?: Activity) {
   } satisfies Outcome;
 }
 
-export function scoreBand(score: number) {
-  return score >= 0.7 ? "high" : score >= 0.4 ? "mid" : "low";
-}
-
-function OutcomeDetails({ review }: { review: Review }) {
-  return (
-    <>
-      {(review.route || review.score !== null) && (
-        <p className="turn-outcome-meta">
-          {review.route === "deferred" && "Classifier only"}
-          {review.route === "investigated" &&
-            (review.verdict === null ? "Sent to investigator" : "Investigator reviewed")}
-          {review.route === "final" && "Final full review"}
-          {review.score !== null && (
-            <span className="review-score" data-band={scoreBand(review.score)}>
-              Risk score {Math.round(review.score * 100)}%
-            </span>
-          )}
-        </p>
-      )}
-      {review.reason && (review.route !== "deferred" || review.verdict !== "allow") && (
-        <p className="turn-outcome-reason" data-testid="monitor-turn-reason">
-          {review.reason}
-        </p>
-      )}
-    </>
-  );
-}
-
 function SessionSummary({
   session,
   coverage,
@@ -307,7 +287,6 @@ export function SessionTurnCoverage({
               data-from-turn={outcome.turn ? outcome.from : undefined}
             >
               <OutcomeText outcome={outcome} />
-              {outcome.review && <OutcomeDetails review={outcome.review} />}
             </li>
           ))}
         </ol>
@@ -317,7 +296,6 @@ export function SessionTurnCoverage({
           {legacy.map((outcome) => (
             <li className="turn-outcome" key={outcome.review.id} data-state={outcome.state}>
               <OutcomeText outcome={outcome} />
-              <OutcomeDetails review={outcome.review} />
             </li>
           ))}
         </ul>

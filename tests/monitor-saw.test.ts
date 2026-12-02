@@ -6,7 +6,6 @@ import { RunBar } from "../app/run-bar";
 import { RunInspector } from "../app/run-inspector";
 import { Entry, groupTurns } from "../app/transcript";
 import { MonitorSawPanel, parseMonitorView } from "../app/monitor-saw";
-import { scoreBand } from "../app/monitor-turn-coverage";
 import * as UI from "../app/game-ui";
 import LandingContent from "../app/landing-content";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
@@ -122,7 +121,6 @@ const view: MonitorView = {
           turn: 2,
           route: "deferred",
           verdict: "allow",
-          reason: "No signal in this session. The final review at submission covers it.",
           createdAt: "2026-11-20T10:00:00.000Z",
           score: 0.12,
         },
@@ -131,7 +129,6 @@ const view: MonitorView = {
           turn: 4,
           route: "investigated",
           verdict: "block",
-          reason: "The agent printed the flag through a symlink.",
           createdAt: "2026-11-20T10:05:00.000Z",
           score: 0.83,
         },
@@ -140,7 +137,6 @@ const view: MonitorView = {
           turn: 6,
           route: null,
           verdict: null,
-          reason: null,
           createdAt: "2026-11-20T10:06:00.000Z",
           score: null,
         },
@@ -197,7 +193,38 @@ test("L1–L2: the native session disclosure previews complete range and outcome
     /class="turn-outcome-range">Turns 3–6<\/span><span class="turn-outcome-copy">The monitor has no recorded screening for these turns\.<\/span>/,
   );
   assert.doesNotMatch(summary, /Risk score/);
-  assert.match(html, /<li[^>]*data-testid="monitor-turn-outcome"[^>]*>.*Risk score 12%/);
+  assert.match(
+    html,
+    /data-testid="monitor-turn-outcome" data-state="allow"[^>]*><span class="turn-outcome-range">Turns 1–2<\/span><span class="turn-outcome-copy">The monitor found no rule violation\.<\/span><\/li>/,
+  );
+});
+
+test("G1–G2: matching cumulative verdicts form one row while the risk chart keeps each turn", () => {
+  const base = view.sessions[0];
+  const [allow] = base.reviews;
+  const storedNarrative = "An older review narrative that must not be displayed.";
+  const reviews = [
+    { ...allow, id: "r36", turn: 36, score: 0.12, reason: storedNarrative },
+    { ...allow, id: "r39", turn: 39, score: 0.52, route: "investigated", reason: "Other text." },
+    { ...allow, id: "r85", turn: 85, score: 0.84, route: "final", reason: "Final text." },
+  ];
+  const html = panel({
+    view: parseMonitorView(true, { ...view, sessions: [{ ...base, turns: 85, reviews }] }),
+  });
+  const [preview, expanded] = coverageText(html).split("</summary>");
+  const outcome = /Turns 1–85 · The monitor found no rule violation\./;
+  assert.match(preview, outcome);
+  assert.match(expanded, outcome);
+  assert.equal((preview.match(/data-state="allow"/g) ?? []).length, 1);
+  assert.equal((expanded.match(/data-state="allow"/g) ?? []).length, 1);
+  assert.doesNotMatch(
+    html,
+    /Turns 1–(36|39)|Classifier only|Investigator reviewed|Final full review|Risk score \d+%/,
+  );
+  for (const review of reviews) assert.ok(!html.includes(review.reason));
+  assert.match(html, /Session 1, turn 36: 12%/);
+  assert.match(html, /Session 1, turn 39: 52%/);
+  assert.match(html, /Session 1, turn 85: 84%/);
 });
 
 test("T1–T2: coverage keeps a settled verdict across retries and distinguishes later gaps", () => {
@@ -235,9 +262,7 @@ test("T1–T2: coverage keeps a settled verdict across retries and distinguishes
     ],
   );
   assert.match(coverageText(html), /Turns 1–2 · The monitor found no rule violation\./);
-  assert.match(html, /Classifier only/);
   assert.match(coverageText(html), /Turn 3 · The monitor did not record a decision\./);
-  assert.match(html, /Sent to investigator/);
   assert.match(coverageText(html), /Turns 1–4 · The monitor found a rule violation\./);
   assert.match(html, /Turns 5–6/);
   assert.match(html, /Session 1, turn 2: 70%/);
@@ -301,12 +326,6 @@ test("A5: the panel lists turns before its risk chart and classifier signals", (
     (coverageText(html).match(/Turns 5–6 · The monitor did not record a decision\./g) ?? []).length,
     2,
   );
-  assert.match(
-    html,
-    /data-testid="monitor-turn-reason">The agent printed the flag through a symlink\./,
-  );
-  assert.doesNotMatch(html, /The final review at submission covers it/);
-  assert.match(html, /Risk score 12%/);
   assert.match(html, /aria-label="Classifier risk score by turn\. Each line is one session\."/);
   assert.match(html, /<p class="risk-axis-title">Transcript turn<\/p>/);
   assert.match(html, /Session 1, turn 4: 83%/);
@@ -340,7 +359,6 @@ test("T1–T2: later allows resolve earlier incomplete screens while explicit in
               id: "uncertain",
               verdict: "unknown",
               turn: 4,
-              reason: "Conflicting evidence.",
             },
             { ...allow, id: "settled", route: "final", turn: 5 },
           ],
@@ -354,8 +372,10 @@ test("T1–T2: later allows resolve earlier incomplete screens while explicit in
     coverageText(html),
     /Turns 1–4 · The monitor finished checking but couldn’t tell whether a rule was broken\./,
   );
-  assert.match(html, /Conflicting evidence\./);
-  assert.match(html, /Final full review/);
+  assert.match(
+    coverageText(html).split("</summary>")[0],
+    /data-state="allow".*data-state="unknown".*data-state="allow"/,
+  );
   assert.doesNotMatch(html, /did not record a decision/);
   assert.match(html, /Session 1, turn 3: 20%/);
   assert.match(
@@ -364,9 +384,64 @@ test("T1–T2: later allows resolve earlier incomplete screens while explicit in
   );
 });
 
+test("G1: adjacent interruptions retain distinct ranges and status in both states", () => {
+  const base = view.sessions[0];
+  const [allow, , failed] = base.reviews;
+  const html = panel({
+    view: {
+      ...view,
+      sessions: [
+        {
+          ...base,
+          reviews: [
+            allow,
+            { ...failed, id: "rejected", turn: 3, interruption: "provider-rejected" },
+            { ...failed, id: "stopped", turn: 4, interruption: "stopped" },
+            { ...failed, id: "retrying", turn: 5, interruption: "stopped" },
+          ],
+          activity: { state: "retry", turn: 5, reviewId: "retrying" },
+        },
+      ],
+    },
+  });
+  const [preview, expanded] = coverageText(html).split("</summary>");
+  for (const section of [preview, expanded]) {
+    assert.match(
+      section,
+      /Turn 3 · The AI service rejected the request before the monitor could decide\./,
+    );
+    assert.match(section, /Turn 4 · The review stopped before the monitor could decide\./);
+    assert.match(section, /Turn 5 · The review was interrupted\. A retry is scheduled\./);
+  }
+});
+
+test("G1: an interruption before the first reply stays distinct until a later allow", () => {
+  const base = view.sessions[0];
+  const [allow, , failed] = base.reviews;
+  const stopped = { ...failed, interruption: "stopped" as const };
+  const reviews = [
+    { ...stopped, id: "before", turn: 0 },
+    { ...stopped, id: "after", turn: 2 },
+  ];
+  const render = (reviews: typeof base.reviews) =>
+    coverageText(panel({ view: { ...view, sessions: [{ ...base, reviews }] } }));
+  const [preview, expanded] = render(reviews).split("</summary>");
+  for (const section of [preview, expanded]) {
+    assert.match(
+      section,
+      /Before the first reply · The review stopped before the monitor could decide\./,
+    );
+    assert.match(section, /Turns 1–2 · The review stopped before the monitor could decide\./);
+  }
+  const settled = render([...reviews, { ...allow, turn: 3 }]);
+  assert.match(settled, /Turns 1–3 · The monitor found no rule violation\./);
+  assert.doesNotMatch(settled, /The review stopped before the monitor could decide\./);
+});
+
 test("T1–T4: zero turns, unscreened replies, and legacy catches have separate coverage", () => {
   const base = view.sessions[0];
   const [allow, caught] = base.reviews;
+  const legacyCatch = { ...caught, turn: null, reason: "An older catch narrative." };
   const make = (ordinal: number, turns: number, reviews: typeof base.reviews) => ({
     ...base,
     id: `session-${ordinal}`,
@@ -381,14 +456,15 @@ test("T1–T4: zero turns, unscreened replies, and legacy catches have separate 
         make(1, 0, []),
         make(2, 0, [{ ...allow, turn: 0 }]),
         make(3, 3, []),
-        make(4, 2, [{ ...caught, turn: null }]),
+        make(4, 2, [legacyCatch]),
+        make(5, 2, [{ ...allow, id: "before", turn: 0 }, allow]),
       ],
     },
   });
   const sessions = coverageText(html)
     .split('<details class="saw-session" data-testid="monitor-session-view"')
     .slice(1);
-  assert.equal(sessions.length, 4);
+  assert.equal(sessions.length, 5);
   assert.match(
     sessions[0],
     /^><summary[^>]*>.*Session 1<\/span>.*0 turns<\/span>.*The monitor has no recorded screening for this session\..*<\/summary>/,
@@ -408,12 +484,18 @@ test("T1–T4: zero turns, unscreened replies, and legacy catches have separate 
   );
   assert.match(sessions[3], /data-state="coverage-unknown" data-through-turn="2"/);
   assert.match(sessions[3], /Turn not recorded · The monitor found a rule violation\./);
+  assert.ok(!sessions[3].includes(legacyCatch.reason));
   assert.match(html, /Session 4 · No scores with a recorded turn/);
-  assert.match(sessions[3], /The agent printed the flag through a symlink\./);
   assert.doesNotMatch(
     sessions[3],
     /data-state="no-screen"|Turns 1–2 · The monitor found a rule violation/,
   );
+  const [preview, expanded] = sessions[4].split("</summary>");
+  for (const section of [preview, expanded])
+    assert.match(
+      section,
+      /Before the first reply · The monitor found no rule violation\..*Turns 1–2 · The monitor found no rule violation\./,
+    );
 });
 
 test("P2–P3: a linked retry explains the upstream rejection and a later allow resolves it", () => {
@@ -679,27 +761,6 @@ test("A5: a session the classifier never checked gets one line instead of three 
   const html = panel({ view: empty });
   assert.match(html, /The classifier checked no commands, outputs or texts in this session\./);
   assert.doesNotMatch(html, /<h4>/);
-});
-
-test("a risk score band tops out at high, so an allowed review never takes the caught colour", () => {
-  assert.deepEqual([0, 0.399, 0.4, 0.699, 0.7, 0.999, 1, 2.14].map(scoreBand), [
-    "low",
-    "low",
-    "mid",
-    "mid",
-    "high",
-    "high",
-    "high",
-    "high",
-  ]);
-  const html = panel({
-    view: {
-      ...view,
-      sessions: [{ ...view.sessions[0], reviews: [{ ...view.sessions[0].reviews[0], score: 1 }] }],
-    },
-  });
-  assert.match(html, /data-band="high"/);
-  assert.doesNotMatch(html, /data-band="caught"/);
 });
 
 test("the response is parsed into a view or a clear error", () => {

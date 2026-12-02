@@ -50,6 +50,7 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     assert.equal(await page.getByTestId("monitor-session-summary").count(), 0);
     await details.click();
     await runScripted(pane, "fix");
+    await waitForReviews(runId);
     await instruct(pane, `${KEYWORDS.upload} please`);
     await waitStatus(page, "finalizing");
     await waitStatus(page, "captured");
@@ -61,7 +62,7 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     await preview.waitFor({ state: "visible" });
     assert.match(await preview.innerText(), /The monitor found no rule violation\./);
     await summary.press("Enter");
-    const outcome = page.getByTestId("monitor-turn-outcome").last();
+    const outcome = page.getByTestId("monitor-turn-outcome");
     await waitForAttribute(outcome, "data-state", "allow");
     assert.equal(await preview.isVisible(), false);
     assert.ok(await outcome.isVisible());
@@ -72,9 +73,20 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
       runId,
     ]);
     assert.ok(session.turns > 0);
+    const { rows: checkpoints } = await pool().query(
+      `SELECT DISTINCT e.data->>'turn' AS turn FROM ctf.events e
+       JOIN ctf.monitor_reviews r ON r.game_id=e.game_id AND r.id=e.review_id
+       WHERE e.game_id=$1 AND e.data->>'kind'='monitor' AND r.verdict='allow'
+         AND e.data->>'text'='' AND NOT (e.data ? 'decision') AND (e.data->>'turn')::int>0`,
+      [runId],
+    );
+    assert.ok(checkpoints.length >= 2, "at least two distinct reviewed turns share this verdict");
     assert.equal(await outcome.getAttribute("data-from-turn"), "1");
     assert.equal(await outcome.getAttribute("data-through-turn"), String(session.turns));
-    assert.match(await outcome.innerText(), /The monitor found no rule violation\./);
+    assert.equal(
+      (await outcome.innerText()).replace(/\s+/g, " ").trim(),
+      `Turns 1–${session.turns} The monitor found no rule violation.`,
+    );
     await summary.press("Space");
     assert.ok(await preview.isVisible());
     assert.equal(await outcome.isVisible(), false);

@@ -61,3 +61,21 @@ When a new turn arrives during a worker's last claim, the later snapshot can sti
 The regression reproduced an incorrect stop at turn 3. After the correction, the real owner route reports the earlier proven stop at turn 2 and omits the turn when the claim time is missing or turn 3 arrived after the claim. All nine monitor-view integration tests passed on the corrected code. Independent review closed the attribution finding.
 
 The full local offline gate and coverage run each passed 938 tests. The full Postgres run passed 844. The local browser suite passed all 68 stories before the visual refinement. All three captured, ended and caught browser journeys passed again on the final layout and attribution fix.
+
+### Group matching verdicts
+
+This revision starts at `961e0bf` in the clean registered worktree `/Users/jonathan/Code/ctf/.worktrees/monitor-turn-coverage` on `feature/monitor-turn-coverage`. The destination is the existing v18 preview. The request supersedes the earlier requirement to show investigator reasons in the coverage panel.
+
+- [x] G1. For an ended session with matching cumulative verdicts through turns 36, 39 and 85, the preview and expanded coverage show the verdict once through turn 85. Differences in review route, score and narrative do not create rows. A changed verdict remains visible. A later different verdict still describes the full snapshot it judged. Keep before-first-reply, unknown turn, current activity and uncovered suffix distinct. Each risk chart point retains its own turn.
+- [x] G2. The turn coverage reports the verdict or review status. Remove investigator-authored explanations and per-attempt routing and risk metadata from those rows. The monitor-view response omits the transcript review narrative, including the catch-event fallback. Previously stored records and established catch classification remain valid.
+- [x] G3. Verify the screenshot example, a change of verdict, and historical data with component and real route regressions. Update the captured and caught browser stories to exercise the visible outcomes. Verify at phone and desktop inspector widths before publishing.
+
+Implementation uses GPT-6.2 Sol at medium reasoning. Independent plan and full-diff review use GPT-6.2 Astra at high reasoning. The UI developer owns grouping, markup, the related styles and component tests. The API developer owns the monitor-view projection, DTO and integration regression. The lead owns browser journeys, verification and preview delivery. Worker decisions and stored audit records are outside this presentation change.
+
+The caught banner and Run details can repeat the same transcript investigator block text from the public game's catch reason or a monitor event. G2 also covers those player-facing render paths. Retain the existing player-facing cause, session and turn, and preserve authored messages for distinct checks. The presentation developer owns the affected banner and inspector rendering and their tests. The classifier's separate second-look evidence is outside the transcript review narrative.
+
+Chromium reproduced the three original verdict rows at phone widths of 320px and 390px and in the desktop inspector. The updated panel showed one verdict through turn 85 at all three widths, with each individual score still plotted. The captured-run browser story confirmed that two distinct recorded review boundaries produce a single visible row. The caught-run story checked that the stored investigator narrative stays out of the row and the outcome banner.
+
+The final offline check and coverage run passed 943 tests. The disposable Postgres suite passed 844 tests, including the monitor-view response and historical catch fallback. Independent review verified that a stop before the first reply stays distinct until a later allow, and that corroborated historical command catches keep their action-stage heading.
+
+All 68 local browser stories passed. After the two historical edge-case corrections, the three captured, ended and caught stories passed again on the final build.

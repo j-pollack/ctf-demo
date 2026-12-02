@@ -34,7 +34,8 @@ const signalsOf = (entries: [string, number][]) =>
   strongestFirst(entries.map(([name, value]) => ({ name, value })));
 const LIVE_CLAIM = "j.status='reviewing' AND j.claim_token IS NOT NULL AND j.claim_until>now()";
 const PROVIDER_REJECTED = "The AI service returned 402. Nothing was run. Try again.";
-const TRANSCRIPT_CATCH = "data->>'decision'='block' AND NOT (data ? 'command')";
+const TRANSCRIPT_CATCH =
+  "data->>'decision'='block' AND NOT (data ? 'command') AND data->>'text' IS NOT NULL";
 
 // Read the claims and their reviews from the same snapshot while the worker can still finish them.
 async function reviewRowsOf(gameId: string) {
@@ -68,7 +69,7 @@ async function reviewRowsOf(gameId: string) {
            bool_or(r.completed_at IS NOT NULL OR r.verdict IS NOT NULL OR r.operational_error IS NOT NULL
              OR EXISTS (
                SELECT 1 FROM ctf.events e WHERE e.game_id=r.game_id AND e.session_id=r.session_id
-                 AND e.review_id=r.id AND e.data->>'kind'='monitor' AND e.data->>'text' IS NOT NULL
+                 AND e.review_id=r.id AND e.data->>'kind'='monitor'
                  AND ${TRANSCRIPT_CATCH}
              )) AS terminal
          FROM ctf.monitor_reviews r
@@ -100,7 +101,6 @@ async function reviewRowsOf(gameId: string) {
       session_id: string;
       route: MonitorSessionView["reviews"][number]["route"];
       verdict: MonitorSessionView["reviews"][number]["verdict"];
-      reason: string | null;
       created_at: Date;
       score: number | null;
       raw_turn: string | null;
@@ -108,10 +108,10 @@ async function reviewRowsOf(gameId: string) {
       interruption: MonitorSessionView["reviews"][number]["interruption"] | null;
     }>(
       `SELECT r.id,r.session_id,r.route,
-         coalesce(r.verdict,CASE WHEN review_events.catch_reason IS NOT NULL THEN 'block' END) AS verdict,
-         coalesce(review_events.catch_reason,r.reason) AS reason,r.created_at,j.epoch::text,
+         coalesce(r.verdict,CASE WHEN review_events.has_catch THEN 'block' END) AS verdict,
+         r.created_at,j.epoch::text,
          review_events.score,review_events.raw_turn,
-         CASE WHEN r.verdict IS NULL AND review_events.catch_reason IS NULL THEN
+         CASE WHEN r.verdict IS NULL AND NOT review_events.has_catch THEN
            CASE WHEN r.operational_error=$2 THEN 'provider-rejected'
              WHEN r.operational_error IS NOT NULL
                OR (r.job_claim_token IS NOT NULL AND j.id IS NOT NULL
@@ -127,8 +127,7 @@ async function reviewRowsOf(gameId: string) {
            CASE WHEN count(*) FILTER (WHERE classifier)=1 THEN max(data->>'turn')
              FILTER (WHERE classifier AND jsonb_typeof(data->'turn')='number'
                AND data->>'turn' ~ '^(0|[1-9][0-9]*)$') END AS raw_turn,
-           max(data->>'text') FILTER (WHERE j.id IS NOT NULL AND r.verdict IS NULL
-             AND ${TRANSCRIPT_CATCH}) AS catch_reason
+           count(*) FILTER (WHERE j.id IS NOT NULL AND ${TRANSCRIPT_CATCH}) > 0 AS has_catch
          FROM (
            SELECT e.data, (e.data->>'text'='' AND NOT (e.data ? 'decision')
              AND jsonb_typeof(e.data->'suspicion')='number') AS classifier
@@ -292,7 +291,6 @@ function sessionView(
           : null,
       route: row.route,
       verdict: row.verdict,
-      reason: row.reason,
       createdAt: row.created_at.toISOString(),
       score: row.score,
       ...(row.interruption && { interruption: row.interruption }),

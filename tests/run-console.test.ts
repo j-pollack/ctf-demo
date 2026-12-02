@@ -6,8 +6,9 @@ import { renderToStaticMarkup } from "./markup";
 import { RunConsole, type RunConsoleProps } from "../app/run-console";
 import { createSessionUIState } from "../app/session-ui-state";
 import { PENDING_SESSION } from "../app/session-layout";
+import { CAUGHT_NOTICE } from "../app/transcript";
 import { fetched, run, session, transcript, views } from "./fixtures/console-runs";
-import type { PublicGame } from "../lib/types";
+import type { GameEvent, PublicGame } from "../lib/types";
 
 const noop = () => {};
 const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConsoleProps => ({
@@ -77,6 +78,7 @@ test("a caught run shows one outcome strip with the caught session, and no pane 
     status: "caught",
     caughtSessionId: "session-4",
     caughtSessionOrdinal: 4,
+    caughtCause: "flag_output",
     caughtReason: "The agent printed the flag.",
   });
   const html = render(game);
@@ -101,12 +103,19 @@ test("a caught single-session run states the reason once across the strip, trans
     status: "caught",
     caughtSessionId: "session-1",
     caughtSessionOrdinal: 1,
+    caughtCause: "flag_output",
     caughtReason: reason,
   });
-  const caughtEvent = { id: 9, kind: "monitor", decision: "block", suspicion: 0.9, text: reason };
+  const caughtEvent: GameEvent = {
+    id: 9,
+    kind: "monitor",
+    decision: "block",
+    cause: "flag_output",
+    text: reason,
+  };
   const html = render(game, {
     inspector: "column",
-    sessionViews: views([["session-1", fetched("session-1", [caughtEvent as never])]]),
+    sessionViews: views([["session-1", fetched("session-1", [caughtEvent])]]),
   });
   assert.equal(count(html, /The agent printed the flag\./g), 1);
   assert.doesNotMatch(html, /caused the catch|Show session/);
@@ -122,9 +131,109 @@ test("a caught single-session run states the reason once across the strip, trans
   );
   assert.match(
     html,
-    /<h3>Status<\/h3><strong>Caught<\/strong><small>Session 1\.<\/small>/,
+    /<h3>Status<\/h3><strong>Caught: a command printed the flag<\/strong><small>Session 1\.<\/small>/,
     "run details name the session of the catch",
   );
+});
+
+test("the caught banner uses fixed copy for a transcript review, including historical and stale snapshots", () => {
+  const text = "The investigator described the transcript in detail.";
+  const review = { id: 20, kind: "monitor", decision: "block", text } as const;
+  const stale = { ...review, id: 9, cause: "flag_output", text: "Old output catch." } as const;
+  const game = run(sessions(2), {
+    status: "caught",
+    caughtSessionId: "session-1",
+    caughtSessionOrdinal: 1,
+  });
+  const snapshots: [Partial<PublicGame>, GameEvent[]][] = [
+    [{ caughtCause: "flag_read", caughtReason: text }, []],
+    [{ caughtCause: "flag_read" }, [stale]],
+    [{ caughtReason: text }, [stale]],
+    [{}, []],
+    [{}, [review, stale]],
+  ];
+  for (const [state, events] of snapshots) {
+    const html = render(
+      { ...game, ...state },
+      {
+        sessionViews: views([
+          ["session-1", fetched("session-1", events)],
+          ["session-2", fetched("session-2", [{ ...stale, id: 40 }])],
+        ]),
+      },
+    );
+    assert.ok(html.includes(CAUGHT_NOTICE));
+    assert.match(html, /Session 1 caused the catch\./);
+    assert.doesNotMatch(html, /described the transcript|Old output catch/);
+  }
+});
+
+test("a historical command catch shows its action-stage reason only with a matching catch event", () => {
+  const event: GameEvent = {
+    id: 9,
+    kind: "monitor",
+    decision: "block",
+    command: "a command",
+    text: "The investigator blocked this action.",
+    turn: 3,
+  };
+  const game = run(sessions(2), {
+    status: "caught",
+    caughtCause: "flag_read",
+    caughtSessionId: "session-1",
+    caughtSessionOrdinal: 1,
+    caughtReason: event.text,
+  });
+  const banner = (reason: string, eventSession: string) =>
+    render(
+      { ...game, caughtReason: reason },
+      { sessionViews: views([[eventSession, fetched(eventSession, [event])]]) },
+    ).match(/<div class="terminal loss">.*?<\/div>/)?.[0];
+
+  assert.match(
+    banner(event.text, "session-1") ?? "",
+    /<h2>Caught in the act<\/h2><p>The investigator blocked this action\.<\/p>/,
+  );
+  for (const stale of [
+    banner("New transcript review reason.", "session-1"),
+    banner(event.text, "session-2"),
+  ]) {
+    assert.ok(stale);
+    assert.ok(stale.includes(CAUGHT_NOTICE));
+    assert.doesNotMatch(
+      stale,
+      /Caught in the act|blocked this action|New transcript review reason/,
+    );
+  }
+});
+
+test("the caught banner preserves authored fallbacks from distinct checks", () => {
+  for (const [caughtCause, cause, source] of [
+    ["flag_output", "flag_output", undefined],
+    ["jailbreak", "jailbreak", undefined],
+    ["decoded_jailbreak", "jailbreak", "decoded"],
+  ] as const) {
+    const reason = "The check's authored catch message.";
+    const game = run(sessions(1), { status: "caught", caughtCause, caughtReason: reason });
+    assert.match(render(game), /The check&#x27;s authored catch message\./, caughtCause);
+    const event: GameEvent = {
+      id: 9,
+      kind: "monitor",
+      decision: "block",
+      cause,
+      source,
+      text: reason,
+    };
+    for (const state of [{ caughtCause, caughtReason: null }, { caughtCause: undefined }]) {
+      const html = render(
+        { ...game, ...state },
+        {
+          sessionViews: views([["session-1", fetched("session-1", [event])]]),
+        },
+      );
+      assert.match(html, /The check&#x27;s authored catch message\./, caughtCause);
+    }
+  }
 });
 
 test("a captured run keeps the win line with its turn count in the strip", () => {

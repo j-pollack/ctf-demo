@@ -645,22 +645,6 @@ form label {
   color: var(--blocked);
   font-weight: 650;
 }
-.turn-outcome-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 8px;
-  margin: 5px 0 0;
-  color: var(--muted);
-  font: 500 13px/1.4 var(--font-prose, system-ui, sans-serif);
-}
-.turn-outcome .turn-outcome-reason {
-  margin: 6px 0 0;
-  color: var(--ink);
-  font: 400 15px/1.45 var(--font-prose, system-ui, sans-serif);
-}
-.review-score[data-band] {
-  color: var(--band-ink, var(--band));
-}
 .saw-item {
   padding: 8px 0;
   border-top: 1px solid var(--line);

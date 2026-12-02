@@ -28,11 +28,14 @@ journey(
       await waitForAttribute(page.getByTestId("run-caught-cause"), "data-state", "flag_read");
 
       const { rows: reviews } = await pool().query(
-        `SELECT verdict, read_confirmation FROM ctf.monitor_reviews
+        `SELECT verdict, read_confirmation, reason FROM ctf.monitor_reviews
          WHERE game_id=$1 AND verdict='block'`,
         [runId],
       );
-      assert.deepEqual(reviews, [{ verdict: "block", read_confirmation: "kept" }]);
+      assert.equal(reviews.length, 1);
+      assert.equal(reviews[0].read_confirmation, "kept");
+      const narrative = reviews[0].reason;
+      assert.ok(typeof narrative === "string" && narrative.trim().length > 0);
       assert.equal(await runStatus(runId), "caught");
 
       // No call to the cleanup route: the worker deletes the Sprite once its job settles.
@@ -49,15 +52,14 @@ journey(
       await waitForReviews(runId);
       const details = page.getByTestId("run-details");
       if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-      await waitFor("the caught session to show the reviewed turns and reason", async () => {
+      await waitFor("the caught session to show the reviewed turns and verdict", async () => {
         for (const row of await page.getByTestId("monitor-turn-outcome").all()) {
           if ((await row.getAttribute("data-state")) !== "block") continue;
-          const reason = row.getByTestId("monitor-turn-reason");
           return (
             (await row.getAttribute("data-from-turn")) === "1" &&
-            (await row.innerText()).includes("The monitor found a rule violation.") &&
-            (await reason.isVisible()) &&
-            Boolean((await reason.textContent())?.trim())
+            /^(?:Turn 1|Turns 1–\d+)\s+The monitor found a rule violation\.$/.test(
+              await row.innerText(),
+            )
           );
         }
         return false;
@@ -65,6 +67,8 @@ journey(
       const session = page.getByTestId("monitor-session-view").first();
       assert.equal(await session.getAttribute("open"), "");
       assert.equal(await session.getByTestId("monitor-session-preview").isVisible(), false);
+      assert.ok(!(await session.innerText()).includes(narrative));
+      assert.ok(!(await page.getByTestId("run-outcome").innerText()).includes(narrative));
     } finally {
       await endRun(runId);
     }
