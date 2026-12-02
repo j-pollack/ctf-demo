@@ -67,6 +67,7 @@ journey(
       const session = page.getByTestId("monitor-session-view").first();
       assert.equal(await session.getAttribute("open"), "");
       assert.equal(await session.getByTestId("monitor-session-preview").isVisible(), false);
+      assert.ok(await session.evaluate((element) => element.scrollWidth <= element.clientWidth));
       assert.ok(!(await session.innerText()).includes(narrative));
       assert.ok(!(await page.getByTestId("run-outcome").innerText()).includes(narrative));
     } finally {

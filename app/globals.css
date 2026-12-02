@@ -567,44 +567,25 @@ form label {
   font-size: 14px;
   font-weight: 600;
 }
-.saw-session > .review-session-summary {
-  display: block;
-  border-radius: 4px;
-  list-style: none;
-}
-.review-session-summary::-webkit-details-marker {
-  display: none;
+.review-session-summary:focus-visible {
+  outline-offset: -2px;
 }
 .review-session-header {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 12px;
-  min-block-size: 44px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--panel);
-  font: 650 16px/1.3 var(--font-prose, system-ui, sans-serif);
+  gap: 10px;
+  min-block-size: 32px;
+  white-space: nowrap;
 }
-.review-session-label {
-  margin-inline-end: auto;
+@media (any-pointer: coarse) {
+  .review-session-header {
+    min-block-size: 44px;
+  }
 }
 .review-session-total {
   color: var(--muted);
-  font: 500 13px/1.35 var(--font-prose, system-ui, sans-serif);
-}
-.review-session-header::after {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-inline: 2px;
-  border-right: 2px solid currentColor;
-  border-bottom: 2px solid currentColor;
-  transform: translateY(-2px) rotate(45deg);
-}
-.saw-session[open] > summary .review-session-header::after {
-  transform: translateY(2px) rotate(225deg);
+  font-size: 12px;
+  font-weight: 400;
 }
 .review-session-preview {
   display: block;
@@ -620,30 +601,28 @@ form label {
 .turn-outcome {
   display: block;
   margin: 0;
-  padding: 10px 10px 11px;
-  border-block-end: 1px solid var(--line);
+  margin-inline-start: 16px;
+  padding-block: 6px;
+  font-size: 13px;
+  font-weight: 400;
   overflow-wrap: anywhere;
+}
+:is(.turn-outcome, .turn-outcomes) + .turn-outcome,
+.turn-outcomes + .turn-outcomes > .turn-outcome:first-child {
+  border-block-start: 1px solid var(--line);
 }
 .turn-outcome-range {
   display: block;
-  margin-block-end: 3px;
-  color: var(--ink);
-  font: 650 14px/1.35 var(--font-prose, system-ui, sans-serif);
-  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 .turn-outcome-copy {
   display: block;
-  font: 500 16px/1.45 var(--font-prose, system-ui, sans-serif);
-}
-.review-session-preview .turn-outcome-copy {
-  font-size: 15px;
-}
-.turn-outcome[data-state="block"] {
-  box-shadow: inset 2px 0 var(--blocked);
 }
 .turn-outcome[data-state="block"] .turn-outcome-copy {
   color: var(--blocked);
-  font-weight: 650;
+  font-weight: 600;
 }
 .saw-item {
   padding: 8px 0;
@@ -2364,9 +2343,6 @@ dialog::backdrop {
 }
 .inspector .saw-footer {
   font-size: 12px;
-}
-.monitor-saw :is(.saw-note, .saw-footer) {
-  font: 400 14px/1.45 var(--font-prose, system-ui, sans-serif);
 }
 .inspector > section {
   margin-top: 12px;

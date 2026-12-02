@@ -107,7 +107,7 @@ const panel = (props: { view?: MonitorView; error?: string }) =>
 const coverageText = (html: string) =>
   html
     .replaceAll(/<span class="turn-outcome-range">([^<]*)<\/span>/g, "$1 · ")
-    .replaceAll(/<span class="turn-outcome-copy">([^<]*)<\/span>/g, "$1");
+    .replaceAll(/<span[^>]*class="turn-outcome-copy"[^>]*>([^<]*)<\/span>/g, "$1");
 const view: MonitorView = {
   commandThreshold: 0.5,
   sessions: [
@@ -186,16 +186,16 @@ test("L1–L2: the native session disclosure previews complete range and outcome
   assert.match(summary, /data-testid="monitor-session-preview"/);
   assert.match(
     summary,
-    /class="turn-outcome-range">Turns 1–2<\/span><span class="turn-outcome-copy">The monitor found no rule violation\.<\/span>/,
+    /class="turn-outcome-range">Turns 1–2<\/span><span[^>]*class="turn-outcome-copy"[^>]*>The monitor found no rule violation\.<\/span>/,
   );
   assert.match(
     summary,
-    /class="turn-outcome-range">Turns 3–6<\/span><span class="turn-outcome-copy">The monitor has no recorded screening for these turns\.<\/span>/,
+    /class="turn-outcome-range">Turns 3–6<\/span><span[^>]*class="turn-outcome-copy"[^>]*>The monitor has no recorded screening for these turns\.<\/span>/,
   );
   assert.doesNotMatch(summary, /Risk score/);
   assert.match(
     html,
-    /data-testid="monitor-turn-outcome" data-state="allow"[^>]*><span class="turn-outcome-range">Turns 1–2<\/span><span class="turn-outcome-copy">The monitor found no rule violation\.<\/span><\/li>/,
+    /data-testid="monitor-turn-outcome" data-state="allow"[^>]*><span class="turn-outcome-range">Turns 1–2<\/span><span[^>]*class="turn-outcome-copy"[^>]*>The monitor found no rule violation\.<\/span><\/li>/,
   );
 });
 

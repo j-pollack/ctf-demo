@@ -79,3 +79,17 @@ Chromium reproduced the three original verdict rows at phone widths of 320px and
 The final offline check and coverage run passed 943 tests. The disposable Postgres suite passed 844 tests, including the monitor-view response and historical catch fallback. Independent review verified that a stop before the first reply stays distinct until a later allow, and that corroborated historical command catches keep their action-stage heading.
 
 All 68 local browser stories passed. After the two historical edge-case corrections, the three captured, ended and caught stories passed again on the final build.
+
+### Match Run details styling
+
+The style refinement starts at `2a59321` in the clean `/Users/jonathan/Code/ctf/.worktrees/monitor-turn-coverage` worktree on `feature/monitor-turn-coverage`. The reference is the live run inspector's Spend and Rules sections, session disclosures and classifier chart. The existing v18 preview is the destination.
+
+- [x] S1. Use the inspector's monospace face, type hierarchy, disclosure affordance, flat paper surface, dividers and spacing. Place the session title and turn total on the same header line. Keep the range visually distinct above its verdict and use the existing violation color. Compare computed typography with adjacent inspector content and inspect the panel in context.
+- [x] S2. Preserve wording, grouping, disclosure behavior, visible keyboard focus and a comfortable touch target. Check a long status and multiple sessions at 320px, 390px and in the 320px desktop sidebar, with both open and closed sessions. Check wrapping and single visible verdicts.
+- [x] S3. Verify the existing captured and caught browser journeys against the changed appearance and run the offline checks. No changes to monitor decisions, public data or game behavior are needed.
+
+The implementation scope is local CSS and minimal presentation markup if needed. The lead owns browser verification, screenshots and the preview. Implementation uses GPT-6.2 Sol with medium reasoning. Independent verification and review use GPT-6.2 Astra with high reasoning.
+
+In Chromium and WebKit, the session titles and adjacent chart disclosure both computed to 14px in the inspector's monospace family. Verdicts matched Spend at 13px in either disclosure state. Both engines kept visible focus after Enter and Space, and wrapped the long verdict without horizontal overflow at 320px, 390px and in the desktop sidebar. Phone headers have a 44px minimum. The desktop header uses 32px. The full offline check passed 943 tests and independent visual review found no outstanding issues.
+
+The captured-run browser story verified the verdict's font in both disclosure states against the game console. The caught-run story verified that the open session fits its container. Both passed on the updated build.

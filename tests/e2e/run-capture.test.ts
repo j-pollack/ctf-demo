@@ -16,6 +16,11 @@ import {
 } from "./run";
 import { pool } from "./stack";
 
+const textStyle = (element: Element) => {
+  const { fontFamily, fontSize } = getComputedStyle(element);
+  return { fontFamily, fontSize };
+};
+
 const stored = async (runId: string) =>
   (
     await pool().query(
@@ -61,11 +66,16 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     const preview = summary.getByTestId("monitor-session-preview");
     await preview.waitFor({ state: "visible" });
     assert.match(await preview.innerText(), /The monitor found no rule violation\./);
+    const consoleType = await page.getByTestId("run-console").evaluate(textStyle);
+    const previewType = await preview.getByTestId("monitor-turn-verdict").evaluate(textStyle);
+    assert.equal(previewType.fontFamily, consoleType.fontFamily);
     await summary.press("Enter");
     const outcome = page.getByTestId("monitor-turn-outcome");
     await waitForAttribute(outcome, "data-state", "allow");
     assert.equal(await preview.isVisible(), false);
     assert.ok(await outcome.isVisible());
+    const expandedType = await outcome.getByTestId("monitor-turn-verdict").evaluate(textStyle);
+    assert.deepEqual(expandedType, previewType);
     assert.ok(await summary.evaluate((element) => element === document.activeElement));
     const {
       rows: [session],

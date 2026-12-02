@@ -168,7 +168,9 @@ function OutcomeText({ outcome, showRange = true }: { outcome: Outcome; showRang
   return (
     <>
       {showRange && <span className="turn-outcome-range">{range}</span>}
-      <span className="turn-outcome-copy">{text}</span>
+      <span className="turn-outcome-copy" data-testid="monitor-turn-verdict">
+        {text}
+      </span>
     </>
   );
 }
