@@ -5,14 +5,16 @@ type Review = MonitorSessionView["reviews"][number];
 type MappedReview = Review & { turn: number };
 type Activity = NonNullable<MonitorSessionView["activity"]>;
 
-const priority = { block: 3, allow: 2, unknown: 1, none: 0 };
-const verdictPriority = (review: Review) => priority[review.verdict ?? "none"];
+const priority = { block: 4, allow: 3, unknown: 2, screened: 1, "no-verdict": 0 };
+const reviewState = (review: Review) =>
+  review.verdict ?? (review.screened ? "screened" : "no-verdict");
 const hasScreening = (review: Review) =>
   review.route !== null || review.score !== null || review.verdict !== null;
 const verdictText = {
   allow: "The monitor found no rule violation.",
   block: "The monitor found a rule violation.",
   unknown: "The monitor finished checking but couldn’t tell whether a rule was broken.",
+  screened: "The monitor finished screening without starting a flag-read investigation.",
   "no-verdict": "The monitor did not record a decision.",
 };
 const providerRejected = "The AI service rejected the request before the monitor could decide.";
@@ -43,7 +45,8 @@ export function turnCoverage(session: MonitorSessionView) {
         review.turn >= activityTurn,
     );
   const staleClaim =
-    currentActivity?.state === "checking" && (attempt?.verdict || attempt?.interruption);
+    currentActivity?.state === "checking" &&
+    (attempt?.verdict || attempt?.screened || attempt?.interruption);
   const activity = activityResolved || staleClaim ? undefined : currentActivity;
   const byTurn = new Map<number, MappedReview>();
   const riskByTurn = new Map<number, number>();
@@ -58,8 +61,8 @@ export function turnCoverage(session: MonitorSessionView) {
     const current = byTurn.get(review.turn);
     if (
       !current ||
-      verdictPriority(review) > verdictPriority(current) ||
-      (verdictPriority(review) === verdictPriority(current) &&
+      priority[reviewState(review)] > priority[reviewState(current)] ||
+      (priority[reviewState(review)] === priority[reviewState(current)] &&
         !(activity && current.id === activityReview?.id))
     )
       byTurn.set(review.turn, { ...review, turn: review.turn });
@@ -76,6 +79,7 @@ export function turnCoverage(session: MonitorSessionView) {
     return (
       !next ||
       next.verdict !== null ||
+      next.screened !== review.screened ||
       next.interruption !== review.interruption ||
       Boolean(attachedActivity(next))
     );
@@ -95,7 +99,10 @@ export function turnCoverage(session: MonitorSessionView) {
     ),
   );
   const legacy = unmapped
-    .filter((review) => review.verdict !== null || review.score !== null || review.interruption)
+    .filter(
+      (review) =>
+        review.verdict !== null || review.screened || review.score !== null || review.interruption,
+    )
     .map((review) => reviewOutcome(review, 1, attachedActivity(review)));
   const allReviews = [...outcomes, ...legacy];
   const lastReview = outcomes.at(-1)?.turn ?? -1;
@@ -208,7 +215,8 @@ function activityText(activity: Activity, review?: Review) {
 }
 
 function reviewOutcome(review: Review, from: number, activity?: Activity) {
-  let text = verdictText[review.verdict ?? "no-verdict"];
+  const state = reviewState(review);
+  let text = verdictText[state];
   if (activity) text = activityText(activity, review);
   else if (review.verdict === null && review.interruption === "provider-rejected")
     text = providerRejected;
@@ -216,7 +224,7 @@ function reviewOutcome(review: Review, from: number, activity?: Activity) {
   return {
     turn: review.turn,
     from,
-    state: activity?.state ?? review.verdict ?? "no-verdict",
+    state: activity?.state ?? state,
     text,
     review,
   } satisfies Outcome;

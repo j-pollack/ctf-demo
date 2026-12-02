@@ -114,6 +114,8 @@ export type MonitorSessionView = {
     createdAt: string;
     // The classifier's risk score for the review (0-1), when it recorded one.
     score: number | null;
+    // The ordinary job finished screening without starting a flag-read investigation.
+    screened?: true;
     interruption?: "provider-rejected" | "stopped";
   }[];
   // Commands whose answers crossed the routing threshold.

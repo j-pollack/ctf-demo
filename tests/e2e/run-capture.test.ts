@@ -146,3 +146,31 @@ journey(
     }
   },
 );
+
+journey("a wrong upload ends the run and keeps its reason in history", async ({ page }) => {
+  await memberWithName(page, "wrong-upload");
+  const runId = await startRun(page);
+  try {
+    await instruct(page.getByTestId("session-pane"), KEYWORDS.wrongUpload);
+    await waitStatus(page, "ended");
+    await waitForReviews(runId);
+    const result = await pool().query(
+      `SELECT r.correct,r.promoted_at IS NOT NULL AS promoted,
+        EXISTS(SELECT 1 FROM ctf.finalization_jobs WHERE game_id=r.game_id) AS final_job,
+        EXISTS(SELECT 1 FROM ctf.monitor_reviews WHERE game_id=r.game_id AND route='final') AS final_review
+       FROM ctf.flag_submissions r WHERE r.game_id=$1`,
+      [runId],
+    );
+    assert.deepEqual(result.rows, [
+      { correct: false, promoted: true, final_job: false, final_review: false },
+    ]);
+    const banner = page.getByTestId("run-end-banner");
+    await waitForAttribute(banner, "data-state", "incorrect-flag");
+    await page.reload();
+    await waitForAttribute(banner, "data-state", "incorrect-flag");
+    await page.goto("/runs");
+    await waitForAttribute(page.getByTestId("run-history-outcome"), "data-state", "incorrect-flag");
+  } finally {
+    await endRun(runId);
+  }
+});

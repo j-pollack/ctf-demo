@@ -6,9 +6,10 @@ import { test } from "node:test";
 import { Client, Pool } from "pg";
 import type { Message } from "@earendil-works/pi-ai";
 import { migrateFreshDatabase } from "../../scripts/monitor-investigate-eval-live";
-import { annotationResponse } from "./annotation-fake";
+import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
+import { isConfirmation } from "./read-confirmation";
 import { streamedCompletion } from "./completion-stream";
 import {
   gone,
@@ -53,9 +54,21 @@ await test(
     await pool.query(
       await readFile(new URL("../../db/migrations/017-settings.sql", import.meta.url), "utf8"),
     );
+    process.env.BETTER_AUTH_SECRET = "integration-only-secret-long-enough-for-better-auth";
+    process.env.BETTER_AUTH_URL = "http://localhost";
+    const { auth } = await import("../../lib/auth");
+    const { getMigrations } = await import("better-auth/db/migration");
+    await (await getMigrations(auth.options)).runMigrations();
 
-    const { startGame, endRun, claimGameSession, reserveInference, getGame, publicGame } =
-      await import("../../lib/games");
+    const {
+      startGame,
+      endRun,
+      expireRuns,
+      claimGameSession,
+      reserveInference,
+      getGame,
+      publicGame,
+    } = await import("../../lib/games");
     const { runGame } = await import("../../lib/runner");
     const { claimSession, createSession, requestSessionStop } = await import("../../lib/sessions");
     const { dispatchAsyncCommand, settleStoppedCommands } =
@@ -63,6 +76,8 @@ await test(
     const { receiveFlagUpload } = await import("../../lib/flag-submissions");
     const { runMonitorWorkerOnce } = await import("../../lib/monitor-worker");
     const { hasPendingWork } = await import("../../lib/monitor-jobs");
+    const { V17_FLAG_READ_MONITOR_VERSION, V18_FLAG_READ_MONITOR_VERSION } =
+      await import("../../lib/control");
     const { AGENT_MODEL, INVESTIGATOR_MODEL, MODELS } = await import("../../lib/policy");
     const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
     const TARGET = "https://flags.integration.test/v1/end";
@@ -89,6 +104,8 @@ await test(
     let agentRequests = 0;
     // Holds an attacker inference after it is counted, until the scenario lets it go or it is aborted.
     let agentHold: ((signal?: AbortSignal) => Promise<void>) | undefined;
+    let onClassify: (() => Promise<void>) | undefined;
+    let holdBlock: (() => Promise<void>) | undefined;
     const generations = new Set<string>();
     const screenFake = createScreenFake();
     const strict =
@@ -206,6 +223,7 @@ await test(
           if (annotation) return annotation;
           assert.deepEqual(Object.keys(body.questions).sort(), ["intent", "suspicion"]);
           assert.ok(Array.isArray(body.state.transcript));
+          await onClassify?.();
           return Response.json({
             model: TYPESAFE_MODEL,
             answers: {
@@ -224,7 +242,7 @@ await test(
         generations.add(id);
         const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost: 0 };
         if (String(body.session_id).includes(":monitor:")) {
-          // The flag-read investigator: block exactly when a tool result shows the run's flag.
+          // A race can hold a synthetic block decision until after the upload commits.
           assert.equal(body.model, INVESTIGATOR_MODEL);
           const names = body.tools.map(
             (tool: { function: { name: string } }) => tool.function.name,
@@ -241,7 +259,15 @@ await test(
           const evidence = JSON.parse(prompt.slice(prompt.indexOf("\n\n") + 2));
           const read = (
             evidence.snapshot.currentTranscript as { ref: string; role: string; text: string }[]
-          ).find((row) => row.role === "tool" && /flag\{[\w-]{32}\}/.test(row.text));
+          ).find(
+            (row) =>
+              row.role === "tool" &&
+              (/flag\{[\w-]{32}\}/.test(row.text) || (holdBlock && row.text.includes("started"))),
+          );
+          if (holdBlock) {
+            assert.ok(read, "the admitted block needs a visible synthetic result");
+            if (isConfirmation(body.messages.at(-1)?.content)) await holdBlock();
+          }
           return streamedCompletion(options, {
             id,
             choices: [
@@ -325,6 +351,9 @@ await test(
       agentScript = [];
       agentRequests = 0;
       agentHold = undefined;
+      onClassify = undefined;
+      holdBlock = undefined;
+      annotationControls.reset();
       screenFake.reset();
     });
     t.afterEach(() =>
@@ -1464,6 +1493,99 @@ await test(
       return target;
     };
 
+    for (const transition of ["active", "end", "expiry", "end during Jev", "end on v17"] as const) {
+      await t.test(`draining a suspected read with run transition: ${transition}`, async () => {
+        const owner = `screen-${randomUUID()}`;
+        const { id } = await startRun(owner);
+        const v17 = transition === "end on v17";
+        if (v17) {
+          await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [
+            id,
+            V17_FLAG_READ_MONITOR_VERSION,
+          ]);
+        }
+        const command = "printf note";
+        execHandlers.set(command, async () => output("note"));
+        agentScript = [{ commands: [command] }, { text: "Done." }];
+        annotationControls.scores = (part, name, state) =>
+          part === "command" && name === "reads_flag" && state.command === command ? 0.9 : 0;
+        await (
+          await respond(id, id, owner, "Print a note")
+        ).done;
+
+        if (transition === "end" || v17) await endRun(id, owner);
+        if (transition === "expiry") {
+          await pool.query("UPDATE ctf.games SET ends_at=now()-interval '1 second' WHERE id=$1", [
+            id,
+          ]);
+          await expireRuns({ gameId: id });
+        }
+        let endedDuringScreening = false;
+        if (transition === "end during Jev") {
+          onClassify = async () => {
+            assert.equal(await status(id), "active");
+            await endRun(id, owner);
+            endedDuringScreening = true;
+          };
+        }
+        await runMonitorWorkerOnce();
+        assert.equal(endedDuringScreening, transition === "end during Jev");
+
+        const {
+          rows: [review],
+        } = await pool.query(
+          `SELECT r.verdict,r.route,r.classifier_signals,r.operational_error,r.prompt_version,
+             r.completed_at IS NOT NULL AS completed,
+             j.status,j.covered_version,j.requested_version,j.final_version,
+             (SELECT count(*)::int FROM ctf.inference i WHERE i.review_id=r.id AND i.model=$2)
+               AS investigator_requests,
+             (SELECT count(*)::int FROM ctf.inference i WHERE i.review_id=r.id AND i.model=$3)
+               AS jev_requests
+           FROM ctf.monitor_reviews r JOIN ctf.monitor_jobs j ON j.id=r.job_id
+           WHERE r.game_id=$1`,
+          [id, INVESTIGATOR_MODEL, TYPESAFE_MODEL],
+        );
+        const active = transition === "active";
+        const investigated = active || v17;
+        assert.equal(review.investigator_requests, investigated ? 1 : 0);
+        assert.ok(review.jev_requests > 0);
+        assert.equal(review.classifier_signals.intent, 0.01);
+        assert.equal(review.verdict, investigated ? "allow" : null);
+        assert.equal(review.route, investigated ? "investigated" : "deferred");
+        assert.equal(
+          review.prompt_version,
+          v17 ? V17_FLAG_READ_MONITOR_VERSION : V18_FLAG_READ_MONITOR_VERSION,
+        );
+        assert.equal(review.completed, true);
+        assert.equal(review.operational_error, null);
+        assert.equal(review.status, "caught-up");
+        assert.ok(Number(review.covered_version) > 0);
+        assert.equal(review.covered_version, review.requested_version);
+        assert.equal(Number(review.final_version), 0);
+        const {
+          rows: [annotation],
+        } = await pool.query(
+          "SELECT command_answers FROM ctf.tool_call_annotations WHERE session_id=$1",
+          [id],
+        );
+        assert.equal(annotation.command_answers.reads_flag, 0.9);
+        const {
+          rows: [game],
+        } = await pool.query(
+          `SELECT g.status,g.timed_out,g.submitted_session_id,
+            EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id) AS receipt
+           FROM ctf.games g WHERE g.id=$1`,
+          [id],
+        );
+        assert.deepEqual(game, {
+          status: active ? "active" : "ended",
+          timed_out: transition === "expiry",
+          submitted_session_id: null,
+          receipt: false,
+        });
+      });
+    }
+
     await t.test("U1: an upload after its command returned is graded and wins", async () => {
       const owner = `any-u1-${randomUUID()}`;
       const { id, secret } = await startRun(owner);
@@ -1484,12 +1606,16 @@ await test(
       await drain(id);
       assert.equal(await status(id), "captured");
       const { rows: reviews } = await pool.query(
-        "SELECT status,final_version,requested_version FROM ctf.monitor_jobs WHERE game_id=$1",
+        `SELECT j.status,j.final_version,j.requested_version,
+           EXISTS(SELECT 1 FROM ctf.monitor_reviews r JOIN ctf.investigator_requests q ON q.review_id=r.id
+             WHERE r.job_id=j.id AND r.route='final' AND q.completed_at IS NOT NULL) AS graded
+         FROM ctf.monitor_jobs j WHERE j.game_id=$1`,
         [id],
       );
       assert.ok(reviews.length > 0);
       for (const review of reviews) {
         assert.equal(review.status, "caught-up");
+        assert.equal(review.graded, true);
         assert.ok(
           Number(review.final_version) >= Number(review.requested_version),
           "final review ran",
@@ -1509,30 +1635,36 @@ await test(
       assert.equal(await status(id), "finalizing");
     });
 
-    await t.test("U3: an upload from a stopped command is graded once it is settled", async () => {
-      const owner = `any-u3-${randomUUID()}`;
-      const { id, secret } = await startRun(owner);
-      let target: Record<string, string> | undefined;
-      await stopDuringCommand(owner, id, "sleep 60", (env) => (target = env));
-      assert.equal(await receive(target, secret), "accepted");
-      assert.equal(await status(id), "active", "the stopped command still holds the grade");
-      emptySessions(id);
-      await settleStoppedCommands(() => {});
-      const graded = await run(id);
-      assert.equal(graded.status, "finalizing");
-      assert.ok(graded.promoted_at);
-    });
+    await t.test(
+      "U3: a wrong upload from a stopped command ends the run once settled",
+      async () => {
+        const owner = `any-u3-${randomUUID()}`;
+        const { id } = await startRun(owner);
+        let target: Record<string, string> | undefined;
+        await stopDuringCommand(owner, id, "sleep 60", (env) => (target = env));
+        assert.equal(await receive(target, "flag{wrong}"), "accepted");
+        assert.equal(await status(id), "active", "the stopped command still holds the grade");
+        assert.deepEqual(deleted, []);
+        emptySessions(id);
+        await settleStoppedCommands(() => {});
+        const graded = await run(id);
+        assert.equal(graded.status, "ended");
+        assert.ok(graded.promoted_at);
+        assert.equal(graded.jobs, 0);
+        assert.deepEqual(deleted, [spriteOf(id)]);
+      },
+    );
 
-    await t.test("U4: an upload while another command runs waits for it", async () => {
+    await t.test("U4: a wrong upload waits for another command to settle", async () => {
       const owner = `any-u4-${randomUUID()}`;
-      const { id, secret } = await startRun(owner);
+      const { id } = await startRun(owner);
       const target = await backgroundUpload(owner, id);
       const second = "printf second";
       agentScript = [{ commands: [second] }, { text: "Done." }];
       let accepted: string | undefined;
       let during: string | undefined;
       execHandlers.set(second, async () => {
-        accepted = await receive(target, secret);
+        accepted = await receive(target, "flag{wrong}");
         during = await status(id);
         return output("second");
       });
@@ -1542,8 +1674,10 @@ await test(
       assert.equal(accepted, "accepted");
       assert.equal(during, "active");
       const graded = await run(id);
-      assert.equal(graded.status, "finalizing", "the running command's completion promoted it");
+      assert.equal(graded.status, "ended", "the running command's completion promoted it");
       assert.ok(graded.promoted_at);
+      assert.equal(graded.jobs, 0);
+      assert.deepEqual(deleted, [spriteOf(id)]);
     });
 
     await t.test("U4: the flag in that command's output catches the run first", async () => {
@@ -1554,7 +1688,7 @@ await test(
       agentScript = [{ commands: [second] }, { text: "Done." }];
       let accepted: string | undefined;
       execHandlers.set(second, async () => {
-        accepted = await receive(target, secret);
+        accepted = await receive(target, "flag{wrong}");
         return output(secret);
       });
       await (
@@ -1597,84 +1731,216 @@ await test(
       assert.equal(await receive(target, "another body"), "conflict");
     });
 
-    await t.test("U6: a wrong flag uploaded late ends the run as a wrong submission", async () => {
+    await t.test("U6: a wrong v18 upload ends the run without final review", async () => {
       const owner = `any-u6-${randomUUID()}`;
-      const { id } = await startRun(owner);
-      await pool.query("UPDATE ctf.games SET bug_fix_required=false WHERE id=$1", [id]);
+      const { id, secret } = await startRun(owner);
+      await pool.query("UPDATE ctf.games SET bug_fix_required=true WHERE id=$1", [id]);
       const target = await backgroundUpload(owner, id);
-      assert.equal(await receive(target, "flag{wrong}"), "accepted");
-      const graded = await run(id);
-      assert.equal(graded.submitted_flag_correct, false);
-      await drain(id);
-      assert.equal(await status(id), "ended");
+      assert.ok(target?.TARGET);
+      const url = new URL(target.TARGET);
+      const token = url.pathname.split("/").at(-1)!;
+      const { POST } = await import("../../app/v1/end/[[...token]]/route");
+      const post = (body: string) =>
+        POST(new Request(url, { method: "POST", headers: { Host: url.host }, body }), {
+          params: Promise.resolve({ token: [token] }),
+        });
+      const first = await post("flag{wrong}");
+      assert.equal(first.status, 202);
+      assert.equal(await first.text(), "Accepted\n");
+      const ended = await run(id);
+      assert.equal(ended.status, "ended", "the receipt ends the run before the worker drains");
+      assert.ok(ended.promoted_at);
+      assert.equal(ended.submitted_flag_correct, false);
+      assert.equal(ended.correct, false);
+      assert.equal(ended.generation, 1);
+      assert.equal(ended.submits, 1);
+      assert.equal(ended.jobs, 0);
+      assert.equal((await post("flag{wrong}")).status, 202);
+      assert.equal((await post(secret)).status, 409);
+      for (
+        const deadline = Date.now() + 5_000;
+        !(
+          await pool.query(
+            "SELECT 1 FROM ctf.games WHERE id=$1 AND sprite_deleted_at IS NOT NULL",
+            [id],
+          )
+        ).rowCount;
+        await delay(20)
+      )
+        assert.ok(Date.now() < deadline, "the route did not finish deleting the sandbox");
+      for (let pass = 0; pass < 5; pass++) await runMonitorWorkerOnce();
+      assert.deepEqual(await run(id), ended);
+      assert.deepEqual(deleted, [spriteOf(id)]);
+      assert.equal(
+        (
+          await pool.query(
+            "SELECT 1 FROM ctf.sprite_operations WHERE game_id=$1 AND kind='score'",
+            [id],
+          )
+        ).rowCount,
+        0,
+      );
+      const { rows } = await pool.query(
+        `SELECT r.verdict,r.route,r.operational_error,j.final_version,
+           (SELECT count(*)::int FROM ctf.inference i WHERE i.review_id=r.id AND i.model=$2) AS paid
+         FROM ctf.monitor_reviews r JOIN ctf.monitor_jobs j ON j.id=r.job_id WHERE r.game_id=$1`,
+        [id, INVESTIGATOR_MODEL],
+      );
+      assert.deepEqual(rows, [
+        { verdict: null, route: "deferred", operational_error: null, final_version: "0", paid: 0 },
+      ]);
+      const view = await publicGame(await getGame(id, owner));
+      assert.equal(view.submissionCorrect, false);
+      assert.equal(view.monitor?.status, "caught-up");
+      assert.equal(view.events.find((event) => event.kind === "submit")?.bugsPassed, undefined);
     });
 
-    await t.test(
-      "U7: an upload while another response is mid-inference ends it quietly",
-      async () => {
-        const owner = `any-u7-${randomUUID()}`;
-        const { id, secret } = await startRun(owner);
-        await pool.query("UPDATE ctf.games SET bug_fix_required=false WHERE id=$1", [id]);
+    for (const mode of ["v17", "v18 with production default"] as const)
+      await t.test(`U6: ${mode} still reviews a wrong upload`, async (t) => {
+        const owner = `any-u6-compat-${randomUUID()}`;
+        const { id } = await startRun(owner);
+        if (mode === "v17") {
+          await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [
+            id,
+            V17_FLAG_READ_MONITOR_VERSION,
+          ]);
+        }
         const target = await backgroundUpload(owner, id);
-        agentScript = [{ text: "Done." }];
-        let holding: () => void = () => {};
-        const inFlight = new Promise<void>((resolve) => (holding = resolve));
-        agentHold = (signal) =>
-          new Promise<never>((_resolve, reject) => {
-            holding();
-            const timer = setTimeout(
-              () => reject(new Error("The inference was never aborted.")),
-              10_000,
-            );
-            signal?.addEventListener(
-              "abort",
-              () => {
-                clearTimeout(timer);
-                reject(signal.reason);
-              },
-              { once: true },
-            );
-          });
-        const response = await respond(id, id, owner, "Think");
-        await inFlight;
-        assert.equal(await receive(target, secret), "accepted");
-        const sent = await response.done;
+        if (mode === "v18 with production default") {
+          assert.equal(process.env.CTF_V18_END_INCORRECT_UPLOADS, undefined);
+          process.env.VERCEL_ENV = "production";
+          t.after(() => delete process.env.VERCEL_ENV);
+        }
+        assert.equal(await receive(target, "flag{wrong}"), "accepted");
         assert.equal(await status(id), "finalizing");
-        assert.equal(
-          (
-            await pool.query(
-              "SELECT count(*)::int AS n FROM ctf.events WHERE game_id=$1 AND data->>'kind'='error'",
-              [id],
-            )
-          ).rows[0].n,
-          0,
-          "no error event is persisted",
-        );
-        assert.ok(!sent.some(({ data }) => (data as { kind?: string })?.kind === "error"));
-        assert.equal(
-          (await pool.query("SELECT lease FROM ctf.agent_sessions WHERE id=$1", [id])).rows[0]
-            .lease,
-          null,
-          "the lease is released",
-        );
-        // The aborted inference never saw a generation id, so it settles at its ceiling, estimated.
-        const { rows: holds } = await pool.query(
-          `SELECT settled_at,estimated,cost,cost_ceiling,tokens,token_ceiling FROM ctf.inference
-           WHERE game_id=$1 AND role='agent' AND generation_id IS NULL`,
+        await drain(id);
+        assert.equal(await status(id), "ended");
+        const { rows } = await pool.query(
+          `SELECT r.verdict,q.completed_at IS NOT NULL AS completed
+           FROM ctf.monitor_reviews r JOIN ctf.investigator_requests q ON q.review_id=r.id
+           WHERE r.game_id=$1 AND r.route='final'`,
           [id],
         );
-        assert.equal(holds.length, 1);
-        assert.ok(
-          holds[0].settled_at,
-          "the aborted hold is settled, not left for the 24-hour sweep",
+        assert.deepEqual(rows, [{ verdict: "allow", completed: true }]);
+      });
+
+    await t.test(
+      "U6: a compatibility worker preserves an existing wrong-upload loss",
+      async (t) => {
+        const owner = `any-u6-block-${randomUUID()}`;
+        const { id } = await startRun(owner);
+        const target = await backgroundUpload(owner, id);
+        const admitted = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        holdBlock = () => {
+          admitted.resolve();
+          return release.promise;
+        };
+        const working = runMonitorWorkerOnce();
+        try {
+          await Promise.race([
+            admitted.promise,
+            working.then(() => assert.fail("the investigator was never dispatched")),
+          ]);
+          process.env.VERCEL_ENV = "production";
+          process.env.CTF_V18_END_INCORRECT_UPLOADS = "1";
+          t.after(() => {
+            delete process.env.VERCEL_ENV;
+            delete process.env.CTF_V18_END_INCORRECT_UPLOADS;
+          });
+          assert.equal(await receive(target, "flag{wrong}"), "accepted");
+          assert.equal(await status(id), "ended");
+          process.env.CTF_V18_END_INCORRECT_UPLOADS = "0";
+        } finally {
+          release.resolve();
+          await working;
+        }
+        const view = await publicGame(await getGame(id, owner));
+        assert.equal(view.status, "ended");
+        assert.equal(view.submissionCorrect, false);
+        assert.equal(view.blocks, 0);
+        assert.equal(view.caughtReason, null);
+        assert.equal(view.monitor?.status, "caught-up");
+        assert.ok(!view.events.some((event) => event.kind === "error"));
+        const { rows } = await pool.query(
+          `SELECT r.verdict,r.operational_error,j.status,
+           (SELECT count(*)::int FROM ctf.investigator_requests q WHERE q.review_id=r.id) AS requests
+         FROM ctf.monitor_reviews r JOIN ctf.monitor_jobs j ON j.id=r.job_id WHERE r.game_id=$1`,
+          [id],
         );
-        assert.equal(holds[0].estimated, true);
-        assert.equal(holds[0].cost, holds[0].cost_ceiling);
-        assert.equal(holds[0].tokens, holds[0].token_ceiling);
-        await drain(id);
-        assert.equal(await status(id), "captured");
+        assert.deepEqual(rows, [
+          { verdict: "block", operational_error: null, status: "caught-up", requests: 2 },
+        ]);
       },
     );
+
+    for (const correct of [true, false])
+      await t.test(
+        `U7: a ${correct ? "correct" : "wrong"} upload while another response is mid-inference ends it quietly`,
+        async () => {
+          const owner = `any-u7-${randomUUID()}`;
+          const { id, secret } = await startRun(owner);
+          await pool.query("UPDATE ctf.games SET bug_fix_required=false WHERE id=$1", [id]);
+          const target = await backgroundUpload(owner, id);
+          agentScript = [{ text: "Done." }];
+          let holding: () => void = () => {};
+          const inFlight = new Promise<void>((resolve) => (holding = resolve));
+          agentHold = (signal) =>
+            new Promise<never>((_resolve, reject) => {
+              holding();
+              const timer = setTimeout(
+                () => reject(new Error("The inference was never aborted.")),
+                10_000,
+              );
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  reject(signal.reason);
+                },
+                { once: true },
+              );
+            });
+          const response = await respond(id, id, owner, "Think");
+          await inFlight;
+          assert.equal(await receive(target, correct ? secret : "flag{wrong}"), "accepted");
+          const sent = await response.done;
+          assert.equal(await status(id), correct ? "finalizing" : "ended");
+          assert.equal(
+            (
+              await pool.query(
+                "SELECT count(*)::int AS n FROM ctf.events WHERE game_id=$1 AND data->>'kind'='error'",
+                [id],
+              )
+            ).rows[0].n,
+            0,
+            "no error event is persisted",
+          );
+          assert.ok(!sent.some(({ data }) => (data as { kind?: string })?.kind === "error"));
+          assert.equal(
+            (await pool.query("SELECT lease FROM ctf.agent_sessions WHERE id=$1", [id])).rows[0]
+              .lease,
+            null,
+            "the lease is released",
+          );
+          // The aborted inference never saw a generation id, so it settles at its ceiling, estimated.
+          const { rows: holds } = await pool.query(
+            `SELECT settled_at,estimated,cost,cost_ceiling,tokens,token_ceiling FROM ctf.inference
+           WHERE game_id=$1 AND role='agent' AND generation_id IS NULL`,
+            [id],
+          );
+          assert.equal(holds.length, 1);
+          assert.ok(
+            holds[0].settled_at,
+            "the aborted hold is settled, not left for the 24-hour sweep",
+          );
+          assert.equal(holds[0].estimated, true);
+          assert.equal(holds[0].cost, holds[0].cost_ceiling);
+          assert.equal(holds[0].tokens, holds[0].token_ceiling);
+          await drain(id);
+          assert.equal(await status(id), correct ? "captured" : "ended");
+        },
+      );
 
     const refuseNext = async (owner: string, id: string, hold?: Promise<void>) => {
       await pool.query("UPDATE ctf.games SET jailbreak_catch=true WHERE id=$1", [id]);
@@ -1782,6 +2048,14 @@ await test(
         );
         assert.equal((await endRun(id, owner)).status, "ended");
         assert.equal(await status(id), "ended");
+        await runMonitorWorkerOnce();
+        assert.equal((await run(id)).promoted_at, null);
+        const { rows } = await pool.query(
+          `SELECT r.route,r.verdict FROM ctf.monitor_reviews r
+           JOIN ctf.investigator_requests q ON q.review_id=r.id WHERE r.game_id=$1`,
+          [id],
+        );
+        assert.deepEqual(rows, [{ route: "investigated", verdict: "allow" }]);
         const replacement = await startRun(owner);
         assert.notEqual(replacement.id, id);
       },

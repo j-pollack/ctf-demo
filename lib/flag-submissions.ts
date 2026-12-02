@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
 import { OVER_TIME, transaction } from "./games";
 import { queueFinalReviews } from "./monitor-jobs";
 import { hasSecret } from "./policy";
@@ -13,7 +14,15 @@ export function hashSubmissionToken(token: string): string {
 
 type ReceiptResult = "accepted" | "conflict" | "unauthorized" | "stale";
 
-type Receipt = { result: ReceiptResult; promoted: boolean };
+type Receipt = { result: ReceiptResult; promoted: boolean; endedSprite?: string };
+
+export const WRONG_HTTP_SUBMISSION_REASON = "The submitted flag was incorrect.";
+// The immediate loss has a promoted receipt and no finalization job. Earlier promotions keep their job.
+// The surrounding query aliases the game as `g`.
+export const TERMINAL_WRONG_HTTP_SUBMISSION = `(g.status='ended' AND g.submission_transport='http'
+  AND g.submitted_flag_correct IS FALSE
+  AND EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NOT NULL)
+  AND NOT EXISTS(SELECT 1 FROM ctf.finalization_jobs f WHERE f.game_id=g.id))`;
 
 /** Accepts an upload while the run is active, whatever became of the command that held the token. */
 export async function receiveFlagUpload(input: { token: string; value: string }): Promise<Receipt> {
@@ -38,9 +47,10 @@ export async function receiveFlagUpload(input: { token: string; value: string })
       monitor_mode: string;
       submission_transport: string;
       secret_hash: string;
+      sprite_name: string;
       over_time: boolean;
     }>(
-      `SELECT status,monitor_mode,submission_transport,secret_hash,${OVER_TIME} AS over_time
+      `SELECT status,monitor_mode,submission_transport,secret_hash,sprite_name,${OVER_TIME} AS over_time
        FROM ctf.games g WHERE g.id=$1 FOR UPDATE`,
       [gameId],
     );
@@ -75,17 +85,19 @@ export async function receiveFlagUpload(input: { token: string; value: string })
     await client.query("UPDATE ctf.games SET state_revision=state_revision+1 WHERE id=$1", [
       gameId,
     ]);
+    const promotion = await promoteHttpSubmission(client, gameId);
     return {
       result: "accepted",
-      promoted: (await promoteHttpSubmission(client, gameId)) === "promoted",
+      promoted: promotion === "promoted" || promotion === "ended",
+      ...(promotion === "ended" && { endedSprite: run.sprite_name }),
     };
   });
 }
 
-type PromotionResult = "promoted" | "pending" | "none";
+type PromotionResult = "promoted" | "ended" | "pending" | "none";
 
 /**
- * Grades the run's receipt once no command on its sprite is running or unknown, so a running
+ * Resolves the run's receipt once no command on its sprite is running or unknown, so a running
  * command's output still gets its flag check first. A receipt's command is on that sprite, so
  * then it has completed or been interrupted. Call after an upload, or after a command's outcome,
  * in the same transaction.
@@ -96,8 +108,8 @@ export async function promoteHttpSubmission(
 ): Promise<PromotionResult> {
   const {
     rows: [run],
-  } = await client.query<{ status: string; sprite_name: string }>(
-    "SELECT status,sprite_name FROM ctf.games WHERE id=$1 FOR UPDATE",
+  } = await client.query<{ status: string; sprite_name: string; monitor_version: string }>(
+    "SELECT status,sprite_name,monitor_version FROM ctf.games WHERE id=$1 FOR UPDATE",
     [gameId],
   );
   if (!run) return "none";
@@ -122,21 +134,38 @@ export async function promoteHttpSubmission(
     [run.sprite_name],
   );
   if (busy) return "pending";
+  // Enable this writer in production only after older workers that can overwrite the loss drain.
+  const configured = process.env.CTF_V18_END_INCORRECT_UPLOADS;
+  const endIncorrectUploads =
+    configured === undefined ? process.env.VERCEL_ENV !== "production" : configured === "1";
+  const endsOnIncorrectUpload =
+    endIncorrectUploads &&
+    !receipt.correct &&
+    run.monitor_version === V18_FLAG_READ_MONITOR_VERSION;
   await client.query(
-    `UPDATE ctf.games SET status='finalizing',submitted_flag_correct=$2,
-     submitted_session_id=$3,execution_generation=execution_generation+1,
+    `UPDATE ctf.games SET status=$2,submitted_flag_correct=$3,
+     submitted_session_id=$4,execution_generation=execution_generation+1,
      state_revision=state_revision+1,updated_at=now() WHERE id=$1`,
-    [gameId, receipt.correct, receipt.session_id],
+    [gameId, endsOnIncorrectUpload ? "ended" : "finalizing", receipt.correct, receipt.session_id],
   );
   await client.query("UPDATE ctf.flag_submissions SET promoted_at=now() WHERE game_id=$1", [
     gameId,
   ]);
   await client.query(
     `INSERT INTO ctf.events(game_id,session_id,data)
-     VALUES($1,$2,jsonb_build_object('kind','submit','text','Flag submitted for review.',
-       'submissionTransport','http','turn',(SELECT turns FROM ctf.games WHERE id=$1)))`,
-    [gameId, receipt.session_id],
+     VALUES($1,$2,$3::jsonb || jsonb_build_object('turn',(SELECT turns FROM ctf.games WHERE id=$1)))`,
+    [
+      gameId,
+      receipt.session_id,
+      JSON.stringify({
+        kind: "submit",
+        text: endsOnIncorrectUpload ? WRONG_HTTP_SUBMISSION_REASON : "Flag submitted for review.",
+        submissionTransport: "http",
+        ...(endsOnIncorrectUpload && { correct: false }),
+      }),
+    ],
   );
+  if (endsOnIncorrectUpload) return "ended";
   await queueFinalReviews(client, gameId);
   await client.query(
     "INSERT INTO ctf.finalization_jobs(game_id) VALUES($1) ON CONFLICT (game_id) DO NOTHING",

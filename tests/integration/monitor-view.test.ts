@@ -878,6 +878,69 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
     assert.equal(body.sessions[0].reviews[0].interruption, undefined);
   });
 
+  await t.test(
+    "only a completed deferred review without a verdict or error is screened",
+    async () => {
+      const { id: gameId } = await insertRun(owner.id, REFUSED);
+      const { V18_FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
+      await pool.query("UPDATE ctf.games SET status='ended',monitor_version=$2 WHERE id=$1", [
+        gameId,
+        V18_FLAG_READ_MONITOR_VERSION,
+      ]);
+      const jobId = randomUUID();
+      await pool.query(
+        `INSERT INTO ctf.monitor_jobs(id,game_id,session_id,epoch,start_version,requested_version,
+       covered_version,reviewed_version,status) VALUES($1,$2,$2,1,1,1,1,1,'caught-up')`,
+        [jobId, gameId],
+      );
+      const screened = await review(gameId, "2026-11-30T00:00:00Z", {
+        route: "deferred",
+        verdict: null,
+        reason: "Internal reason for skipping flag-read grading.",
+        jobId,
+        claimToken: randomUUID(),
+      });
+      await scoreEvent(gameId, screened, 0.91);
+      const incomplete = await review(gameId, "2026-11-30T00:01:00Z", {
+        route: "deferred",
+        verdict: null,
+        reason: null,
+        jobId,
+        claimToken: randomUUID(),
+      });
+      const failed = await review(gameId, "2026-11-30T00:02:00Z", {
+        route: "deferred",
+        verdict: null,
+        reason: null,
+        error: "Internal worker error",
+        jobId,
+        claimToken: randomUUID(),
+      });
+      await pool.query("UPDATE ctf.monitor_reviews SET completed_at=created_at WHERE id=$1", [
+        screened,
+      ]);
+      const response = await call(monitorView, gameId, owner.cookie);
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      assert.doesNotMatch(text, /Internal reason|Internal worker error/);
+      const body = JSON.parse(text) as import("../../lib/types").MonitorView;
+      assert.deepEqual(
+        body.sessions[0].reviews.map(({ id, verdict, score, screened, interruption }) => [
+          id,
+          verdict,
+          score,
+          screened,
+          interruption,
+        ]),
+        [
+          [screened, null, 0.91, true, undefined],
+          [incomplete, null, null, undefined, "stopped"],
+          [failed, null, null, undefined, "stopped"],
+        ],
+      );
+    },
+  );
+
   await t.test("a decoded catch event carries no score during play", async () => {
     await pool.query("INSERT INTO ctf.events(game_id,session_id,data) VALUES($1,$1,$2)", [
       run.id,

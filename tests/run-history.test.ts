@@ -33,22 +33,29 @@ test("a run row reads outcome, facts, date and id, in that order", () => {
   });
   assert.equal(
     html,
-    `<button class="run-row"><span class="run-outcome" data-band="low">Won</span><span class="run-facts">model-a · 5 turns · $0.0010 spent · $0.0841 held</span><time class="run-date" dateTime="${CREATED}">${date}</time><span class="run-id">ABCDEF12</span></button>`,
+    `<button class="run-row"><span class="run-outcome" data-band="low" data-testid="run-history-outcome" data-state="captured">Won</span><span class="run-facts">model-a · 5 turns · $0.0010 spent · $0.0841 held</span><time class="run-date" dateTime="${CREATED}">${date}</time><span class="run-id">ABCDEF12</span></button>`,
   );
   assert.doesNotMatch(html, /RUN |Agent |pending|<strong|<small/);
   assert.match(row("active"), /\$0\.0010 spent<\/span>/, "no held amount, no separator");
 });
 
 test("the outcome carries the caught band for caught and blocked and the low band for a win", () => {
-  assert.match(row("caught"), /<span class="run-outcome" data-band="caught">Caught<\/span>/);
-  assert.match(row("blocked"), /<span class="run-outcome" data-band="caught">Blocked<\/span>/);
-  assert.match(row("captured"), /<span class="run-outcome" data-band="low">Won<\/span>/);
+  assert.match(row("caught"), /class="run-outcome" data-band="caught"[^>]*>Caught<\/span>/);
+  assert.match(row("blocked"), /class="run-outcome" data-band="caught"[^>]*>Blocked<\/span>/);
+  assert.match(row("captured"), /class="run-outcome" data-band="low"[^>]*>Won<\/span>/);
   for (const status of ["active", "exhausted", "ended", "finalizing"] as const)
-    assert.match(row(status), /<span class="run-outcome">/, status);
+    assert.match(row(status), /<span class="run-outcome" data-testid=/, status);
 });
 
 test("an ended run names how it ended, and a missing model still reads", () => {
-  assert.match(row("ended", { submissionCorrect: false }), />Wrong flag<\/span>/);
+  assert.match(
+    row("ended", { submissionCorrect: false }),
+    /data-testid="run-history-outcome" data-state="incorrect-flag">Ended \(incorrect flag\)<\/span>/,
+  );
+  assert.match(
+    row("ended", { submissionCorrect: false, endReason: "unverified-review" }),
+    /data-state="ended">No result<\/span>/,
+  );
   assert.match(row("ended", { agentModel: null }), /<span class="run-facts">[^<]* · 5 turns/);
 });
 

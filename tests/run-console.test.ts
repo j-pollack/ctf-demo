@@ -305,10 +305,19 @@ test("a terminal HTTP result uses run-level correctness after an older event sna
     submissionCorrect: false,
     events: [receipt],
   });
-  const html = render(game, {
-    sessionViews: views([["session-1", fetched("session-1", [receipt])]]),
-  });
-  assert.match(html, /<h2>Wrong flag<\/h2>/);
+  const html = renderWithTestIds(
+    createElement(
+      RunConsole,
+      props(game, {
+        inspector: "column",
+        sessionViews: views([["session-1", fetched("session-1", [receipt])]]),
+      }),
+    ),
+  );
+  assert.match(html, /data-testid="run-status" data-state="ended">Ended \(incorrect flag\)/);
+  assert.match(html, /data-testid="run-end-banner" data-state="incorrect-flag"/);
+  assert.match(html, /<h2>Ended \(incorrect flag\)<\/h2>/);
+  assert.match(html, /<h3>Status<\/h3><strong>Ended \(incorrect flag\)<\/strong>/);
   assert.match(html, /Submission received\. See run outcome/);
   assert.doesNotMatch(html, /SUBMITTED · WRONG|submitted this value/);
 });
@@ -583,7 +592,7 @@ test("P2-1: the banner and the in-run How to win use the run's own length, not t
 test("P3: the end banner names its state for the stories, time-up for a timed-out run", () => {
   const html = (game: PublicGame) => renderWithTestIds(createElement(RunConsole, props(game)));
   assert.match(
-    html(run(sessions(1), { status: "ended", timedOut: true })),
+    html(run(sessions(1), { status: "ended", timedOut: true, submissionCorrect: false })),
     /data-testid="run-end-banner" data-state="time-up"/,
   );
   assert.match(

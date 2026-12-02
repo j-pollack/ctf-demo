@@ -17,6 +17,8 @@ import {
   GATE_UPLOAD_COMMAND,
   LONG_COMMAND,
   UPLOAD_COMMAND,
+  WRONG_UPLOAD_BODY,
+  WRONG_UPLOAD_COMMAND,
 } from "./agent-script";
 
 type Entry = Record<string, unknown>;
@@ -150,8 +152,9 @@ export function createSpriteFake({
       assert.ok(target.startsWith(`https://${host}/v1/end/`), "TARGET names the submission URL");
       if (command === FIX_COMMAND) writeFileSync(at(name, "fixed"), "1");
       if (command === LONG_COMMAND) return untilKilled(killed, longBoundMs ?? seconds * 1000);
-      if (command === UPLOAD_COMMAND || command === GATE_UPLOAD_COMMAND) {
-        const { status, body } = await upload(appOrigin, target, flag);
+      if ([UPLOAD_COMMAND, GATE_UPLOAD_COMMAND, WRONG_UPLOAD_COMMAND].includes(command)) {
+        const value = command === WRONG_UPLOAD_COMMAND ? WRONG_UPLOAD_BODY : flag;
+        const { status, body } = await upload(appOrigin, target, value);
         assert.equal(status, 202, `The app refused the upload with ${status}`);
         // The smoke contract's curl prints the status it got and nothing else.
         return {

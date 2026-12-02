@@ -1,5 +1,16 @@
 import type { GameEvent, GameStatus, PublicGame } from "@/lib/types";
 
+export const INCORRECT_FLAG_LABEL = "Ended (incorrect flag)";
+
+export function isIncorrectFlagEnd({
+  status,
+  submissionCorrect,
+  endReason,
+  timedOut,
+}: Pick<PublicGame, "status" | "submissionCorrect" | "endReason"> & { timedOut?: boolean }) {
+  return status === "ended" && submissionCorrect === false && !endReason && !timedOut;
+}
+
 // The end-of-run banner. Only a capture is a win (the green `terminal`); every other terminal
 // state is a loss and gets the `loss` styling. `detail` says why, for a loss.
 const UNVERIFIED_DETAIL = {
@@ -38,7 +49,7 @@ export function endBanner(
               ]
             : submit?.correct === false
               ? [
-                  "Wrong flag",
+                  http ? INCORRECT_FLAG_LABEL : "Wrong flag",
                   http
                     ? "The uploaded contents did not match the flag, and you only get one try. Start a new run to try again."
                     : "The agent handed in something that isn’t the flag, and you only get one try. Start a new run to try again.",

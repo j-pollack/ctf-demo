@@ -2,6 +2,7 @@
 import React from "react";
 import { runHasEnded, type GameEvent, type GameRules, type PublicGame } from "@/lib/types";
 import { MonitorSaw } from "@/app/monitor-saw";
+import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { label, money, MonitorLabel, monitorProgressText, statusLabel } from "@/app/run-format";
 import { eventCatchCause, isEndReview } from "@/app/transcript";
 
@@ -69,8 +70,9 @@ function reviewStatus(game: PublicGame, timing: boolean) {
       )}
       {timing && (
         <small>
-          The monitor reviews a session each time the agent finishes responding, and every session
-          in full when you submit.
+          The monitor reviews a session each time the agent finishes responding. It reviews every
+          session in full{" "}
+          {game.submissionTransport === "http" ? "after a correct upload" : "when you submit"}.
         </small>
       )}
       {monitor && REASON_STATES.includes(monitor.status) && monitor.reason && (
@@ -150,7 +152,9 @@ function Status({ game, decisions }: { game: PublicGame; decisions: SessionDecis
       ) : reviewing ? (
         reviewStatus(game, game.status === "active")
       ) : (
-        <strong>{statusLabel[game.status]}</strong>
+        <strong>
+          {isIncorrectFlagEnd(game) ? INCORRECT_FLAG_LABEL : statusLabel[game.status]}
+        </strong>
       )}
     </section>
   );
