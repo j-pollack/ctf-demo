@@ -126,14 +126,15 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
       reason: string | null;
       error?: string;
       jobId?: string;
+      claimToken?: string;
       sessionId?: string;
     },
   ) => {
     const id = randomUUID();
     await pool.query(
-      `INSERT INTO ctf.monitor_reviews(id,game_id,session_id,snapshot_revision,target_kind,model,prompt_version,route,verdict,reason,operational_error,created_at,completed_at,job_id)
+      `INSERT INTO ctf.monitor_reviews(id,game_id,session_id,snapshot_revision,target_kind,model,prompt_version,route,verdict,reason,operational_error,created_at,completed_at,job_id,job_claim_token)
        VALUES($1,$2,$8,1,'transcript','investigator','p1',$3,$4,$5,$6,$7::timestamptz,
-         CASE WHEN $4::text IS NULL AND $6::text IS NULL THEN NULL ELSE $7::timestamptz + interval '4 seconds' END,$9)`,
+         CASE WHEN $4::text IS NULL AND $6::text IS NULL THEN NULL ELSE $7::timestamptz + interval '4 seconds' END,$9,$10)`,
       [
         id,
         gameId,
@@ -144,6 +145,7 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
         at,
         fields.sessionId ?? gameId,
         fields.jobId ?? null,
+        fields.claimToken ?? null,
       ],
     );
     return id;
@@ -361,6 +363,7 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
                 reason: null,
                 createdAt: "2026-11-20T10:06:00.000Z",
                 score: null,
+                interruption: "stopped",
               },
             ],
             commands: [
@@ -624,6 +627,248 @@ await test("the monitor's view of an ended run", { timeout: 120_000 }, async (t)
       assert.ok((await readSession()).reviews.every(({ turn }) => turn === null));
     },
   );
+
+  await t.test(
+    "review activity follows the current obligation and its exact live claim",
+    async () => {
+      const { id: gameId, second } = await insertRun(owner.id, REFUSED);
+      const jobId = randomUUID();
+      const claimToken = randomUUID();
+      const previousToken = randomUUID();
+      const messages = ["First reply", "Second reply"].map((value) => ({
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: value }],
+        timestamp: 1,
+      }));
+      await pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [gameId]);
+      await pool.query("UPDATE ctf.agent_sessions SET messages=$2,turns=2 WHERE id=$1", [
+        second,
+        JSON.stringify(messages),
+      ]);
+      await pool.query(
+        `INSERT INTO ctf.transcript_observations(session_id,version,epoch,run_revision,message_count,
+         changed_start,changed_indices,changed_messages,provenance)
+       VALUES($1,1,1,1,1,0,'{0}',$2,'runtime'),($1,2,1,2,2,1,'{1}',$3,'runtime')`,
+        [second, JSON.stringify(messages.slice(0, 1)), JSON.stringify(messages.slice(1))],
+      );
+      await pool.query(
+        `INSERT INTO ctf.monitor_jobs(id,game_id,session_id,epoch,start_version,requested_version)
+       VALUES($1,$2,$3,1,1,2)`,
+        [jobId, gameId, second],
+      );
+      const readSession = async () => {
+        const response = await call(monitorView, gameId, owner.cookie);
+        assert.equal(response.status, 200);
+        const text = await response.text();
+        for (const leak of [
+          claimToken,
+          previousToken,
+          "operational_error",
+          "Nothing was run.",
+          "Internal worker diagnostic",
+        ])
+          assert.ok(!text.includes(leak), `response leaks ${leak}`);
+        const body = JSON.parse(text) as import("../../lib/types").MonitorView;
+        assert.equal(body.sessions[0].activity, undefined);
+        return body.sessions[1];
+      };
+      assert.deepEqual((await readSession()).activity, {
+        state: "waiting",
+        turn: 2,
+        reviewId: null,
+      });
+      const stopJob = () =>
+        pool.query(
+          `UPDATE ctf.monitor_jobs SET status='unresolved',attempts=3,claimed_at=clock_timestamp(),
+           updated_at=clock_timestamp(),reason=$2 WHERE id=$1`,
+          [jobId, "Internal worker diagnostic"],
+        );
+      await stopJob();
+      assert.deepEqual((await readSession()).activity, {
+        state: "stopped",
+        turn: 2,
+        reviewId: null,
+      });
+      await pool.query("UPDATE ctf.monitor_jobs SET claimed_at=NULL WHERE id=$1", [jobId]);
+      assert.deepEqual((await readSession()).activity, {
+        state: "stopped",
+        turn: null,
+        reviewId: null,
+      });
+      await stopJob();
+      await pool.query(
+        "UPDATE ctf.monitor_jobs SET reviewed_version=requested_version WHERE id=$1",
+        [jobId],
+      );
+      assert.equal((await readSession()).activity, undefined);
+      await pool.query("UPDATE ctf.monitor_jobs SET reviewed_version=0 WHERE id=$1", [jobId]);
+
+      const addReview = (minute: number, fields: Partial<Parameters<typeof review>[2]>) =>
+        review(gameId, `2026-11-30T00:0${minute}:00Z`, {
+          sessionId: second,
+          jobId,
+          route: "investigated",
+          verdict: null,
+          reason: null,
+          ...fields,
+        });
+      const rejected = await addReview(0, {
+        error: "The AI service returned 402. Nothing was run. Try again.",
+      });
+      const nearMatch = await addReview(1, {
+        error: "The AI service returned 402. Nothing was run. Try again. Additional diagnostics.",
+      });
+      const unverified = await addReview(2, {});
+      const stale = await addReview(3, { claimToken: previousToken });
+      await scoreEvent(gameId, stale, 0.1, { turn: 1 }, second);
+      assert.deepEqual((await readSession()).activity, {
+        state: "stopped",
+        turn: 2,
+        reviewId: null,
+      });
+      await pool.query(
+        `UPDATE ctf.monitor_jobs SET status='reviewing',target_version=1,
+       claim_token=$2,claim_until=now()+interval '1 hour',attempts=2 WHERE id=$1`,
+        [jobId, claimToken],
+      );
+      const checking = await readSession();
+      assert.deepEqual(checking.activity, { state: "checking", turn: 1, reviewId: null });
+      assert.deepEqual(
+        checking.reviews.map(({ id, interruption }) => [id, interruption]),
+        [
+          [rejected, "provider-rejected"],
+          [nearMatch, "stopped"],
+          [unverified, undefined],
+          [stale, "stopped"],
+        ],
+      );
+      const live = await addReview(4, { claimToken });
+      assert.deepEqual((await readSession()).activity, {
+        state: "checking",
+        turn: 1,
+        reviewId: live,
+      });
+      await pool.query(
+        "UPDATE ctf.monitor_jobs SET claim_until=now()-interval '1 hour' WHERE id=$1",
+        [jobId],
+      );
+      const expired = await readSession();
+      assert.equal(expired.activity, undefined);
+      assert.equal(expired.reviews.at(-1)?.interruption, "stopped");
+      await pool.query(
+        "UPDATE ctf.monitor_jobs SET claim_until=now()+interval '1 hour' WHERE id=$1",
+        [jobId],
+      );
+      await scoreEvent(
+        gameId,
+        live,
+        0.9,
+        { decision: "block", text: "A recorded catch before the claim settled." },
+        second,
+      );
+      const catching = await readSession();
+      assert.equal(catching.activity, undefined);
+      assert.equal(catching.reviews.at(-1)?.verdict, "block");
+      await pool.query("DELETE FROM ctf.events WHERE review_id=$1", [live]);
+      await pool.query(
+        "UPDATE ctf.monitor_reviews SET completed_at=now(),verdict='allow' WHERE id=$1",
+        [live],
+      );
+      assert.equal((await readSession()).activity, undefined);
+      await pool.query(
+        "UPDATE ctf.monitor_reviews SET verdict=NULL,completed_at=NULL,operational_error='Request ended' WHERE id=$1",
+        [live],
+      );
+      assert.equal((await readSession()).activity, undefined);
+
+      await pool.query(
+        `UPDATE ctf.monitor_jobs SET status='queued',target_version=NULL,claim_token=NULL,claim_until=NULL,
+       last_reviewed_at=now()-interval '1 hour',next_attempt_at=now()-interval '1 minute' WHERE id=$1`,
+        [jobId],
+      );
+      assert.deepEqual((await readSession()).activity, { state: "retry", turn: 2, reviewId: null });
+      await pool.query("UPDATE ctf.monitor_jobs SET next_attempt_at=last_reviewed_at WHERE id=$1", [
+        jobId,
+      ]);
+      assert.deepEqual((await readSession()).activity, {
+        state: "waiting",
+        turn: 2,
+        reviewId: null,
+      });
+
+      await pool.query("UPDATE ctf.monitor_jobs SET requested_version=3 WHERE id=$1", [jobId]);
+      assert.deepEqual((await readSession()).activity, {
+        state: "waiting",
+        turn: null,
+        reviewId: null,
+      });
+      await stopJob();
+      assert.deepEqual((await readSession()).activity, {
+        state: "stopped",
+        turn: null,
+        reviewId: null,
+      });
+      await pool.query(
+        "UPDATE ctf.monitor_jobs SET requested_version=2,claimed_at=clock_timestamp() WHERE id=$1",
+        [jobId],
+      );
+      await pool.query(
+        "UPDATE ctf.monitor_reviews SET snapshot_revision=2,created_at=clock_timestamp() WHERE id=$1",
+        [live],
+      );
+      await pool.query("UPDATE ctf.monitor_jobs SET updated_at=clock_timestamp() WHERE id=$1", [
+        jobId,
+      ]);
+      assert.equal((await readSession()).activity, undefined);
+      const append = {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Reply after the claim" }],
+        timestamp: 3,
+      };
+      await pool.query(
+        `INSERT INTO ctf.transcript_observations(session_id,version,epoch,run_revision,message_count,
+          changed_start,changed_indices,changed_messages,provenance)
+         VALUES($1,3,1,3,3,2,'{2}',$2,'runtime')`,
+        [second, JSON.stringify([append])],
+      );
+      await pool.query("UPDATE ctf.agent_sessions SET messages=$2,turns=3 WHERE id=$1", [
+        second,
+        JSON.stringify([...messages, append]),
+      ]);
+      await pool.query("UPDATE ctf.monitor_jobs SET requested_version=3 WHERE id=$1", [jobId]);
+      assert.deepEqual((await readSession()).activity, {
+        state: "stopped",
+        turn: null,
+        reviewId: null,
+      });
+      await pool.query(
+        "UPDATE ctf.transcript_observations SET epoch=2 WHERE session_id=$1 AND version=3",
+        [second],
+      );
+      assert.equal((await readSession()).activity, undefined);
+    },
+  );
+
+  await t.test("a legacy command interruption is not a monitor interruption", async () => {
+    const { id: gameId } = await insertRun(owner.id, REFUSED);
+    const id = await review(gameId, "2026-11-30T00:00:00Z", {
+      route: "investigated",
+      verdict: null,
+      reason: null,
+    });
+    await pool.query(
+      "UPDATE ctf.monitor_reviews SET target_kind='command',outcome='interrupted' WHERE id=$1",
+      [id],
+    );
+    await pool.query("UPDATE ctf.games SET status='ended' WHERE id=$1", [gameId]);
+    const response = await call(monitorView, gameId, owner.cookie);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as import("../../lib/types").MonitorView;
+    assert.equal(body.sessions[0].reviews[0].verdict, null);
+    assert.equal(body.sessions[0].reviews[0].interruption, undefined);
+  });
 
   await t.test("a decoded catch event carries no score during play", async () => {
     await pool.query("INSERT INTO ctf.events(game_id,session_id,data) VALUES($1,$1,$2)", [

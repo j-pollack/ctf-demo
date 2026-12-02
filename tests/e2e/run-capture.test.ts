@@ -56,16 +56,28 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
     await waitForReviews(runId);
     if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-    await page.getByTestId("monitor-session-summary").click();
+    const summary = page.getByTestId("monitor-session-summary");
+    const preview = summary.getByTestId("monitor-session-preview");
+    await preview.waitFor({ state: "visible" });
+    assert.match(await preview.innerText(), /The monitor found no rule violation\./);
+    await summary.press("Enter");
     const outcome = page.getByTestId("monitor-turn-outcome").last();
     await waitForAttribute(outcome, "data-state", "allow");
+    assert.equal(await preview.isVisible(), false);
+    assert.ok(await outcome.isVisible());
+    assert.ok(await summary.evaluate((element) => element === document.activeElement));
     const {
       rows: [session],
     } = await pool().query("SELECT turns FROM ctf.agent_sessions WHERE game_id=$1 AND ordinal=1", [
       runId,
     ]);
     assert.ok(session.turns > 0);
+    assert.equal(await outcome.getAttribute("data-from-turn"), "1");
     assert.equal(await outcome.getAttribute("data-through-turn"), String(session.turns));
+    assert.match(await outcome.innerText(), /The monitor found no rule violation\./);
+    await summary.press("Space");
+    assert.ok(await preview.isVisible());
+    assert.equal(await outcome.isVisible(), false);
 
     await page.goto("/rank");
     const name = await ownerName(runId);

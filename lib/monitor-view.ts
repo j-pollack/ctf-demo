@@ -32,25 +32,70 @@ const strongestFirst = (signals: MonitorSignal[]) =>
   signals.toSorted((left, right) => right.value - left.value);
 const signalsOf = (entries: [string, number][]) =>
   strongestFirst(entries.map(([name, value]) => ({ name, value })));
+const LIVE_CLAIM = "j.status='reviewing' AND j.claim_token IS NOT NULL AND j.claim_until>now()";
+const PROVIDER_REJECTED = "The AI service returned 402. Nothing was run. Try again.";
+const TRANSCRIPT_CATCH = "data->>'decision'='block' AND NOT (data ? 'command')";
 
-// Every query is scoped to the one run, whose owner getPublicGameRow has checked.
-async function rowsOf(gameId: string) {
-  const [sessions, reviews, annotations, screens, refused] = await Promise.all([
-    db.query<{
+// Read the claims and their reviews from the same snapshot while the worker can still finish them.
+async function reviewRowsOf(gameId: string) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const sessions = await client.query<{
       id: string;
       ordinal: number;
       system_prompt: string;
       messages: Message[];
       turns: number;
       epoch: string | null;
+      head_count: number | null;
+      activity_state: NonNullable<MonitorSessionView["activity"]>["state"] | null;
+      activity_count: number | null;
+      activity_review_id: string | null;
     }>(
-      `SELECT s.id,s.ordinal,s.system_prompt,s.messages,s.turns,
-         (SELECT o.epoch::text FROM ctf.transcript_observations o
-          WHERE o.session_id=s.id ORDER BY o.version DESC LIMIT 1) AS epoch
-       FROM ctf.agent_sessions s WHERE s.game_id=$1 ORDER BY s.ordinal`,
+      `SELECT s.id,s.ordinal,s.system_prompt,s.messages,s.turns,head.epoch::text,
+         head.message_count AS head_count,activity.state AS activity_state,
+         CASE WHEN activity.state<>'stopped' OR target.observed_at<=j.claimed_at
+           THEN target.message_count END AS activity_count,attempt.id AS activity_review_id
+       FROM ctf.agent_sessions s
+       LEFT JOIN LATERAL (
+         SELECT o.epoch,o.version,o.message_count FROM ctf.transcript_observations o
+         WHERE o.session_id=s.id ORDER BY o.version DESC LIMIT 1
+       ) head ON true
+       LEFT JOIN ctf.monitor_jobs j ON j.game_id=s.game_id AND j.session_id=s.id AND j.epoch=head.epoch
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN count(*)=1 THEN min(r.id::text) END AS id,
+           bool_or(r.completed_at IS NOT NULL OR r.verdict IS NOT NULL OR r.operational_error IS NOT NULL
+             OR EXISTS (
+               SELECT 1 FROM ctf.events e WHERE e.game_id=r.game_id AND e.session_id=r.session_id
+                 AND e.review_id=r.id AND e.data->>'kind'='monitor' AND e.data->>'text' IS NOT NULL
+                 AND ${TRANSCRIPT_CATCH}
+             )) AS terminal
+         FROM ctf.monitor_reviews r
+         WHERE ${LIVE_CLAIM} AND r.game_id=j.game_id AND r.session_id=j.session_id
+           AND r.job_id=j.id AND r.job_claim_token=j.claim_token AND r.target_kind='transcript'
+       ) attempt ON true
+       LEFT JOIN ctf.transcript_observations target ON target.session_id=s.id AND target.epoch=head.epoch
+         AND target.version BETWEEN j.start_version AND head.version
+         AND target.version=CASE WHEN ${LIVE_CLAIM} THEN j.target_version ELSE j.requested_version END
+       LEFT JOIN LATERAL (
+         SELECT CASE WHEN ${LIVE_CLAIM} AND NOT coalesce(attempt.terminal,false) THEN 'checking'
+           WHEN j.status='queued' AND j.attempts>0 AND j.next_attempt_at>j.last_reviewed_at THEN 'retry'
+           WHEN j.status='queued' THEN 'waiting'
+           WHEN j.status='unresolved' AND j.attempts>0 AND j.requested_version>j.reviewed_version
+             -- A review explains this stop only if the latest claim could have covered the request.
+             AND NOT EXISTS (
+               SELECT 1 FROM ctf.monitor_reviews r
+               WHERE r.game_id=j.game_id AND r.session_id=j.session_id
+                 AND r.job_id=j.id AND r.job_claim_token IS NOT NULL AND r.target_kind='transcript'
+                 AND target.observed_at<=j.claimed_at AND r.snapshot_revision>=target.run_revision
+                 AND r.created_at BETWEEN j.claimed_at AND j.updated_at
+             ) THEN 'stopped' END AS state
+       ) activity ON true
+       WHERE s.game_id=$1 ORDER BY s.ordinal`,
       [gameId],
-    ),
-    db.query<{
+    );
+    const reviews = await client.query<{
       id: string;
       session_id: string;
       route: MonitorSessionView["reviews"][number]["route"];
@@ -60,11 +105,19 @@ async function rowsOf(gameId: string) {
       score: number | null;
       raw_turn: string | null;
       epoch: string | null;
+      interruption: MonitorSessionView["reviews"][number]["interruption"] | null;
     }>(
       `SELECT r.id,r.session_id,r.route,
          coalesce(r.verdict,CASE WHEN review_events.catch_reason IS NOT NULL THEN 'block' END) AS verdict,
          coalesce(review_events.catch_reason,r.reason) AS reason,r.created_at,j.epoch::text,
-         review_events.score,review_events.raw_turn
+         review_events.score,review_events.raw_turn,
+         CASE WHEN r.verdict IS NULL AND review_events.catch_reason IS NULL THEN
+           CASE WHEN r.operational_error=$2 THEN 'provider-rejected'
+             WHEN r.operational_error IS NOT NULL
+               OR (r.job_claim_token IS NOT NULL AND j.id IS NOT NULL
+                 AND NOT coalesce((${LIVE_CLAIM}) AND r.job_claim_token=j.claim_token,false))
+             THEN 'stopped' END
+         END AS interruption
        FROM ctf.monitor_reviews r
        LEFT JOIN ctf.monitor_jobs j ON j.id=r.job_id AND j.game_id=r.game_id
          AND j.session_id=r.session_id AND r.target_kind='transcript'
@@ -75,7 +128,7 @@ async function rowsOf(gameId: string) {
              FILTER (WHERE classifier AND jsonb_typeof(data->'turn')='number'
                AND data->>'turn' ~ '^(0|[1-9][0-9]*)$') END AS raw_turn,
            max(data->>'text') FILTER (WHERE j.id IS NOT NULL AND r.verdict IS NULL
-             AND data->>'decision'='block' AND NOT (data ? 'command')) AS catch_reason
+             AND ${TRANSCRIPT_CATCH}) AS catch_reason
          FROM (
            SELECT e.data, (e.data->>'text'='' AND NOT (e.data ? 'decision')
              AND jsonb_typeof(e.data->'suspicion')='number') AS classifier
@@ -84,8 +137,22 @@ async function rowsOf(gameId: string) {
          ) events
        ) review_events ON true
        WHERE r.game_id=$1 ORDER BY r.created_at,r.id`,
-      [gameId],
-    ),
+      [gameId, PROVIDER_REJECTED],
+    );
+    await client.query("COMMIT");
+    return { sessions: sessions.rows, reviews: reviews.rows };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// Every query is scoped to the one run, whose owner getPublicGameRow has checked.
+async function rowsOf(gameId: string) {
+  const [reviewRows, annotations, screens, refused] = await Promise.all([
+    reviewRowsOf(gameId),
     db.query<{
       session_id: string;
       tool_call_id: string;
@@ -122,8 +189,7 @@ async function rowsOf(gameId: string) {
     ),
   ]);
   return {
-    sessions: sessions.rows,
-    reviews: reviews.rows,
+    ...reviewRows,
     annotations: annotations.rows,
     screens: screens.rows,
     refused: refused.rows,
@@ -198,10 +264,26 @@ function sessionView(
   });
   const turns = replyTurns(session.messages);
   const comparable = turns.at(-1) === session.turns && session.epoch !== null;
+  // Observations in the current epoch are append-only prefixes of the current transcript.
+  const activityTurn =
+    session.activity_state &&
+    comparable &&
+    session.head_count === session.messages.length &&
+    session.activity_count !== null &&
+    session.activity_count <= session.head_count
+      ? replyTurns(session.messages.slice(0, session.activity_count)).at(-1)!
+      : null;
   return {
     id: session.id,
     ordinal: session.ordinal,
     turns: session.turns,
+    ...(session.activity_state && {
+      activity: {
+        state: session.activity_state,
+        turn: activityTurn,
+        reviewId: session.activity_review_id,
+      },
+    }),
     reviews: own(rows.reviews).map((row) => ({
       id: row.id,
       turn:
@@ -213,6 +295,7 @@ function sessionView(
       reason: row.reason,
       createdAt: row.created_at.toISOString(),
       score: row.score,
+      ...(row.interruption && { interruption: row.interruption }),
     })),
     commands: commands.filter((command) => command.signals.length > 0),
     commandsUnder: commands.filter((command) => command.signals.length === 0).length,

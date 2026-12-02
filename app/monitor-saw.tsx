@@ -286,17 +286,30 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isReviewTurn = (turn: unknown, total: number) =>
+  turn === null || (isCount(turn) && turn <= total);
 const isSession = (value: unknown) => {
   if (!isRecord(value) || !isCount(value.turns)) return false;
-  const { turns } = value;
+  const { turns, activity } = value;
   return (
     typeof value.id === "string" &&
     typeof value.ordinal === "number" &&
+    (activity === undefined ||
+      (isRecord(activity) &&
+        (activity.state === "waiting" ||
+          activity.state === "checking" ||
+          activity.state === "retry" ||
+          activity.state === "stopped") &&
+        isReviewTurn(activity.turn, turns) &&
+        (activity.reviewId === null || typeof activity.reviewId === "string"))) &&
     Array.isArray(value.reviews) &&
     value.reviews.every(
       (review) =>
         isRecord(review) &&
-        (review.turn === null || (isCount(review.turn) && review.turn <= turns)),
+        isReviewTurn(review.turn, turns) &&
+        (review.interruption === undefined ||
+          review.interruption === "provider-rejected" ||
+          review.interruption === "stopped"),
     ) &&
     ["commands", "outputs", "screens", "decoded"].every((key) => Array.isArray(value[key]))
   );

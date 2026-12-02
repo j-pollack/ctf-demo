@@ -97,6 +97,11 @@ export type MonitorSessionView = {
   id: string;
   ordinal: number;
   turns: number;
+  activity?: {
+    state: "waiting" | "checking" | "retry" | "stopped";
+    turn: number | null;
+    reviewId: string | null;
+  };
   reviews: {
     id: string;
     // The last player-visible reply in the snapshot, or null if its boundary is unavailable.
@@ -107,6 +112,7 @@ export type MonitorSessionView = {
     createdAt: string;
     // The classifier's risk score for the review (0-1), when it recorded one.
     score: number | null;
+    interruption?: "provider-rejected" | "stopped";
   }[];
   // Commands whose answers crossed the routing threshold.
   commands: { toolCallId: string; command: string | null; signals: MonitorSignal[] }[];

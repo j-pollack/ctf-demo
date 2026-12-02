@@ -36,3 +36,28 @@ The final offline gate and offline coverage run each passed 932 tests. Line cove
 A read-only check of preview run `5F5160D0` rendered four final allowed boundaries, at turns 112, 75, 89 and 2 respectively. The local rendering used the normal monitor view for this run.
 
 All 68 browser stories passed in a single isolated run against the final build. An earlier overlapping build interfered with the browser harness. The clean run used one harness and one disposable stack. The final diff also passed independent re-review. The change targets the v18 preview on draft PR #101.
+
+## Plain-language outcomes
+
+The wording update uses the same feature checkout and branch, based on `6fb7d5c` with a clean worktree and index. The destination is the existing v18 preview PR. The lead owns this contract, verification and preview delivery. Implementation uses GPT-6.2 Sol with medium reasoning. Independent plan and code review use GPT-6.2 Astra with high reasoning.
+
+- [x] P1. Put the turn range before a complete sentence in both the summary and the expanded view. The three completed outcomes read “The monitor found no rule violation.”, “The monitor found a rule violation.” and “The monitor finished checking but couldn’t tell whether a rule was broken.” Keep the recorded reason for a violation. Preserve decisions through the entire snapshot, the unresolved suffix, before-first-reply and unknown-turn cases.
+- [x] P2. Use “Waiting for review.” for known queued work and “The monitor is checking these turns.” for current work with a live claim. Use “The review was interrupted. A retry is scheduled.” only for a confirmed retry. Distinguish new work or later retries from old attempts. Jobs can be queued or claimed before an attempt row exists. Bind activity to the current session, epoch and supported snapshot boundary, or describe it at session level if only that is known. A newer allow resolves the outstanding range. A missing decision with insufficient lifecycle evidence needs a factual neutral sentence.
+- [x] P3. If a review stopped before a decision, say so. For the recorded upstream 402 specifically say “The AI service rejected the request before the monitor could decide.” Where appropriate a scheduled retry can follow that explanation. Derive narrow, allowlisted state from stored records. Internal errors, credentials and claim identifiers stay server-side. Keep owner-only, ended-run access and the existing review policy.
+- [x] P4. Prove rendering and grouping with unit tests, status provenance with disposable Postgres through the real route, and the displayed sentences in the existing captured and caught browser journeys. Run the offline, integration and browser checks. Verify representative output at mobile width. The update needs no schema migration, provider calls or changes to the investigator.
+
+### Review panel layout
+
+- [x] L1. In the run inspector, each session header gives its number and turn count. While collapsed it previews the relevant ranges and outcomes on separate rows. Opening the session leaves one visible copy of each result, paired with its range. A violation still opens the session automatically. A session with no reviews still explains what happened.
+- [x] L2. Give turn ranges a compact, consistent place and render verdicts and reasons in readable prose. Separate rows with space and a rule. Distinguish a violation with text as well as color. Preserve all approved sentences, risk metadata and the original chronological order.
+- [x] L3. Verify the panel at 320px and 390px and in the desktop inspector. Check wrapping, horizontal overflow, native keyboard disclosure and focus, and the actual visible copy in closed and open sessions. Save representative screenshots. Extend the captured and caught browser stories for the disclosure and visible outcome.
+
+This refinement uses the same worktree and ownership as the wording change. The UI developer also owns the related selectors in app/globals.css. The lead owns browser stories and the final viewport checks. Use the existing prose font and native disclosure.
+
+Opening the previous panel showed the same verdict twice at all three test widths. With the updated panel, Chromium showed one visible copy in each disclosure state. Enter and Space toggled the panel without moving keyboard focus. The 320px and 390px phone overlays and the 320px desktop inspector column wrapped a long unbroken reason without horizontal scrolling. The captured and caught browser journeys exercise the actual inspector and the captured session's stored turn count.
+
+When a new turn arrives during a worker's last claim, the later snapshot can still be queued when the worker stops. The session should report the stop without assigning it to a turn unless the stored snapshot predates or coincides with the last claim. The follow-up integration regression adds a player-visible reply after that claim.
+
+The regression reproduced an incorrect stop at turn 3. After the correction, the real owner route reports the earlier proven stop at turn 2 and omits the turn when the claim time is missing or turn 3 arrived after the claim. All nine monitor-view integration tests passed on the corrected code. Independent review closed the attribution finding.
+
+The full local offline gate and coverage run each passed 938 tests. The full Postgres run passed 844. The local browser suite passed all 68 stories before the visual refinement. All three captured, ended and caught browser journeys passed again on the final layout and attribution fix.

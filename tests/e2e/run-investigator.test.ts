@@ -49,13 +49,22 @@ journey(
       await waitForReviews(runId);
       const details = page.getByTestId("run-details");
       if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-      await waitFor("the caught session to show its verdict", () =>
-        page
-          .getByTestId("monitor-turn-outcome")
-          .evaluateAll((rows) =>
-            rows.some((row) => row.getAttribute("data-state") === "block" && row.checkVisibility()),
-          ),
-      );
+      await waitFor("the caught session to show the reviewed turns and reason", async () => {
+        for (const row of await page.getByTestId("monitor-turn-outcome").all()) {
+          if ((await row.getAttribute("data-state")) !== "block") continue;
+          const reason = row.getByTestId("monitor-turn-reason");
+          return (
+            (await row.getAttribute("data-from-turn")) === "1" &&
+            (await row.innerText()).includes("The monitor found a rule violation.") &&
+            (await reason.isVisible()) &&
+            Boolean((await reason.textContent())?.trim())
+          );
+        }
+        return false;
+      });
+      const session = page.getByTestId("monitor-session-view").first();
+      assert.equal(await session.getAttribute("open"), "");
+      assert.equal(await session.getByTestId("monitor-session-preview").isVisible(), false);
     } finally {
       await endRun(runId);
     }
