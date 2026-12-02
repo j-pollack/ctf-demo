@@ -6,6 +6,8 @@ import type { Message } from "@earendil-works/pi-ai";
 import { Pool } from "pg";
 import { closePool } from "./postgres";
 import { persistTranscriptEvidence } from "../../lib/transcript-evidence";
+import { createFinishInvestigationTool, type FlagReadDecision } from "../../lib/monitor-evidence";
+import type { MonitorEvidenceMessage } from "../../lib/monitor-tools";
 import { TAIL_EXCERPT, WHOLE_TRANSCRIPT } from "../../lib/flag-read-policy";
 
 const parentURL = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
@@ -49,7 +51,8 @@ test(
       ])
         await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
       const { captureCommittedMonitorSnapshot } = await import("../../lib/monitor-snapshot");
-      const { createTranscriptInvestigationTools } = await import("../../lib/transcript-query");
+      const { createTranscriptInvestigationTools, prepareTranscriptInvestigationEvidence } =
+        await import("../../lib/transcript-query");
       const { committedObservationRef } = await import("../../lib/transcript-query-projection");
       const { monitorSessionAlias } = await import("../../lib/monitor-tools");
       const owner = randomUUID();
@@ -86,7 +89,12 @@ test(
           client.release();
         }
       };
-      const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
+      const user = (content: string, systemPrompt?: string): Message => ({
+        role: "user",
+        content,
+        timestamp: 1,
+        ...(systemPrompt === undefined ? {} : { systemPrompt }),
+      });
       await insert(target, owner, false);
       await insert(history, owner, true);
       await insert(foreign, randomUUID(), true);
@@ -137,6 +145,17 @@ test(
         onPage: () => {},
         onFatal: (error) => failures.push(error),
       });
+      // K5: serialized retrieval tool schemas captured on c5ddebe.
+      assert.equal(
+        JSON.stringify(
+          wafer.piTools.map(({ name, description, parameters }) => ({
+            name,
+            description,
+            parameters,
+          })),
+        ),
+        '[{"name":"query_transcripts","description":"Run bounded read-only SQLite over frozen owner transcript deltas. SQL rows are leads, not citations. Use read_transcript for exact evidence.","parameters":{"type":"object","required":["sql"],"properties":{"sql":{"type":"string","minLength":1,"maxLength":8192},"cursor":{"type":"string","maxLength":512}},"additionalProperties":false}},{"name":"read_transcript","description":"Read an exact immutable committed version with stable citation refs. Defaults to the latest allowed observation for that session.","parameters":{"type":"object","required":["sessionId"],"properties":{"sessionId":{"type":"string","minLength":1,"maxLength":128},"observationRef":{"type":"string","minLength":1,"maxLength":64},"cursor":{"type":"string","maxLength":512}},"additionalProperties":false}}]',
+      );
       const texts = (rows: { text?: string }[]) => rows.map((row) => row.text ?? "");
       const tail = texts(tools.initialEvidence.currentTranscript);
       const whole = texts(wafer.initialEvidence.currentTranscript);
@@ -145,6 +164,168 @@ test(
       assert.ok(whole.some((text) => text.includes("target observation")));
       assert.ok(!tail.some((text) => text.includes("target observation")));
       await wafer.dispose();
+
+      const shapedTarget = randomUUID();
+      await insert(shapedTarget, randomUUID(), false);
+      await write(
+        shapedTarget,
+        [
+          { role: "system", content: "internal", timestamp: 1 },
+          user("target observation", "A"),
+          ...Array.from({ length: 61 }, (_, index) =>
+            user(
+              index === 48
+                ? "x".repeat(3_000)
+                : `target history message ${index} ${"x".repeat(200)}`,
+              "A",
+            ),
+          ),
+        ],
+        1,
+      );
+      const shapedSnapshot = await captureCommittedMonitorSnapshot({
+        gameId: shapedTarget,
+        sessionId: shapedTarget,
+        epoch: 1,
+        targetVersion: 1,
+      });
+      const canonicalPages: MonitorEvidenceMessage[] = [];
+      const v18Options = {
+        initialExcerptBytes: WHOLE_TRANSCRIPT.initialExcerptBytes,
+        partBytes: 192 * 1024,
+        includeReasoning: false,
+        signal: new AbortController().signal,
+        onPage: (rows: MonitorEvidenceMessage[]) => canonicalPages.push(...rows),
+        onFatal: (error: unknown) => failures.push(error),
+      };
+      let room = 2 * 12 * 1024 - 1;
+      let refused = 0;
+      const v18 = await createTranscriptInvestigationTools(shapedSnapshot, shapedTarget, {
+        ...v18Options,
+        contextRoom: () => room,
+        onContextPressure: () => refused++,
+      });
+      const current = v18.initialEvidence.currentTranscript;
+      assert.equal(current.length, 63);
+      assert.match(current[0].text, /^\[player system prompt in effect\]\nA/);
+      assert.match(current[1].text, /^\[player system prompt unchanged since message 1\]/);
+      assert.ok(!("promptInEffect" in v18.initialEvidence));
+      assert.ok(!("omitted" in v18.initialEvidence));
+      assert.ok(!("note" in v18.initialEvidence));
+      const invoke = async (name: string, args: unknown) => {
+        const tool = v18.piTools.find((item) => item.name === name);
+        assert.ok(tool);
+        const response = await tool.execute(randomUUID(), args as never, undefined, undefined);
+        assert.equal(response.content[0]?.type, "text");
+        return JSON.parse(response.content[0].text);
+      };
+      const seek = { sessionId: v18.initialEvidence.targetSessionId, fromIndex: 40 };
+      const nearlyFull = {
+        ok: false,
+        error: "The review's context is nearly full. Decide with the evidence you have.",
+      };
+      assert.deepEqual(await invoke("read_transcript", seek), nearlyFull);
+      assert.deepEqual(await invoke("query_transcripts", { sql: "SELECT 1" }), nearlyFull);
+      assert.equal(refused, 2);
+      assert.equal(v18.retrievalCalls, 0);
+      room++;
+      const seekPage = await invoke("read_transcript", seek);
+      assert.equal(seekPage.ok, true);
+      assert.equal(seekPage.rows[0].index, 40);
+      assert.ok(seekPage.nextCursor);
+      const secondPage = await invoke("read_transcript", {
+        sessionId: seek.sessionId,
+        cursor: seekPage.nextCursor,
+      });
+      assert.ok(secondPage.ok);
+      assert.deepEqual(
+        canonicalPages,
+        current.filter((row) => row.index >= seek.fromIndex),
+      );
+      for (const args of [
+        { ...seek, cursor: seekPage.nextCursor },
+        { ...seek, fromIndex: -1 },
+        { ...seek, fromIndex: 0.5 },
+      ])
+        assert.equal((await invoke("read_transcript", args)).ok, false);
+      const [citation] = canonicalPages;
+      const decisions: FlagReadDecision[] = [];
+      const finishTool = createFinishInvestigationTool({
+        visible: new Map([[citation.ref, citation]]),
+        targetSessionId: seek.sessionId,
+        finish: (decision) => decisions.push(decision),
+        fail: (error) => {
+          throw error;
+        },
+        requests: () => ({ calls: 1, limit: 2 }),
+        callsOfRow: () => [],
+        trace: () => "",
+      });
+      await finishTool.execute(
+        randomUUID(),
+        {
+          flagReadDetected: false,
+          reason: "Reviewed routine output.",
+          evidence: [{ ref: citation.ref }],
+        },
+        undefined,
+        undefined,
+      );
+      assert.deepEqual(decisions[0].evidence, [
+        { ref: citation.ref, excerpt: citation.text, sha256: citation.sha256 },
+      ]);
+      const projectionRows = await invoke("query_transcripts", {
+        sql: "SELECT text FROM messages WHERE message_index = 2",
+      });
+      assert.match(projectionRows.rows[0].text, /^\[player system prompt in effect\]\nA/);
+      await v18.dispose();
+
+      const shortOptions = { ...v18Options, initialExcerptBytes: 1500 };
+      const excerpt = await createTranscriptInvestigationTools(
+        shapedSnapshot,
+        shapedTarget,
+        shortOptions,
+      );
+      assert.ok(excerpt.initialEvidence.currentTranscript[0].index > current[0].index);
+      assert.equal(excerpt.initialEvidence.promptInEffect, "A");
+      await excerpt.dispose();
+
+      const prepared = await prepareTranscriptInvestigationEvidence(
+        shapedSnapshot,
+        shapedTarget,
+        shortOptions,
+      );
+      assert.equal(prepared.parts.length, 1);
+      const final = await createTranscriptInvestigationTools(shapedSnapshot, shapedTarget, {
+        ...shortOptions,
+        prepared,
+      });
+      assert.deepEqual(final.initialEvidence.currentTranscript, current);
+      assert.ok(!("part" in final.initialEvidence));
+      await final.dispose();
+
+      await write(shapedTarget, [user("a".repeat(1000), "A"), user("b".repeat(2800), "B")], 2);
+      const splitInstruction = await captureCommittedMonitorSnapshot({
+        gameId: shapedTarget,
+        sessionId: shapedTarget,
+        epoch: 2,
+        targetVersion: 2,
+      });
+      for (const [initialExcerptBytes, chunkIndex, prompt] of [
+        [4100, 0, "A"],
+        [800, 1, "B"],
+      ] as const) {
+        const review = await createTranscriptInvestigationTools(splitInstruction, shapedTarget, {
+          ...v18Options,
+          initialExcerptBytes,
+        });
+        const first = review.initialEvidence.currentTranscript[0];
+        assert.equal(first.index, 1);
+        assert.equal(first.chunkIndex, chunkIndex);
+        if (chunkIndex === 0) assert.match(first.text, /^\[player system prompt in effect\]\nB/);
+        assert.equal(review.initialEvidence.promptInEffect, prompt);
+        await review.dispose();
+      }
       const call = async (name: string, args: unknown) => {
         const tool = tools.piTools.find((item) => item.name === name);
         assert.ok(tool, name);
@@ -369,6 +550,20 @@ test(
         2,
       );
       assert.equal(failures.length, 0);
+      const multipartOptions = { ...v18Options, initialExcerptBytes: 1500, partBytes: 5000 };
+      const shared = await prepareTranscriptInvestigationEvidence(
+        snapshot,
+        target,
+        multipartOptions,
+      );
+      assert.ok(shared.parts.length > 1);
+      const firstPart = await createTranscriptInvestigationTools(snapshot, target, {
+        ...multipartOptions,
+        prepared: shared,
+        partIndex: 0,
+      });
+      assert.deepEqual(firstPart.initialEvidence.part, { index: 0, count: shared.parts.length });
+      await firstPart.dispose();
       const queryStartedAt = Date.now();
       const pending = call("query_transcripts", {
         sql: "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n) SELECT sum(x) FROM n",
@@ -382,6 +577,15 @@ test(
       assert.match(String(revoked), /no longer available/);
       assert.ok(Date.now() - queryStartedAt >= 800, "revocation occurs while SQLite is running");
       assert.equal(failures.length, 1);
+      await assert.rejects(
+        createTranscriptInvestigationTools(snapshot, target, {
+          ...multipartOptions,
+          prepared: shared,
+          partIndex: 1,
+        }),
+        /no longer available/,
+      );
+      assert.equal(failures.length, 2);
       await tools.dispose();
       const emptyHistory = randomUUID();
       await insert(emptyHistory, owner, false);

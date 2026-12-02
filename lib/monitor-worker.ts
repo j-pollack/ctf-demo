@@ -251,6 +251,7 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
         target: { kind: "transcript" },
         riskSignals: classifier.signals,
         signal,
+        final: claim.final,
         jobClaim: claim,
         includeReasoning: game.monitor_reasoning,
         // The second looks' time comes out of the investigator's.

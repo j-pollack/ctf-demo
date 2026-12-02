@@ -9,7 +9,12 @@ import {
   type Model,
 } from "@earendil-works/pi-ai";
 import { providerTranscript, requestPayload } from "../lib/inference";
-import { installTurnHooks, runInvestigatorDriver } from "../lib/investigator-driver";
+import {
+  installTurnHooks,
+  investigatorContextRoom,
+  runInvestigatorDriver,
+} from "../lib/investigator-driver";
+import { finalRequestNotice, forceCause, type ForceCause } from "../lib/investigator-force";
 import { flagReadPolicyById } from "../lib/flag-read-policy";
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import {
@@ -240,6 +245,87 @@ test("without stable tools the forced request drops tools, which rewrites the pr
     ["finish"],
   );
   assert.equal("tool_choice" in requests[3], false);
+});
+
+test("context forcing accounts for the response and each completed tool result", async () => {
+  const maxContextBytes = 96 * 1024;
+  let forced: ForceCause | undefined;
+  const roomBeforeTools: number[] = [];
+  const evidenceTool = {
+    ...noopTool(() => undefined),
+    execute: async () => {
+      roomBeforeTools.push(room());
+      return { content: [{ type: "text" as const, text: "x".repeat(12 * 1024) }], details: {} };
+    },
+  };
+  const finishTool: AgentTool<typeof noopParameters> = {
+    ...noopTool(() => undefined),
+    name: "finish",
+  };
+  const agent = createInvestigatorAgent(
+    model,
+    [evidenceTool, finishTool],
+    unconfiguredStream,
+    SYSTEM_PROMPT,
+  );
+  const room = () =>
+    investigatorContextRoom(agent.state.messages as Message[], model.id, maxContextBytes);
+  let calls = 0;
+  installTurnHooks(agent, {
+    stableTools: true,
+    finishTool,
+    settled: () => false,
+    canContinue: () => true,
+    updateForced: () =>
+      (forced =
+        forceCause({
+          calls,
+          limit: 32,
+          remainingMs: 600_000,
+          streak: 0,
+          contextPressure: room() < 0,
+        }) ?? undefined),
+    notice: () => ({ role: "user", content: finalRequestNotice("finish"), timestamp: 0 }),
+  });
+  const requests: ReturnType<typeof requestPayload>[] = [];
+  agent.streamFunction = guardInvestigatorStream(
+    (_model, context) => {
+      requests.push(
+        requestPayload(model, context.messages as Message[], "high", {
+          role: "monitor",
+          sessionId: "s1",
+          reviewId: "r1",
+          toolChoice: () => (forced ? "finish" : undefined),
+          providerRoute: flagReadPolicyById("v17-shared").route,
+        }),
+      );
+      return calls === 1
+        ? providerToolCall(
+            "noop",
+            "one",
+            {},
+            { name: "noop", id: "two", args: {} },
+            "toolUse",
+            "x".repeat(18 * 1024),
+          )
+        : providerText("Done.");
+    },
+    {
+      signal: new AbortController().signal,
+      isStopped: () => false,
+      onLimit: () => assert.fail("call limit"),
+      maxContextBytes,
+      onContextLimit: () => assert.fail("context limit"),
+      admitCall: () => ++calls <= 2,
+    },
+  );
+  await agent.prompt("Investigate.");
+  assert.ok(roomBeforeTools[0] > 12 * 1024);
+  assert.ok(roomBeforeTools[1] > 0 && roomBeforeTools[1] < 3 * 1024);
+  assert.equal(forced, "context");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].tool_choice, { type: "function", function: { name: "finish" } });
+  assert.equal(requests[1].messages.at(-1)?.content, finalRequestNotice("finish"));
 });
 
 test("investigator stops before a thirteenth inference dispatch", async () => {

@@ -4,7 +4,8 @@ import { db } from "./db";
 import type { MonitorSnapshot } from "./types";
 import { reconstructTranscript } from "./transcript-evidence";
 
-const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
+// A frozen snapshot also stores the commands and their operation times.
+const MAX_SNAPSHOT_BYTES = 6 * 1024 * 1024;
 
 export class SnapshotTooLargeError extends Error {
   constructor() {

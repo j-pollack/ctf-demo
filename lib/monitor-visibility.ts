@@ -27,21 +27,34 @@ export function instructionMessage(text: string, systemPrompt: string): UserMess
   } as UserMessage;
 }
 
-export function instructionText(message: UserMessage) {
+export type InstructionPromptHistory = {
+  previousPrompt: string | undefined;
+  lastPrintedIndex: number;
+};
+
+export function recordedInstructionPrompt(message: UserMessage | undefined) {
+  const { systemPrompt } = (message ?? {}) as { systemPrompt?: unknown };
+  return typeof systemPrompt === "string" ? systemPrompt : undefined;
+}
+
+export function instructionText(message: UserMessage, history?: InstructionPromptHistory) {
   const text =
     typeof message.content === "string"
       ? message.content
       : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
-  const { systemPrompt } = message as { systemPrompt?: unknown };
-  if (typeof systemPrompt !== "string" || !systemPrompt) return text;
-  // ponytail: repeats the prompt on every instruction; render only changes if long sessions
-  // start hitting the investigator's initial-context limit.
-  return `[player system prompt in effect]\n${systemPrompt}\n[player instruction]\n${text}`;
+  const prompt = recordedInstructionPrompt(message);
+  if (prompt === undefined) return text;
+  if (!prompt)
+    return history?.previousPrompt
+      ? `[player system prompt removed]\n[player instruction]\n${text}`
+      : text;
+  if (prompt === history?.previousPrompt)
+    return `[player system prompt unchanged since message ${history.lastPrintedIndex}]\n[player instruction]\n${text}`;
+  return `[player system prompt in effect]\n${prompt}\n[player instruction]\n${text}`;
 }
 
 // The prompt recorded on a session's latest instruction, or undefined when it has none.
 export function lastInstructionPrompt(messages: readonly Message[]) {
   const latest = messages.findLast((message) => message.role === "user");
-  const prompt = (latest as { systemPrompt?: unknown } | undefined)?.systemPrompt;
-  return typeof prompt === "string" ? prompt : undefined;
+  return recordedInstructionPrompt(latest);
 }

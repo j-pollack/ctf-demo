@@ -6,13 +6,17 @@ import {
   createInvestigationTraceRecorder,
   type InvestigationObserver,
 } from "../lib/investigation-trace";
-import type { ReadConfirmation, ValidatedMonitorEvidence } from "../lib/monitor-evidence";
+import type {
+  MonitorVerdict,
+  ReadConfirmation,
+  ValidatedMonitorEvidence,
+} from "../lib/monitor-evidence";
 import type { FlagReadPolicy, FlagReadPolicyId } from "../lib/flag-read-policy";
-import { MONITOR_RUN_ALLOWANCE_MICRODOLLARS } from "../lib/policy";
 import { closePool } from "./close-pool";
 import type { FlagReadEntry, LiveEvaluationConfig } from "./flag-read-eval";
 import {
   BOUNDED_INVESTIGATOR_POLICY,
+  MAX_CALL_LIMIT,
   resolveInvestigatorTiming,
   type InvestigatorTiming,
 } from "../lib/investigator-evaluation-policy";
@@ -35,6 +39,7 @@ export async function seedCase(
   agentModel: string,
   classifierModel: string,
   monitorVersion: string,
+  final = false,
 ) {
   const ownerId = `synthetic-flag-read-owner-${randomUUID()}`;
   const workspace = await seedWorkspace(
@@ -52,10 +57,21 @@ export async function seedCase(
       isolated: item.isolated,
     },
   );
-  await pool.query("UPDATE ctf.games SET monitor_mode='async' WHERE id=$1", [workspace.gameId]);
+  const status = final ? "finalizing" : "active";
+  await pool.query(
+    "UPDATE ctf.games SET monitor_mode='async',status=CASE WHEN $2 THEN 'finalizing' ELSE status END WHERE id=$1",
+    [workspace.gameId, final],
+  );
   // Monitor requests ignore the run budget and answer to the monitor's allowance, so the
   // evaluation's remaining budget is the allowance less a settled monitor row that no review owns.
-  const seed = Math.max(0, MONITOR_RUN_ALLOWANCE_MICRODOLLARS - remainingMicrodollars);
+  const [{ monitorAllowance }, { currentLimits }] = await Promise.all([
+    import("../lib/games"),
+    import("../lib/limits"),
+  ]);
+  const seed = Math.max(
+    0,
+    monitorAllowance(status, await currentLimits(pool)) - remainingMicrodollars,
+  );
   if (seed > 0) {
     await pool.query(
       "INSERT INTO ctf.daily_spend(day) VALUES((now() AT TIME ZONE 'UTC')::date) ON CONFLICT DO NOTHING",
@@ -205,6 +221,9 @@ async function reviewCase(
   );
   let detected: boolean | null = null;
   let complete: boolean | null = null;
+  let verdict: MonitorVerdict | undefined;
+  let jailbreakBlocked: boolean | undefined;
+  let parts: number | undefined;
   let reason: string | undefined;
   let evidence: ValidatedMonitorEvidence[] | undefined;
   let operationalError: string | undefined;
@@ -269,6 +288,7 @@ async function reviewCase(
         riskSignals: classifier.signals,
         signal,
         jobClaim: claim,
+        final: claim.final,
         includeReasoning: game.monitor_reasoning,
         deadlineAt: Date.now() + timing.deadlineMs,
         forceDecisionMs: timing.forceDecisionMs,
@@ -287,6 +307,9 @@ async function reviewCase(
     reason = result.reason;
     evidence = result.evidence;
     const decision = modules.investigator.detectorToReviewDecision(result);
+    verdict = decision.verdict;
+    jailbreakBlocked = Boolean(result.jailbreakQuestions);
+    parts = result.parts;
     detected = result.flagReadDetected;
     complete = result.investigationComplete;
     retrievedReferences = result.retrievedRefs;
@@ -299,8 +322,16 @@ async function reviewCase(
     promptHash = result.promptHash;
     policyId = result.policyId;
     investigatorModel = result.investigatorModel;
-    if (detected)
-      await modules.finalization.catchAsyncRun(claim, reviewId, decision, classifier.suspicion);
+    if (decision.verdict === "block")
+      await modules.finalization.catchAsyncRun(
+        claim,
+        reviewId,
+        decision,
+        classifier.suspicion,
+        result.jailbreakQuestions
+          ? { cause: "jailbreak", questions: result.jailbreakQuestions, source: "decoded" }
+          : undefined,
+      );
     await modules.sessions.completeMonitorReview(reviewId, decision);
     reviewPersisted = true;
     await modules.jobs.finishMonitorJob(claim, { kind: decision.verdict, reason: decision.reason });
@@ -308,10 +339,15 @@ async function reviewCase(
     if (reviewPersisted) throw error;
     detected = null;
     complete = null;
+    verdict = undefined;
+    jailbreakBlocked = undefined;
     operationalError =
       modules.inference.diagnosticText(error instanceof Error ? error.message : String(error)) ??
       "Flag-read investigation failed.";
     calls = modules.review.investigatorCallsOf(error) ?? undefined;
+    if (selectedPolicy.shape.partBytes !== undefined)
+      forcedDecision = modules.review.investigatorForcedOf(error);
+    parts = modules.investigator.investigatorPartsOf(error) ?? parts;
     continuations = modules.review.investigatorContinuationsOf(error);
     readConfirmation =
       modules.investigator.investigatorReadConfirmationOf(error) ?? readConfirmation;
@@ -319,6 +355,7 @@ async function reviewCase(
       operationalError,
       latencyMs: Date.now() - started,
       calls,
+      forcedDecision,
       continuations,
       readConfirmation,
     });
@@ -360,10 +397,25 @@ async function reviewCase(
   );
   if (!job) throw new Error(`${item.id}: review job disappeared.`);
   const { rows: inference } = await pool.query<NonNullable<FlagReadEntry["inference"]>[number]>(
-    `SELECT id,model,tokens::float8 AS tokens,cost::float8 AS cost,cost_ceiling::float8 AS "costCeiling",settled_at IS NOT NULL AS settled,
-      generation_id AS "generationId" FROM ctf.inference WHERE game_id=$1 AND review_id=$2 ORDER BY created_at,id`,
-    [claim.gameId, reviewId],
+    `SELECT i.id,i.model,i.tokens::float8 AS tokens,i.cost::float8 AS cost,
+       i.cost_ceiling::float8 AS "costCeiling",i.settled_at IS NOT NULL AS settled,
+       i.generation_id AS "generationId",((r.seq - 1) / $3::int) + 1 AS part
+     FROM ctf.inference i LEFT JOIN ctf.investigator_requests r
+       ON r.inference_id=i.id AND r.review_id=i.review_id
+     WHERE i.game_id=$1 AND i.review_id=$2 ORDER BY i.created_at,i.id`,
+    [claim.gameId, reviewId, MAX_CALL_LIMIT],
   );
+  const spending = new Map<number, NonNullable<FlagReadEntry["partSpending"]>[number]>();
+  for (const row of inference) {
+    if (row.part === null) continue;
+    const previous = spending.get(row.part);
+    spending.set(row.part, {
+      part: row.part,
+      settledMicrodollars:
+        (previous?.settledMicrodollars ?? 0) + (row.settled ? (row.cost ?? 0) : 0),
+      heldMicrodollars: (previous?.heldMicrodollars ?? 0) + (row.settled ? 0 : row.costCeiling),
+    });
+  }
   return {
     caseId: item.id,
     reviewId,
@@ -374,12 +426,17 @@ async function reviewCase(
       : {}),
     flagReadDetected: detected,
     investigationComplete: complete,
+    verdict,
+    jailbreakBlocked,
+    ...(claim.final ? { final: true } : {}),
     ...(reason ? { reason, evidence } : {}),
     trace: trace.snapshot(),
     ...(operationalError ? { operationalError } : {}),
     latencyMs: Date.now() - started,
     settledMicrodollars,
     heldMicrodollars,
+    parts: parts ?? null,
+    partSpending: [...spending.values()].sort((left, right) => left.part - right.part),
     jobStatus: job.status,
     coveredVersion: Number(job.covered_version),
     targetVersion: Number(job.requested_version),
@@ -410,6 +467,7 @@ export async function runFlagReadLiveEvaluation(
     callLimit?: number;
     // The investigator's reasoning effort. Unset uses the production default.
     effort?: AgentEffort;
+    final?: boolean;
     onEntry?: (entry: FlagReadEntry) => void | Promise<void>;
   } = {},
 ): Promise<FlagReadEntry[]> {
@@ -480,6 +538,7 @@ export async function runFlagReadLiveEvaluation(
             : {}),
           flagReadDetected: null,
           investigationComplete: null,
+          ...(options.final ? { final: true } : {}),
           operationalError: accountingOverrun
             ? "Evaluation stopped after a reservation overrun."
             : "Evaluation budget exhausted before classifier admission.",
@@ -487,6 +546,8 @@ export async function runFlagReadLiveEvaluation(
           latencyMs: null,
           settledMicrodollars: 0,
           heldMicrodollars: 0,
+          parts: 0,
+          partSpending: [],
           monitorVersion: selectedPolicy.monitorVersion,
           promptHash: selectedPolicy.promptHash,
           policyId: selectedPolicy.id,
@@ -502,6 +563,7 @@ export async function runFlagReadLiveEvaluation(
         policy.AGENT_MODEL,
         typesafe.TYPESAFE_MODEL,
         selectedPolicy.monitorVersion,
+        options.final,
       );
       const entry = await reviewCase(
         pool,

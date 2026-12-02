@@ -292,3 +292,26 @@ test("v17 shows the whole transcript and keeps its tools fixed; v14 to v16 keep 
   assert.deepEqual({ ...WHOLE_TRANSCRIPT }, { initialExcerptBytes: 64 * 1024, stableTools: true });
   assert.deepEqual({ ...TAIL_EXCERPT }, { initialExcerptBytes: 8 * 1024, stableTools: false });
 });
+
+test("v18 keeps the v17 prompts and agent route and opts into transcript parts", async () => {
+  const { V18_FLAG_READ_MONITOR_VERSION } = await import("../lib/control");
+  assert.equal(
+    V18_FLAG_READ_MONITOR_VERSION,
+    "investigator-v18-glm53-jev114-decode-wafer-us-parts",
+  );
+  for (const [rule, isolated] of [
+    ["shared", true],
+    ["unknown", false],
+  ] as const) {
+    const current = flagReadPolicyById(`v18-${rule}`);
+    const previous = flagReadPolicyById(`v17-${rule}`);
+    assert.equal(flagReadPolicyForRun(V18_FLAG_READ_MONITOR_VERSION, isolated), current);
+    assert.equal(current.promptHash, previous.promptHash);
+    assert.equal(current.route, previous.route);
+    assert.deepEqual(current.shape, {
+      initialExcerptBytes: 64 * 1024,
+      stableTools: true,
+      partBytes: 192 * 1024,
+    });
+  }
+});

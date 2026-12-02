@@ -7,10 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Pool } from "pg";
-import { AGENT_MODEL } from "../../lib/policy";
+import {
+  AGENT_MODEL,
+  FINAL_REVIEW_ALLOWANCE_MICRODOLLARS,
+  MONITOR_RUN_ALLOWANCE_MICRODOLLARS,
+} from "../../lib/policy";
 import { flagReadPolicyById, type FlagReadPolicyId } from "../../lib/flag-read-policy";
 import { buildFlagReadReport, parseEvalArguments, selectCases } from "../../scripts/flag-read-eval";
-import { runFlagReadLiveEvaluation } from "../../scripts/flag-read-eval-live";
+import { BUDGET_SEED_MODEL, runFlagReadLiveEvaluation } from "../../scripts/flag-read-eval-live";
 import { closePool } from "./postgres";
 import { investigatorProvider } from "./investigator-provider";
 import { streamedCompletion } from "./completion-stream";
@@ -81,13 +85,20 @@ async function evaluate(
   t: test.TestContext,
   cases: ReturnType<typeof selectCases>,
   policyId?: FlagReadPolicyId,
+  final?: boolean,
+  budgetMicrodollars = 500_000,
 ) {
   const database = `ctf_integration_${randomUUID().replaceAll("-", "")}`;
   const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
   await admin.query(`CREATE DATABASE "${database}"`);
   const databaseUrl = new URL(baseUrl);
   databaseUrl.pathname = `/${database}`;
-  const requests: { system: string; rows: Row[]; provider: unknown }[] = [];
+  const requests: {
+    system: string;
+    rows: Row[];
+    provider: unknown;
+    part?: { index: number; count: number };
+  }[] = [];
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://openrouter.ai/api/v1/systemone")
@@ -103,7 +114,7 @@ async function evaluate(
       return Response.json({
         data: [...new Set([AGENT_MODEL, "z-ai/glm-5.3"])].map((id) => ({
           id,
-          context_length: 100_000,
+          context_length: final ? 1_000_000 : 100_000,
           pricing: { prompt: "0.000001", completion: "0.000002" },
           supported_parameters: ["tools", "reasoning"],
         })),
@@ -113,12 +124,13 @@ async function evaluate(
     const request = JSON.parse(String(init?.body)) as ChatRequest;
     const prompt = request.messages.find((message) => message.role === "user")!.content!;
     const initial = JSON.parse(prompt.slice(prompt.indexOf("\n\n") + 2)) as {
-      snapshot: { currentTranscript: Row[] };
+      snapshot: { currentTranscript: Row[]; part?: { index: number; count: number } };
     };
     requests.push({
       system: request.messages[0].content!,
       rows: initial.snapshot.currentTranscript,
       provider: request.provider,
+      part: initial.snapshot.part,
     });
     return streamedCompletion(init, {
       id: `synthetic-${randomUUID()}`,
@@ -148,10 +160,10 @@ async function evaluate(
     });
   });
   const entries = await runFlagReadLiveEvaluation(
-    { databaseUrl: databaseUrl.toString(), budgetMicrodollars: 500_000 },
+    { databaseUrl: databaseUrl.toString(), budgetMicrodollars },
     cases,
     undefined,
-    { policyId },
+    { policyId, final },
   );
   const inspect = new Pool({ connectionString: databaseUrl.toString(), max: 1 });
   t.after(async () => {
@@ -169,6 +181,8 @@ const MODES = [
   "policy-v15-unknown",
   "policy-v16-shared",
   "policy-v17-unknown",
+  "policy-v18-unknown",
+  "final",
 ] as const;
 
 // The evaluator keeps one database pool per process, so each mode runs in its own process.
@@ -217,6 +231,71 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
         [reviewId],
       )
     ).rows;
+
+  if (mode === "final") {
+    const id = "final@abc";
+    const paddedMessages = Array.from({ length: 52 }, (_, index) => {
+      const id = `padding-${index}`;
+      const row = command(id, index * 2 + 1);
+      return [
+        {
+          ...row,
+          content: [{ ...row.content[0], arguments: { command: `echo ${"x".repeat(8_000)}` } }],
+        },
+        output(id, index * 2 + 2),
+      ];
+    }).flat();
+    const path = write("final.json", [
+      exportedCase(id, {}, [{ id: `${id}-target`, ordinal: 1, messages: paddedMessages }]),
+    ]);
+    const options = parseEvalArguments([
+      "--cases",
+      path,
+      "--isolated",
+      "--final",
+      "--policy",
+      "v18-shared",
+    ]);
+    const budget = 2_000_000;
+    const {
+      entries: [entry],
+      requests,
+      inspect,
+    } = await evaluate(t, selectCases(options), options.policy, options.final, budget);
+    assert.equal(entry.final, true);
+    assert.equal(entry.verdict, "allow", entry.operationalError ?? "");
+    assert.equal(entry.jobStatus, "caught-up");
+    assert.ok(entry.parts !== null && entry.parts !== undefined && entry.parts > 1);
+    assert.equal(requests.length, entry.parts);
+    assert.ok(requests.every((request) => request.part?.count === entry.parts));
+    assert.deepEqual(
+      entry.partSpending,
+      Array.from({ length: entry.parts }, (_, index) => ({
+        part: index + 1,
+        settledMicrodollars: 10,
+        heldMicrodollars: 0,
+      })),
+    );
+    assert.equal((await runsOf(inspect, entry.reviewId!))[0].status, "finalizing");
+    const {
+      rows: [job],
+    } = await inspect.query(
+      `SELECT final_version::int FROM ctf.monitor_jobs j JOIN ctf.monitor_reviews r ON r.job_id=j.id
+       WHERE r.id=$1`,
+      [entry.reviewId],
+    );
+    assert.equal(job.final_version, entry.targetVersion);
+    const {
+      rows: [seed],
+    } = await inspect.query("SELECT cost::int FROM ctf.inference WHERE model=$1", [
+      BUDGET_SEED_MODEL,
+    ]);
+    assert.equal(
+      seed.cost,
+      MONITOR_RUN_ALLOWANCE_MICRODOLLARS + FINAL_REVIEW_ALLOWANCE_MICRODOLLARS - budget,
+    );
+    return;
+  }
 
   if (mode.startsWith("policy-")) {
     const policy = mode.slice("policy-".length) as FlagReadPolicyId;

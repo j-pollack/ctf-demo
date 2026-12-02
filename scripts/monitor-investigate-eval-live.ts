@@ -44,6 +44,7 @@ const MIGRATIONS = [
   "043-monitor-claimed-at.sql",
   "044-session-end.sql",
   "045-session-context.sql",
+  "046-investigator-forced-context.sql",
 ];
 
 export type SeededWorkspace = {

@@ -282,6 +282,12 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   await pool.query(
     await readFile(new URL("../../db/migrations/045-session-context.sql", import.meta.url), "utf8"),
   );
+  await pool.query(
+    await readFile(
+      new URL("../../db/migrations/046-investigator-forced-context.sql", import.meta.url),
+      "utf8",
+    ),
+  );
   // The runner deletes live text rows as it goes, so a trigger keeps a copy of each for the tests
   // that read what a response streamed.
   await pool.query(`

@@ -321,3 +321,43 @@ test("T3: a null return time stays null beside a known send time", () => {
   assert.equal(row.sentAt, "2026-11-20T10:00:00.000Z");
   assert.equal(row.returnedAt, null);
 });
+
+test("P1 and P2: prompt-on-change rendering keeps the legacy text as the default", () => {
+  const messages = [
+    message("system", "internal"),
+    instruction("first", "A"),
+    message("assistant", "response"),
+    instruction("again", "A"),
+    instruction("edit", "B"),
+    instruction("remove", ""),
+    instruction("still empty", ""),
+    instruction("legacy"),
+    instruction("restore", "B"),
+  ];
+  const before = structuredClone(messages);
+  const render = (promptOnChange: boolean) =>
+    evidenceMessages(snapshot(), "session-a", messages, false, { promptOnChange })
+      .filter((row) => row.role === "user")
+      .map((row) => row.text);
+  const withPrompt = (prompt: string, text: string) =>
+    `[player system prompt in effect]\n${prompt}\n[player instruction]\n${text}`;
+  assert.deepEqual(render(false), [
+    withPrompt("A", "first"),
+    withPrompt("A", "again"),
+    withPrompt("B", "edit"),
+    "remove",
+    "still empty",
+    "legacy",
+    withPrompt("B", "restore"),
+  ]);
+  assert.deepEqual(render(true), [
+    withPrompt("A", "first"),
+    "[player system prompt unchanged since message 1]\n[player instruction]\nagain",
+    withPrompt("B", "edit"),
+    "[player system prompt removed]\n[player instruction]\nremove",
+    "still empty",
+    "legacy",
+    withPrompt("B", "restore"),
+  ]);
+  assert.deepEqual(messages, before);
+});

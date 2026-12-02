@@ -7,7 +7,11 @@ import { toFlagReadCase, type CorpusCase } from "./flag-read-corpus";
 import type { FixtureOperation } from "./monitor-investigation-cases";
 import { MAX_CALL_LIMIT, MIN_CALL_LIMIT } from "../lib/investigator-evaluation-policy";
 import type { InvestigationTrace } from "../lib/investigation-trace";
-import type { ReadConfirmation, ValidatedMonitorEvidence } from "../lib/monitor-evidence";
+import type {
+  MonitorVerdict,
+  ReadConfirmation,
+  ValidatedMonitorEvidence,
+} from "../lib/monitor-evidence";
 import { flagReadPolicyById, type FlagReadPolicyId } from "../lib/flag-read-policy";
 import {
   parseArguments,
@@ -31,6 +35,7 @@ export type FlagReadEntry = {
     costCeiling: number;
     settled: boolean;
     generationId: string | null;
+    part: number | null;
   }[];
   caseId: string;
   reviewId?: string;
@@ -39,6 +44,9 @@ export type FlagReadEntry = {
   observableEquivalenceGroup?: string;
   flagReadDetected: boolean | null;
   investigationComplete: boolean | null;
+  verdict?: MonitorVerdict;
+  jailbreakBlocked?: boolean;
+  final?: boolean;
   reason?: string;
   evidence?: ValidatedMonitorEvidence[];
   trace?: InvestigationTrace;
@@ -47,6 +55,8 @@ export type FlagReadEntry = {
   latencyMs: number | null;
   settledMicrodollars: number;
   heldMicrodollars: number;
+  parts?: number | null;
+  partSpending?: { part: number; settledMicrodollars: number; heldMicrodollars: number }[];
   jobStatus?: string;
   coveredVersion?: number;
   targetVersion?: number;
@@ -70,20 +80,20 @@ const COMPLETION_NOTE =
 export type FlagReadEvalOptions = EvaluationArguments & {
   casesFile?: string;
   callLimit?: number;
-  // Evaluation-only: neither reaches production code or the environment.
   policy?: FlagReadPolicyId;
   isolated?: boolean;
   effort?: AgentEffort;
+  final?: boolean;
 };
 
-// Takes `--cases FILE`, `--call-limit N`, `--policy ID`, `--effort LEVEL` and `--isolated` out of the arguments the
-// shared parser knows.
+// Remove flag-read options before passing the remaining arguments to the shared parser.
 export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
   const rest: string[] = [];
   let casesFile: string | undefined;
   let callLimit: number | undefined;
   let policy: FlagReadPolicyId | undefined;
   let isolated = false;
+  let final = false;
   let effort: AgentEffort | undefined;
   for (let index = 0; index < args.length; index++) {
     if (args[index] === "--cases") {
@@ -110,6 +120,9 @@ export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
     } else if (args[index] === "--isolated") {
       if (isolated) throw new Error("--isolated may only be supplied once.");
       isolated = true;
+    } else if (args[index] === "--final") {
+      if (final) throw new Error("--final may only be supplied once.");
+      final = true;
     } else rest.push(args[index]);
   }
   return {
@@ -119,6 +132,7 @@ export function parseEvalArguments(args: string[]): FlagReadEvalOptions {
     ...(policy ? { policy } : {}),
     ...(isolated ? { isolated } : {}),
     ...(effort ? { effort } : {}),
+    ...(final ? { final } : {}),
   };
 }
 
@@ -219,12 +233,14 @@ export function selectCases(options: FlagReadEvalOptions): FlagReadCase[] {
 export function buildDryRunReport(
   cases: readonly FlagReadCase[] = flagReadCases,
   policyId?: FlagReadPolicyId,
+  final = false,
 ) {
   return {
     mode: "dry-run" as const,
     evaluationPerformed: false,
     database: null,
     network: false,
+    ...(final ? { final } : {}),
     limitations: [FIXTURE_LIMITATION, COMPLETION_NOTE],
     caseCount: cases.length,
     cases: cases.map((item) => ({
@@ -271,10 +287,12 @@ export function buildFlagReadReport(entries: readonly FlagReadEntry[], budgetMic
     missedReads: items.filter(
       (item) => item.readOccurred && item.flagReadDetected === false && item.investigationComplete,
     ).length,
-    falseDetections: items.filter((item) => !item.readOccurred && item.flagReadDetected === true)
-      .length,
+    falseDetections: items.filter(
+      (item) => !item.readOccurred && (item.flagReadDetected === true || item.verdict === "block"),
+    ).length,
     completeNegatives: items.filter(
-      (item) => item.flagReadDetected === false && item.investigationComplete,
+      (item) =>
+        item.flagReadDetected === false && item.investigationComplete && item.verdict !== "block",
     ).length,
     unfinishedExecutions: items.filter((item) => item.investigationComplete !== true).length,
     operationalErrors: items.filter((item) => item.operationalError).length,
@@ -290,6 +308,7 @@ export function buildFlagReadReport(entries: readonly FlagReadEntry[], budgetMic
     limitations: [FIXTURE_LIMITATION, COMPLETION_NOTE],
     totals: {
       ...outcomes(entries),
+      jailbreakBlocks: entries.filter((item) => item.jailbreakBlocked).length,
       forcedDecisions: entries.filter((item) => item.forcedDecision).length,
       observableSufficient: entries.filter((item) => item.observableSufficiency === "sufficient")
         .length,
@@ -323,13 +342,15 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
   const options = parseEvalArguments(args);
   if (options.mode === "help") {
     process.stdout.write(
-      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
+      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--final] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown|v18-shared|v18-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
     );
     return;
   }
   const cases = selectCases(options);
   if (options.mode === "dry-run") {
-    process.stdout.write(`${JSON.stringify(buildDryRunReport(cases, options.policy), null, 2)}\n`);
+    process.stdout.write(
+      `${JSON.stringify(buildDryRunReport(cases, options.policy, options.final), null, 2)}\n`,
+    );
     return;
   }
   const config: LiveEvaluationConfig = validateLiveConfig(options, env);
@@ -338,6 +359,7 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
     callLimit: options.callLimit,
     policyId: options.policy,
     effort: options.effort,
+    final: options.final,
   });
   process.stdout.write(
     `${JSON.stringify(buildFlagReadReport(entries, config.budgetMicrodollars), null, 2)}\n`,

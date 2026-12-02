@@ -7,10 +7,8 @@ export const V15_FLAG_READ_MONITOR_VERSION =
 export const V16_FLAG_READ_MONITOR_VERSION = "investigator-v16-glm53-jev114-decode-digitalocean";
 // v16's prompts, with the investigator on the agents' provider route.
 export const V17_FLAG_READ_MONITOR_VERSION = "investigator-v17-glm53-jev114-decode-wafer-us";
-// Stamped on every new run. A worker fails a run whose stamp it does not know, so the deployed
-// worker must know a stamp before any run carries it. A release can move this in the same commit
-// that adds the stamp: the release workflow moves the production domain to the new web deployment
-// only after it deploys the worker from that commit.
+export const V18_FLAG_READ_MONITOR_VERSION = "investigator-v18-glm53-jev114-decode-wafer-us-parts";
+// New runs get this stamp. Workers must recognize every stamp used by a run they can claim.
 export const FLAG_READ_MONITOR_VERSION = V17_FLAG_READ_MONITOR_VERSION;
 // Runs stamped before the v15 deploy keep this stamp and are reviewed under their own prompt.
 export const PREVIOUS_FLAG_READ_MONITOR_VERSION =

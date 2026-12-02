@@ -14,6 +14,7 @@ import {
   PREVIOUS_FLAG_READ_MONITOR_VERSION,
   V15_FLAG_READ_MONITOR_VERSION,
   V16_FLAG_READ_MONITOR_VERSION,
+  V17_FLAG_READ_MONITOR_VERSION,
 } from "../../lib/control";
 import { investigatorProvider } from "./investigator-provider";
 import { confirmationTrace } from "./read-confirmation";
@@ -38,6 +39,11 @@ const policyModes = {
     version: V16_FLAG_READ_MONITOR_VERSION,
     isolated: false,
     id: "v16-unknown",
+  },
+  "policy-v17-unknown": {
+    version: V17_FLAG_READ_MONITOR_VERSION,
+    isolated: false,
+    id: "v17-unknown",
   },
 } as const;
 const modes = [
@@ -253,7 +259,7 @@ await test(
           if (runBudgetModes.includes(mode)) assert.equal(body.max_tokens, 8192);
           assert.equal(body.messages[0].content, policy.systemPrompt);
           assert.equal(body.reasoning.effort, "high");
-          // v14 to v16 stay on DigitalOcean; v17 goes to wafer/us, then cheapest.
+          // v14 to v16 stay on DigitalOcean; v17 and v18 go to wafer/us, then cheapest.
           assert.deepEqual(body.provider, investigatorProvider(policy.monitorVersion));
           const {
             rows: [reservation],
