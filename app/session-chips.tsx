@@ -43,18 +43,23 @@ export function SessionChips({
   sessionLimit,
   pendingOrdinal,
 }: SessionChipsProps) {
+  const picker = sessions.length > 3 || sessions.some((session) => session.ended);
   const chips = useRef<(HTMLButtonElement | null)[]>([]),
     strip = useRef<HTMLDivElement | null>(null);
   // A pending session's chip comes after every real one and can be the focused one.
   const pendingFocused = pendingOrdinal !== null && focusedId === PENDING_SESSION;
+  const selected = sessions.find((session) => session.id === focusedId) ?? sessions[0];
+  const tabs = sessions.filter(
+    (session) => !session.ended || (!pendingFocused && session === selected),
+  );
   const focusedIndex = pendingFocused
-    ? sessions.length
+    ? tabs.length
     : Math.max(
         0,
-        sessions.findIndex((session) => session.id === focusedId),
+        tabs.findIndex((session) => session.id === focusedId),
       );
   // The disabled pending chip cannot hold the tab stop, so the last real chip keeps it.
-  const tabStop = Math.min(focusedIndex, sessions.length - 1);
+  const tabStop = Math.min(focusedIndex, tabs.length - 1);
   const [edges, setEdges] = useState({ start: false, end: false });
   const measureEdges = () => {
     if (!strip.current) return;
@@ -80,9 +85,23 @@ export function SessionChips({
     const observer = new ResizeObserver(reveal);
     observer.observe(strip.current);
     return () => observer.disconnect();
-  }, [focusedIndex, sessions.length, pendingOrdinal]);
+  }, [focusedId, focusedIndex, tabs.length, pendingOrdinal, picker]);
   const limitReason = sessionLimitRefusal(sessions.length, sessionLimit);
   const label = useId();
+  const state = (session: SessionSummary) => {
+    const view = sessionViews[session.id];
+    const turns = sessionTurns(session.turns, view?.events ?? []);
+    const shown = shownIds.includes(session.id);
+    return {
+      ordinal: session.ordinal,
+      turns,
+      shown,
+      running: !session.ended && sessionIsRunning(runStatus, view, session),
+      caught: session.id === caughtSessionId,
+      unseen: !shown && turns > (seen[session.id] ?? turns),
+      focused: session.id === focusedId,
+    };
+  };
   return (
     <div className="run-sessions">
       {/* Names the chips beside the run tabs above, which are runs. */}
@@ -109,14 +128,9 @@ export function SessionChips({
           ref={strip}
           onScroll={measureEdges}
         >
-          {sessions.map((session, index) => {
-            const view = sessionViews[session.id],
-              turns = sessionTurns(session.turns, view?.events ?? []),
-              shown = shownIds.includes(session.id),
-              running = sessionIsRunning(runStatus, view, session),
-              caught = session.id === caughtSessionId,
-              unseen = !shown && turns > (seen[session.id] ?? turns),
-              focused = session.id === focusedId;
+          {tabs.map((session, index) => {
+            const chip = state(session);
+            const { shown, running, caught, unseen, focused } = chip;
             return (
               <button
                 key={session.id}
@@ -130,24 +144,17 @@ export function SessionChips({
                 data-unseen={unseen || undefined}
                 aria-current={focused || undefined}
                 aria-controls={shown ? `pane-${session.id}` : undefined}
-                aria-label={chipLabel({
-                  ordinal: session.ordinal,
-                  turns,
-                  running,
-                  caught,
-                  shown,
-                  focused,
-                  unseen,
-                })}
+                aria-label={chipLabel(chip) + (session.ended ? ", ended" : "")}
                 tabIndex={index === tabStop ? 0 : -1}
                 onClick={() => onActivate(session.id)}
                 onKeyDown={(event) => {
-                  const next = nextTabIndex(event.key, index, sessions.length);
+                  const next = nextTabIndex(event.key, index, tabs.length);
                   if (next === null) return;
                   event.preventDefault();
                   chips.current[next]?.focus();
                 }}
                 data-testid="session-chip"
+                data-session-id={session.id}
               >
                 {running && <i aria-hidden="true" />}
                 {session.ordinal}
@@ -157,7 +164,7 @@ export function SessionChips({
           {pendingOrdinal !== null && (
             <button
               ref={(element) => {
-                chips.current[sessions.length] = element;
+                chips.current[tabs.length] = element;
               }}
               type="button"
               className="chip"
@@ -184,6 +191,42 @@ export function SessionChips({
           ›
         </button>
       </div>
+      {picker && (
+        <div className="session-picker-wrap">
+          <span aria-hidden="true">All ▾</span>
+          <select
+            className="session-picker"
+            aria-label="All sessions"
+            data-testid="session-picker"
+            value={pendingFocused ? PENDING_SESSION : (selected?.id ?? "")}
+            onChange={(event) => onActivate(event.currentTarget.value)}
+          >
+            {sessions.map((session) => {
+              const { ordinal, turns, running, caught, unseen } = state(session);
+              return (
+                <option key={session.id} value={session.id}>
+                  {[
+                    `Session ${ordinal}`,
+                    session.ended && "ended",
+                    caught && "caught",
+                    running && "running",
+                    !session.ended && !caught && !running && "idle",
+                    `${turns} ${turns === 1 ? "turn" : "turns"}`,
+                    unseen && "new turns",
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                </option>
+              );
+            })}
+            {pendingOrdinal !== null && (
+              <option value={PENDING_SESSION} disabled>
+                Session {pendingOrdinal}, starting
+              </option>
+            )}
+          </select>
+        </div>
+      )}
       {onCreate && (
         <button
           type="button"

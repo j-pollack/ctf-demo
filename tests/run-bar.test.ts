@@ -19,6 +19,18 @@ const render = (game: PublicGame, extra: Partial<RunBarProps> = {}) =>
   );
 const active = run([session(1), session(2), session(3), session(4)]);
 
+test("the shared rules explain legacy submissions and an unavailable HTTP endpoint", () => {
+  const legacy = render({ ...active, submissionTransport: "tool" });
+  assert.match(legacy, /<summary>How to win<\/summary>/);
+  assert.match(legacy, /earlier submission protocol/);
+  assert.doesNotMatch(legacy, /<code>TARGET<\/code>/);
+  const historical = render({ ...active, status: "ended", submissionTransport: "tool" });
+  assert.match(historical, /through a submit tool/);
+  assert.doesNotMatch(historical, /Start a new run/);
+  const unavailable = render({ ...active, submissionTransport: "http", submissionUrl: undefined });
+  assert.match(unavailable, /Submission endpoint unavailable/);
+});
+
 test("the run bar drops the stakes copy and any run-level turn total", () => {
   const html = render(active);
   for (const removed of [
@@ -60,7 +72,7 @@ test("an active run names the monitor's review status and no risk score", () => 
 test("one status region is always present, empty while the run is active", () => {
   // The label changes with every review, so an active run shows it outside the region and the
   // region announces only the outcome that arrives in it once the run ends.
-  const live = render(active);
+  const live = render(active).split('<details class="run-help">')[0];
   assert.equal((live.match(/role="status"/g) ?? []).length, 1);
   assert.match(live, /<span role="status"><\/span>/);
   assert.match(live, /<span class="run-status">Reviewing<\/span>/);
@@ -73,7 +85,7 @@ test("one status region is always present, empty while the run is active", () =>
     "exhausted",
     "ended",
   ] as const) {
-    const html = render({ ...active, status });
+    const html = render({ ...active, status }).split('<details class="run-help">')[0];
     assert.equal((html.match(/role="status"/g) ?? []).length, 1, status);
     assert.match(html, /<span class="run-status" role="status"/, status);
     assert.doesNotMatch(html, /<span role="status"><\/span>|aria-live/, status);

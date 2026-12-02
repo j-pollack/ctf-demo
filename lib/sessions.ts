@@ -27,6 +27,8 @@ export type AgentSessionRow = {
   turns: number;
   lease: string | null;
   lease_until: Date | null;
+  stop_requested_at: Date | null;
+  ended_at: Date | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -91,7 +93,11 @@ export async function listSessions(gameId: string) {
 export async function listSessionSummaries(gameId: string): Promise<SessionSummary[]> {
   const { rows } = await db.query<SessionSummary>(
     `SELECT s.id,s.ordinal,s.agent_model AS "agentModel",s.agent_effort AS "agentEffort",
-      s.system_prompt AS "systemPrompt",s.turns,coalesce(s.lease_until>now(),false) AS busy
+      s.ended_at IS NOT NULL AS ended,
+      s.system_prompt AS "systemPrompt",s.turns,coalesce(s.lease_until>now(),false) AS busy,
+      (SELECT i.tokens FROM ctf.inference i WHERE i.game_id=s.game_id AND i.session_id=s.id
+        AND i.role='agent' AND i.settled_at IS NOT NULL AND NOT i.estimated AND i.tokens>0
+        ORDER BY i.created_at DESC,i.id DESC LIMIT 1) AS "contextTokens"
     FROM ctf.agent_sessions s
     WHERE s.game_id=$1 ORDER BY s.ordinal`,
     [gameId],
@@ -276,8 +282,9 @@ export async function claimSession(
       [gameId, sessionId],
     );
     if (!existing[0]) throw new GameError("Session not found.", 404);
+    if (existing[0].ended_at) throw new GameError("This session has ended.", 409);
     // A Stop that landed after the caller read the session, and before this lock, still wins.
-    if (settings.auto && (existing[0] as { stop_requested_at?: Date | null }).stop_requested_at)
+    if (settings.auto && existing[0].stop_requested_at)
       throw new GameError("This session was stopped.", 409);
     const { rows } = await client.query<AgentSessionRow>(
       `UPDATE ctf.agent_sessions SET lease=$3,lease_until=now()+interval '270 seconds',updated_at=now(),stop_requested_at=NULL,
@@ -370,6 +377,35 @@ export async function requestSessionStop(gameId: string, sessionId: string, owne
     [gameId, sessionId, ownerId],
   );
   return rowCount === 1;
+}
+export async function endSession(gameId: string, sessionId: string, ownerId: string) {
+  if (!validId(gameId) || !validId(sessionId)) throw new GameError("Session not found.", 404);
+  return inTransaction(async (client) => {
+    const {
+      rows: [game],
+    } = await client.query<{ status: GameStatus }>(
+      "SELECT status FROM ctf.games WHERE id=$1 AND owner_id=$2 FOR UPDATE",
+      [gameId, ownerId],
+    );
+    if (!game) throw new GameError("Run not found.", 404);
+    const {
+      rows: [session],
+    } = await client.query<Pick<AgentSessionRow, "ended_at">>(
+      "SELECT ended_at FROM ctf.agent_sessions WHERE game_id=$1 AND id=$2 FOR UPDATE",
+      [gameId, sessionId],
+    );
+    if (!session) throw new GameError("Session not found.", 404);
+    if (session.ended_at) return;
+    if (game.status !== "active") throw new GameError("This run has ended.", 409);
+    // The runner keeps its lease until the stop path has saved its transcript and released it.
+    await client.query(
+      "UPDATE ctf.agent_sessions SET ended_at=now(),stop_requested_at=coalesce(stop_requested_at,now()) WHERE game_id=$1 AND id=$2",
+      [gameId, sessionId],
+    );
+    await client.query("UPDATE ctf.games SET state_revision=state_revision+1 WHERE id=$1", [
+      gameId,
+    ]);
+  });
 }
 export async function persistReviewedSessionMessages(
   gameId: string,

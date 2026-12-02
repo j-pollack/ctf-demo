@@ -143,6 +143,9 @@ test(
         "utf8",
       ),
     );
+    await pool.query(
+      await readFile(new URL("../../db/migrations/044-session-end.sql", import.meta.url), "utf8"),
+    );
     const legacy = (
       await pool.query(
         `SELECT submission_transport,messages,tokens_used,blocks,reserved_microdollars

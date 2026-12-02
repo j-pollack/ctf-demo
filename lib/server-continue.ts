@@ -59,7 +59,7 @@ export async function sessionStates(gameIds?: readonly string[]): Promise<Sessio
        SELECT id,data,created_at FROM ctf.events e
        WHERE e.game_id=s.game_id AND e.session_id=s.id AND e.data->>'kind' IN ('user','error')
        ORDER BY e.id DESC LIMIT $2) e
-     WHERE g.status='active' AND NOT ${OVER_TIME} AND s.stop_requested_at IS NULL
+     WHERE g.status='active' AND NOT ${OVER_TIME} AND s.ended_at IS NULL AND s.stop_requested_at IS NULL
        AND ($1::uuid[] IS NULL OR g.id=ANY($1))
      ORDER BY s.game_id,s.id,e.id`,
     [gameIds ? [...gameIds] : null, 2 * autoContinueTurns + EXTRA_TURN_EVENTS],

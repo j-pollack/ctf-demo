@@ -23,6 +23,7 @@ import {
   ReviewNotice,
   reviewNoticeOpen,
   EndRunConfirm,
+  EndSessionConfirm,
   RunDialog,
   RunSetupNotes,
 } from "@/app/run-dialog";
@@ -63,6 +64,7 @@ import {
   sessionCount,
   sessionLimitRefusal,
   type PublicGame,
+  type SessionSummary,
 } from "@/lib/types";
 import {
   applySessionSnapshot,
@@ -384,7 +386,9 @@ export default function GameUI({
   openRunsCount.current = openRuns.length;
   // The run whose under-review notice the player closed to keep reading.
   const [reviewDismissedFor, setReviewDismissedFor] = useState<string | null>(null);
-  const [modal, setModal] = useState<"setup" | "end" | null>(null),
+  const [modal, setModal] = useState<
+      "setup" | "end" | { runId: string; sessionId: string; ordinal: number } | null
+    >(null),
     // The open run a ticket's × asked to end.
     [endTarget, setEndTarget] = useState<string | null>(null),
     [email, setEmail] = useState(""),
@@ -406,7 +410,7 @@ export default function GameUI({
   const shownLoads = useRef(new Set<string>());
   const [boardAgent, setBoardAgent] = useState("");
   const submissionGeneration = useRef(0);
-  const summariesFor = (run: PublicGame) =>
+  const summariesFor = (run: PublicGame): SessionSummary[] =>
     run.sessions?.length
       ? run.sessions
       : [
@@ -510,7 +514,7 @@ export default function GameUI({
       }
       return next;
     });
-    const target = summaries.find((session) => session.id === requested)?.id ?? run.sessionId;
+    const target = pickSession(run, requested ?? null);
     if (target) setSelectedSessionId(target);
   }
   function updateSession(
@@ -726,6 +730,7 @@ export default function GameUI({
   }, [account.isPending, member?.user.id, nameless, pathname]);
   useEffect(() => {
     if (routeRef.current !== pathname) routeGeneration.current++;
+    setModal((current) => (typeof current === "object" ? null : current));
     routeRef.current = pathname;
     // A link sent in an earlier visit or by another account is not this visit's state.
     setEmailSent(false);
@@ -1122,13 +1127,16 @@ export default function GameUI({
     creatingSession && isExecutionView && displayGame?.status === "active"
       ? Math.max(0, ...sessions.map((session) => session.ordinal)) + 1
       : null;
+  const deckCandidates = sessions
+    .filter((session) => !session.ended || session.id === displaySessionId)
+    .map((session) => session.id);
   const layout = deckLayout(
     workbenchWidth,
-    sessionIds.length + (pendingOrdinal === null ? 0 : 1),
+    deckCandidates.length + (pendingOrdinal === null ? 0 : 1),
     inspectorChoice,
   );
   const deckIds = deckSessions(
-    sessionIds,
+    deckCandidates,
     recentSessions,
     layout.capacity,
     pendingOrdinal !== null,
@@ -1336,6 +1344,39 @@ export default function GameUI({
       }
     } finally {
       if (owner === historyOwner.current && epoch === accountEpoch.current) setBusy(false);
+    }
+  }
+  async function endSession(target: { runId: string; sessionId: string }) {
+    if (busy || game?.id !== target.runId) return;
+    const { runId, sessionId } = target;
+    const epoch = accountEpoch.current;
+    const route = routeGeneration.current;
+    setBusy(true);
+    setError("");
+    try {
+      const ended: PublicGame = await api(`/api/games/${runId}/sessions/${sessionId}/end`, {
+        method: "POST",
+        signal: AbortSignal.timeout(STOP_REQUEST_MS),
+      });
+      if (accountEpoch.current !== epoch) return;
+      setGame((current) =>
+        current?.id === runId && !olderGameSnapshot(current, ended)
+          ? keepSelectedSessionProjection(current, ended, true)
+          : current,
+      );
+      setModal(null);
+      if (route !== routeGeneration.current || activeRunIdRef.current !== runId) return;
+      const next = ended.sessions.find((session) => !session.ended);
+      if (next && selectedSessionRef.current === sessionId) focusSession(next.id);
+      requestAnimationFrame(() => {
+        if (route === routeGeneration.current && activeRunIdRef.current === runId)
+          document.querySelector<HTMLSelectElement>(".run-sessions select")?.focus();
+      });
+    } catch (err) {
+      if (epoch === accountEpoch.current)
+        setError(err instanceof Error ? err.message : "Could not end this session.");
+    } finally {
+      if (epoch === accountEpoch.current) setBusy(false);
     }
   }
   async function start() {
@@ -1987,6 +2028,13 @@ export default function GameUI({
                   ? () => void createSession()
                   : undefined
               }
+              onEndSession={(id) => {
+                const session = sessions.find((item) => item.id === id);
+                if (session && !session.ended) {
+                  setError("");
+                  setModal({ runId: displayGame.id, sessionId: id, ordinal: session.ordinal });
+                }
+              }}
               onFocusSession={focusSession}
               onToggleDetails={() => setInspectorChoice(layout.inspector === "closed")}
               onCloseInspector={closeInspector}
@@ -2067,6 +2115,17 @@ export default function GameUI({
             runId={endTarget}
             busy={busy}
             onConfirm={() => void endRunById(endTarget)}
+          />
+        ) : modal && typeof modal === "object" ? (
+          <EndSessionConfirm
+            ordinal={modal.ordinal}
+            lastAtLimit={
+              sessions.every((session) => session.ended || session.id === modal.sessionId) &&
+              !!sessionLimitRefusal(sessions.length, limits.sessionsPerRun)
+            }
+            busy={busy}
+            onCancel={() => setModal(null)}
+            onConfirm={() => void endSession(modal)}
           />
         ) : reviewOpen && displayGame ? (
           <ReviewNotice

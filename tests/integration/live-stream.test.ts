@@ -12,7 +12,7 @@ import {
   type SandboxBackend,
 } from "../sandbox-fake";
 import { AUTO_CONTINUE_TEXT } from "../../lib/auto-continue";
-import type { GameEvent } from "../../lib/types";
+import type { GameEvent, PublicGame } from "../../lib/types";
 import { annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
@@ -67,6 +67,7 @@ const MIGRATIONS = [
   "migrations/041-live-deltas.sql",
   "migrations/042-live-deltas-message.sql",
   "migrations/043-monitor-claimed-at.sql",
+  "migrations/044-session-end.sql",
 ];
 // The production pool's size: the attached streams and a running turn share it.
 const POOL_SIZE = 5;
@@ -552,6 +553,61 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     autoContinue: true,
   };
   const iso = /^\d+\.\d+$/;
+
+  await t.test(
+    "measured context refreshes after a response and stays with its own session",
+    async () => {
+      const who = await member();
+      const game = await productionStartGame(who.id);
+      const { createSession } = await import("../../lib/sessions");
+      const { GET } = await import("../../app/api/games/[id]/route");
+      const other = await createSession(game.id, who.id);
+      const contexts = async () => {
+        const response = await GET(
+          new Request(`${origin}/api/games/${game.id}`, { headers: { cookie: who.cookie } }),
+          { params: Promise.resolve({ id: game.id }) },
+        );
+        assert.equal(response.status, 200);
+        const { sessions } = (await response.json()) as PublicGame;
+        return sessions.map(({ contextTokens }) => contextTokens);
+      };
+      assert.deepEqual(await contexts(), [null, null]);
+
+      const stream = await attach(who, game.id);
+      const promptReady = gate();
+      const running = startRunner(who.id, game.id, undefined, game.id, () => promptReady.promise);
+      try {
+        await stream.waitFor(
+          (frames) => runFrames(frames).some((frame) => sessionIn(frame, game.id).busy),
+          "the claim before inference",
+        );
+        const claimed = runFrames(stream.frames).at(-1)!.data.stateRevision;
+        promptReady.open();
+        await running;
+        await stream.waitFor((frames) => {
+          const last = runFrames(frames).at(-1)!;
+          return last.data.stateRevision !== claimed && !sessionIn(last, game.id).busy;
+        }, "the session state after its response");
+        assert.deepEqual(await contexts(), [2, null]);
+      } finally {
+        promptReady.open();
+        await running;
+      }
+
+      await pool.query(
+        `INSERT INTO ctf.inference(id,game_id,day,role,model,token_ceiling,cost_ceiling,session_id,tokens,settled_at,estimated,created_at)
+       SELECT gen_random_uuid(),$1,day,fixture.role,'fixture',100,0,fixture.session_id,fixture.tokens,
+         CASE WHEN fixture.settled THEN now() END,fixture.estimated,
+         CASE WHEN fixture.tokens=33 THEN now()-interval '1 hour' ELSE now() END
+       FROM (SELECT day FROM ctf.daily_spend ORDER BY day DESC LIMIT 1) d
+       CROSS JOIN (VALUES ('agent',$1::uuid,99,true,true), ('agent',$1,0,true,false),
+         ('agent',$1,80,false,false), ('monitor',$1,70,true,false), ('agent',NULL,60,true,false),
+         ('agent',$1,33,true,false), ('agent',$2,45,true,false)) fixture(role,session_id,tokens,settled,estimated)`,
+        [game.id, other.id],
+      );
+      assert.deepEqual(await contexts(), [2, 45]);
+    },
+  );
 
   await t.test("L2: attach replays the saved events, then tails a turn in order", async () => {
     const who = await member();

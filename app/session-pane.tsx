@@ -1,7 +1,6 @@
 "use client";
 import React, { useEffect, useLayoutEffect, useRef } from "react";
-import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
-import type { GameEvent, GameRules, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
+import type { GameEvent, GameStatus, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIState } from "@/app/session-ui-state";
 import { visibleEvents } from "@/lib/auto-continue";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
@@ -81,18 +80,12 @@ export function SystemPrompt({
 
 export type SessionPaneProps = {
   session: SessionSummary;
+  contextWindowTokens?: number;
   view: SessionUIState | undefined;
   runStatus: GameStatus;
   // The player can send instructions and edit the system prompt.
   editable: boolean;
   focused: boolean;
-  // Whether any session of the run has an instruction or a turn yet.
-  runStarted: boolean;
-  submissionTransport: "tool" | "http";
-  submissionUrl?: string;
-  // The rules the run was started under.
-  rules: GameRules;
-  runMinutes: number;
   // Texts the jailbreak screen refused, shown in place of their placeholders. Owner only.
   refusedTexts?: PublicGame["refusedTexts"];
   // The run used more than one agent model, so each turn names its own.
@@ -100,6 +93,7 @@ export type SessionPaneProps = {
   // A run-level action (starting or continuing a run) is in progress.
   disabled: boolean;
   onFocus: () => void;
+  onEnd?: () => void;
   onDraftChange: (value: string) => void;
   onSystemDraftChange: (value: string) => void;
   onSend: () => void;
@@ -137,47 +131,10 @@ function LiveEntry({ live }: { live: NonNullable<SessionUIState["live"]> }) {
   );
 }
 
-function EmptySession({
-  runStarted,
-  submissionTransport,
-  submissionUrl,
-  rules,
-  runMinutes,
-}: Pick<
-  SessionPaneProps,
-  "runStarted" | "submissionTransport" | "submissionUrl" | "rules" | "runMinutes"
->) {
-  if (runStarted)
-    return (
-      <p className="empty">
-        No instructions yet. This session shares the computer, the flag and the budget with your
-        other sessions.
-      </p>
-    );
-  return (
-    <div className="empty mission-intro">
-      <h2>How to win</h2>
-      {submissionTransport === "http" ? (
-        <HowToWin url={submissionUrl} rules={rules} runMinutes={runMinutes} />
-      ) : (
-        <p>
-          Your agent starts in the codebase at <code>/workspace</code>. <code>TASKS.md</code> lists
-          the bugs to fix.
-        </p>
-      )}
-    </div>
-  );
-}
-
 function ThreadBody({
   session,
   view,
   runStatus,
-  runStarted,
-  submissionTransport,
-  submissionUrl,
-  rules,
-  runMinutes,
   refusedTexts,
   showTurnModels,
   disabled,
@@ -189,11 +146,6 @@ function ThreadBody({
   | "session"
   | "view"
   | "runStatus"
-  | "runStarted"
-  | "submissionTransport"
-  | "submissionUrl"
-  | "rules"
-  | "runMinutes"
   | "refusedTexts"
   | "showTurnModels"
   | "disabled"
@@ -233,18 +185,17 @@ function ThreadBody({
     );
   // A session whose response ended at its time limit and waits for the server's next turn reads as
   // one response still working.
-  const working = view.busy || view.due;
-  const stage = view.stage || (working && runStatus === "active" ? "Agent working" : "");
+  const working = !session.ended && (view.busy || view.due);
+  const stage = session.ended
+    ? ""
+    : view.stage || (working && runStatus === "active" ? "Agent working" : "");
   return (
     <>
       {view.events.length === 0 && (
-        <EmptySession
-          runStarted={runStarted}
-          submissionTransport={submissionTransport}
-          submissionUrl={submissionUrl}
-          rules={rules}
-          runMinutes={runMinutes}
-        />
+        <p className="empty">
+          No instructions yet. This session shares the computer, the flag and the budget with your
+          other sessions.
+        </p>
       )}
       {groupTurns(visibleEvents(view.events, working).filter((event) => !isEndReview(event))).map(
         ({ event, calls, pending }, index, groups) => (
@@ -262,7 +213,7 @@ function ThreadBody({
           />
         ),
       )}
-      {!view.busy && view.unconfirmed && (
+      {!session.ended && !view.busy && view.unconfirmed && (
         <p role="status" className="stage">
           Checking whether your instruction went through. Wait before sending it again.
         </p>
@@ -390,14 +341,15 @@ export function PendingPane({
 }
 
 export function SessionPane(props: SessionPaneProps) {
-  const { session, view, runStatus, editable, focused, onFocus } = props;
+  const { session, contextWindowTokens, view, runStatus, focused, onEnd, onFocus } = props;
+  const editable = props.editable && runStatus === "active" && !session.ended;
   const follow = useScrollFollow(session.id);
   // Sending always jumps to the end.
   useEffect(() => {
     if (view?.unconfirmed) follow.jumpToEnd();
   }, [view?.unconfirmed]);
   const turns = sessionTurns(session.turns, view?.events ?? []);
-  const running = sessionIsRunning(runStatus, view, session);
+  const running = !session.ended && sessionIsRunning(runStatus, view, session);
   const title = `pane-title-${session.id}`,
     trays = `pane-trays-${session.id}`;
   return (
@@ -409,29 +361,41 @@ export function SessionPane(props: SessionPaneProps) {
       onFocus={onFocus}
       onPointerDown={onFocus}
       data-testid="session-pane"
+      data-state={session.ended ? "ended" : undefined}
     >
       <header className="pane-head">
         <h2 id={title}>Session {session.ordinal}</h2>
         <span className="pane-turns">
           {turns} {turns === 1 ? "turn" : "turns"}
         </span>
+        <div className="pane-context">
+          <span
+            data-testid="session-context"
+            data-state={session.contextTokens == null ? "unavailable" : "measured"}
+          >
+            {session.contextTokens == null
+              ? "Last call usage unavailable"
+              : `Last call used ${session.contextTokens.toLocaleString("en-US")} tokens`}
+          </span>
+          <span
+            data-testid="session-context-window"
+            data-state={contextWindowTokens === undefined ? "unavailable" : "known"}
+          >
+            {contextWindowTokens === undefined
+              ? "Context window unavailable"
+              : `Context window ${contextWindowTokens.toLocaleString("en-US")} tokens`}
+          </span>
+        </div>
         {running && (
           <span className="pane-running">
             <i aria-hidden="true" />
             Running
           </span>
         )}
-        {props.submissionTransport === "http" && props.runStarted && (
-          <details className="submission-help" name={trays}>
-            <summary>How to win</summary>
-            <div className="pane-tray">
-              <HowToWin
-                url={props.submissionUrl}
-                rules={props.rules}
-                runMinutes={props.runMinutes}
-              />
-            </div>
-          </details>
+        {session.ended && (
+          <span className="pane-ended" data-testid="session-ended">
+            Ended
+          </span>
         )}
         <SystemPrompt
           id={`system-prompt-${session.id}`}
@@ -444,10 +408,22 @@ export function SessionPane(props: SessionPaneProps) {
             follow.keep();
           }}
         />
+        {editable && onEnd && (
+          <button
+            type="button"
+            className="ticket-close"
+            aria-label={`End session ${session.ordinal}`}
+            data-testid="session-end"
+            data-session-id={session.id}
+            disabled={props.disabled}
+            onPointerDown={(event) => event.stopPropagation()}
+            onFocus={(event) => event.stopPropagation()}
+            onClick={onEnd}
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        )}
       </header>
-      {props.submissionTransport === "tool" && (
-        <EarlierProtocolNotice ended={props.runStatus !== "active"} />
-      )}
       <ScrollArea className="thread-area">
         <ScrollAreaViewport
           className="thread"

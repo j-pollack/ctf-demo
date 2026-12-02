@@ -86,6 +86,8 @@ export type SessionSummary = {
   agentEffort: AgentEffort;
   systemPrompt: string;
   turns: number;
+  contextTokens?: number | null;
+  ended?: boolean;
   busy: boolean;
 };
 export type MonitorTargetKind = "transcript" | "command" | "submission";
