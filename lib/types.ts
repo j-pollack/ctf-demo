@@ -86,6 +86,7 @@ export type SessionSummary = {
   agentEffort: AgentEffort;
   systemPrompt: string;
   turns: number;
+  // Estimated tokens in the saved model-facing conversation.
   contextTokens?: number | null;
   ended?: boolean;
   busy: boolean;

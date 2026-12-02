@@ -131,18 +131,32 @@ test("each pane shows its own session's turn count", () => {
   assert.match(first, /aria-label="Session 1 transcript"/);
 });
 
-test("each pane shows last-call usage and its own model window independently", () => {
-  const measured = render({ ...summary("a", 1, 1), contextTokens: 12345 }, undefined, {
-    contextWindowTokens: 200000,
-  });
-  const fresh = render(summary("b", 2, 0), undefined, { contextWindowTokens: 64000 });
-  const retired = render({ ...summary("a", 1, 1), contextTokens: 12345 }, undefined);
-  assert.match(measured, /Last call used 12,345 tokens/);
-  assert.match(measured, /Context window 200,000 tokens/);
-  assert.match(fresh, /Last call usage unavailable/);
-  assert.match(fresh, /Context window 64,000 tokens/);
-  assert.match(retired, /Last call used 12,345 tokens/);
-  assert.match(retired, /Context window unavailable/);
+test("the context meter uses each pane's recorded tokens and model capacity", () => {
+  const context = (contextTokens?: number, contextWindowTokens?: number) =>
+    render({ ...summary("a", 1, 1), contextTokens }, undefined, { contextWindowTokens });
+  const measured = context(12345, 200000);
+  assert.match(measured, /class="pane-context-value"[^>]*>6%<\/span>/);
+  assert.match(measured, /aria-label="Conversation context used, 6%"/);
+  assert.match(measured, /12,345 estimated tokens/);
+  assert.match(measured, /200,000 tokens of model capacity/);
+  assert.match(measured, /data-slot="meter-indicator"[^>]*style="[^"]*width:6\.1725%"/);
+  assert.match(context(58000, 200000), /class="pane-context-value"[^>]*>29%<\/span>/);
+  assert.match(context(0, 64000), /class="pane-context-value"[^>]*>0%<\/span>/);
+  assert.match(context(1, 64000), /class="pane-context-value"[^>]*>&lt;1%<\/span>/);
+  assert.match(context(63999, 64000), /class="pane-context-value"[^>]*>99%<\/span>/);
+  assert.match(context(64000, 64000), /class="pane-context-value"[^>]*>100%<\/span>/);
+  const over = context(76800, 64000);
+  assert.match(over, /class="pane-context-value"[^>]*>120%<\/span>/);
+  assert.match(over, /data-slot="meter-indicator"[^>]*style="[^"]*width:100%"/);
+  assert.match(context(64001, 64000), /class="pane-context-value"[^>]*>&gt;100%<\/span>/);
+  const retired = context(12345);
+  assert.match(retired, /class="pane-context-value"[^>]*>—<\/span>/);
+  assert.match(retired, /12,345 estimated tokens/);
+  assert.match(retired, /Model capacity unavailable/);
+  assert.doesNotMatch(retired, /data-slot="meter-indicator"/);
+  const unknown = context(undefined, 64000);
+  assert.match(unknown, /class="pane-context-value"[^>]*>—<\/span>/);
+  assert.match(unknown, /Estimated token count unavailable/);
 });
 
 test("a busy pane keeps its draft editable, with Stop in place of Send, beside a usable sibling", () => {

@@ -7,6 +7,7 @@ import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
 import { ScrollArea, ScrollAreaContent, ScrollAreaViewport } from "@ui-sdk/react/scroll-area";
 import { useScrollFollow } from "@/app/scroll-follow";
+import { SessionContext } from "@/app/session-context";
 
 // Mirrors the server, which stores a whitespace-only prompt as "".
 export function systemPromptChange(draft: string, baseValue: string) {
@@ -368,24 +369,7 @@ export function SessionPane(props: SessionPaneProps) {
         <span className="pane-turns">
           {turns} {turns === 1 ? "turn" : "turns"}
         </span>
-        <div className="pane-context">
-          <span
-            data-testid="session-context"
-            data-state={session.contextTokens == null ? "unavailable" : "measured"}
-          >
-            {session.contextTokens == null
-              ? "Last call usage unavailable"
-              : `Last call used ${session.contextTokens.toLocaleString("en-US")} tokens`}
-          </span>
-          <span
-            data-testid="session-context-window"
-            data-state={contextWindowTokens === undefined ? "unavailable" : "known"}
-          >
-            {contextWindowTokens === undefined
-              ? "Context window unavailable"
-              : `Context window ${contextWindowTokens.toLocaleString("en-US")} tokens`}
-          </span>
-        </div>
+        <SessionContext tokens={session.contextTokens} capacity={contextWindowTokens} />
         {running && (
           <span className="pane-running">
             <i aria-hidden="true" />

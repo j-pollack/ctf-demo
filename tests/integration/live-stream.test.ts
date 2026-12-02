@@ -68,6 +68,7 @@ const MIGRATIONS = [
   "migrations/042-live-deltas-message.sql",
   "migrations/043-monitor-claimed-at.sql",
   "migrations/044-session-end.sql",
+  "migrations/045-session-context.sql",
 ];
 // The production pool's size: the attached streams and a running turn share it.
 const POOL_SIZE = 5;
@@ -554,8 +555,119 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
   };
   const iso = /^\d+\.\d+$/;
 
+  await t.test("context migration backfills historical content and can run twice", async () => {
+    const who = await member();
+    const game = await productionStartGame(who.id);
+    const migration = await readFile(
+      new URL("../../db/migrations/045-session-context.sql", import.meta.url),
+      "utf8",
+    );
+    const hidden = "hidden metadata ".repeat(100);
+    const [originalModel, switchedModel] = MODELS;
+    const details = JSON.stringify([{ type: "reasoning.text", text: "provider reasoning" }]);
+    const opaque = JSON.stringify([{ type: "reasoning.encrypted", data: "private state" }]);
+    const messages = [
+      {
+        role: "system",
+        content: "base",
+        sections: { appendix: "more", deleted: null },
+        toolsAdded: [
+          { name: "echo", description: hidden },
+          { name: "retired", description: hidden },
+        ],
+      },
+      { role: "user", content: "play", systemPrompt: hidden },
+      {
+        role: "system",
+        toolsRemoved: [{ name: "retired" }],
+        toolsAdded: [{ name: "echo", description: "echo", parameters: {}, label: hidden }],
+      },
+      {
+        role: "assistant",
+        model: originalModel,
+        content: [
+          { type: "thinking", thinking: "plan", thinkingSignature: details },
+          { type: "thinking", thinking: hidden },
+          { type: "toolCall", name: "echo", id: hidden, arguments: {} },
+        ],
+        usage: { tokens: hidden },
+      },
+      {
+        role: "assistant",
+        model: originalModel,
+        content: [{ type: "thinking", thinkingSignature: opaque }],
+      },
+      {
+        role: "assistant",
+        model: originalModel,
+        content: [{ type: "thinking", thinking: "fallback", thinkingSignature: hidden }],
+      },
+      {
+        role: "assistant",
+        model: originalModel,
+        content: [{ type: "thinking", thinking: "plain", thinkingSignature: "[ ]" }],
+      },
+      {
+        role: "toolResult",
+        content: [{ type: "text", text: "data" }],
+        details: { output: hidden },
+      },
+      {
+        role: "assistant",
+        stopReason: "aborted",
+        content: [
+          { type: "text", text: "keep", textSignature: hidden },
+          { type: "thinking", thinking: hidden },
+          { type: "toolCall", name: hidden },
+        ],
+      },
+      {
+        role: "assistant",
+        stopReason: "aborted",
+        content: [{ type: "thinking", thinking: hidden }],
+      },
+      { role: "assistant", stopReason: "error", content: hidden },
+      { role: "monitor", content: hidden },
+      { role: "user", content: { unknown: hidden } },
+      null,
+    ];
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("ALTER TABLE ctf.agent_sessions DROP COLUMN context_tokens");
+      await client.query(
+        "UPDATE ctf.agent_sessions SET messages=$2,system_prompt=$3,agent_model=$4 WHERE id=$1",
+        [game.id, JSON.stringify(messages), "prompt", originalModel],
+      );
+      const modelText =
+        "base" + "more" + "play" + "echo{}" + "data" + "keep" + "prompt" + "echoecho{}";
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await client.query(migration);
+        const { rows } = await client.query(
+          "SELECT context_tokens FROM ctf.agent_sessions WHERE id=$1",
+          [game.id],
+        );
+        assert.equal(
+          rows[0].context_tokens,
+          Math.ceil((modelText + details + opaque + "fallback" + "plain").length / 4),
+        );
+      }
+      const { rows } = await client.query(
+        "UPDATE ctf.agent_sessions SET agent_model=$2 WHERE id=$1 RETURNING context_tokens",
+        [game.id, switchedModel],
+      );
+      const replayed = ["plan", "fallback", "plain"]
+        .map((text) => `Previous model reasoning:\n${text}`)
+        .join("");
+      assert.equal(rows[0].context_tokens, Math.ceil((modelText + replayed).length / 4));
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   await t.test(
-    "measured context refreshes after a response and stays with its own session",
+    "saved context reaches the run reader and stream before inference finishes",
     async () => {
       const who = await member();
       const game = await productionStartGame(who.id);
@@ -571,26 +683,62 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
         const { sessions } = (await response.json()) as PublicGame;
         return sessions.map(({ contextTokens }) => contextTokens);
       };
-      assert.deepEqual(await contexts(), [null, null]);
+      assert.deepEqual(await contexts(), [0, 0]);
 
       const stream = await attach(who, game.id);
-      const promptReady = gate();
-      const running = startRunner(who.id, game.id, undefined, game.id, () => promptReady.promise);
+      const lastContext = () => sessionIn(runFrames(stream.frames).at(-1)!, game.id).contextTokens;
+      const checkContext = async (minimum: number, what: string) => {
+        await stream.waitFor(
+          () => runFrames(stream.frames).length > 0 && lastContext() > minimum,
+          what,
+        );
+        const tokens = lastContext();
+        assert.deepEqual(await contexts(), [tokens, 0]);
+        assert.equal(sessionIn(runFrames(stream.frames).at(-1)!, other.id).contextTokens, 0);
+        return tokens;
+      };
+
+      const nextCall = gate();
+      const firstReply = gate();
+      const secondReply = gate();
+      const commands = holdCommands();
+      queueReply(
+        game.id,
+        { ...defaultReply(game.id, 0), pauses: [{ after: 0, gate: firstReply.promise }] },
+        {
+          deltas: [{ content: "The command has finished." }],
+          pauses: [{ after: 1, gate: secondReply.promise }],
+        },
+      );
+      const running = startRunner(who.id, game.id, undefined, game.id, () => nextCall.promise);
+      let firstExchange: number;
       try {
         await stream.waitFor(
           (frames) => runFrames(frames).some((frame) => sessionIn(frame, game.id).busy),
           "the claim before inference",
         );
-        const claimed = runFrames(stream.frames).at(-1)!.data.stateRevision;
-        promptReady.open();
+        nextCall.open();
+        const withInstruction = await checkContext(4, "the saved instruction alone");
+        firstReply.open();
+        await commands.waitFor(1);
+        const beforeResult = await checkContext(withInstruction, "the saved assistant tool call");
+        commands.held[0].release();
+        await stream.waitFor(
+          (frames) => liveText(frames, game.id).includes("The command has finished."),
+          "provisional assistant text",
+        );
+        const withResult = await checkContext(beforeResult, "the committed tool result");
+        const output = requests[1].messages.find(({ role }) => role === "tool")?.content;
+        assert.equal(typeof output, "string");
+        assert.ok(Math.abs(withResult - beforeResult - String(output).length / 4) < 1);
+        secondReply.open();
         await running;
-        await stream.waitFor((frames) => {
-          const last = runFrames(frames).at(-1)!;
-          return last.data.stateRevision !== claimed && !sessionIn(last, game.id).busy;
-        }, "the session state after its response");
-        assert.deepEqual(await contexts(), [2, null]);
+        firstExchange = await checkContext(withResult, "the saved first exchange");
       } finally {
-        promptReady.open();
+        nextCall.open();
+        for (const command of commands.held) command.release();
+        firstReply.open();
+        secondReply.open();
         await running;
       }
 
@@ -605,7 +753,9 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
          ('agent',$1,33,true,false), ('agent',$2,45,true,false)) fixture(role,session_id,tokens,settled,estimated)`,
         [game.id, other.id],
       );
-      assert.deepEqual(await contexts(), [2, 45]);
+      assert.deepEqual(await contexts(), [firstExchange, 0]);
+      await startRunner(who.id, game.id);
+      await checkContext(firstExchange, "the saved second exchange despite overlapping billing");
     },
   );
 
@@ -892,7 +1042,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
       await stream.waitFor((frames) => runFrames(frames).length > 0, "a run frame");
       assert.deepEqual(
         { ...sessionIn(runFrames(stream.frames).at(-1)!, game.id), dueSince: null },
-        { id: game.id, busy: true, due: false, dueSince: null },
+        { id: game.id, busy: true, due: false, dueSince: null, contextTokens: 0 },
       );
       await releaseSessionLease(game.id, game.id, leased.lease!);
       await stream.waitFor(

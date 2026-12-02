@@ -58,6 +58,7 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 | `042-live-deltas-message.sql`      | Makes the live text id sequence logged, so a restart cannot reset it under a page's cursor. Numbers each live text row by message and indexes a session's events. Additive.      |
 | `043-monitor-claimed-at.sql`       | Records when the worker claimed each monitor job, so the run page shows how long a review has run. Additive.                                                                     |
 | `044-session-end.sql`              | Records when a player permanently closes a session. Additive.                                                                                                                    |
+| `045-session-context.sql`          | Adds the stored context estimate and computes it for existing sessions. The run API and stream need it. Adding the column rewrites the session table.                            |
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 

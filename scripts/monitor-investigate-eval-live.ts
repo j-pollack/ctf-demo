@@ -43,6 +43,7 @@ const MIGRATIONS = [
   "042-live-deltas-message.sql",
   "043-monitor-claimed-at.sql",
   "044-session-end.sql",
+  "045-session-context.sql",
 ];
 
 export type SeededWorkspace = {

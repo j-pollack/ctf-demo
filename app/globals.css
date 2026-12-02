@@ -1937,13 +1937,15 @@ dialog::backdrop {
   align-items: center;
   gap: 8px;
 }
-.run-meter {
+.run-meter,
+.pane-context-track {
   display: inline-block;
   width: 56px;
   height: 4px;
   background: var(--line);
 }
-.run-meter > span {
+.run-meter > span,
+.pane-context-track > span {
   display: block;
   height: 100%;
   background: #759d29;
@@ -2270,9 +2272,36 @@ dialog::backdrop {
   color: var(--muted);
 }
 .pane-context {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  gap: 5px;
+  border: 0;
+  padding: 0 4px;
+}
+.pane-context-track {
+  width: 44px;
+  overflow: hidden;
+}
+.pane-context[data-state="measured"] .pane-context-track > span {
+  min-width: 1px;
+}
+.pane-context-value {
+  min-width: 4ch;
+  text-align: end;
+}
+.pane-context-details {
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 8px 24px #13200a1f;
+  font-size: 12px;
+}
+.pane-context-details p > span {
+  display: block;
 }
 .pane-running {
   color: #426f30;
@@ -2282,12 +2311,6 @@ dialog::backdrop {
   height: 6px;
   margin-right: 5px;
   animation: pulse 1.2s infinite;
-}
-@container pane (max-width: 480px) {
-  .pane-context {
-    flex-basis: 100%;
-    order: 1;
-  }
 }
 @container pane (max-width: 560px) {
   .pane .entry.user {

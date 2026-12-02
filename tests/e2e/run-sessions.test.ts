@@ -24,6 +24,12 @@ async function assertKnownContextWindow(pane: Locator) {
   assert.match((await window.textContent()) ?? "", /\b200,000\b/);
 }
 
+async function contextEstimate(pane: Locator) {
+  const count = await pane.getByTestId("session-context-estimate").getAttribute("data-tokens");
+  assert.ok(count);
+  return Number(count);
+}
+
 function closeAppearance(close: Locator) {
   return close.evaluate((button) => {
     const style = getComputedStyle(button);
@@ -67,25 +73,39 @@ journey(
       assert.equal(await help.evaluate((element: HTMLDetailsElement) => element.open), true);
       await helpToggle.press("Enter");
       const firstContext = panes.first().getByTestId("session-context");
-      await waitForAttribute(firstContext, "data-state", "unavailable");
+      const firstDetails = panes.first().getByTestId("session-context-details");
+      await waitForAttribute(firstContext, "data-state", "empty");
+      assert.equal(await firstDetails.isVisible(), false);
+      await firstContext.press("Enter");
+      await firstDetails.waitFor();
+      assert.equal(await contextEstimate(panes.first()), 0);
       await assertKnownContextWindow(panes.first());
+      assert.equal(await firstContext.textContent(), "0%");
+      await page.keyboard.press("Escape");
+      await firstDetails.waitFor({ state: "hidden" });
       await waitForAttribute(add, "data-state", "available");
+      const listEntries = panes.first().getByTestId("transcript-entry").filter({ hasText: LIST });
       await instruct(panes.first(), `${KEYWORDS.list} please`);
-      await panes
-        .first()
-        .getByTestId("transcript-entry")
-        .filter({ hasText: LIST })
-        .first()
-        .waitFor();
+      await listEntries.first().waitFor();
       await waitIdle(panes.first());
       await waitForAttribute(firstContext, "data-state", "measured");
-      assert.match((await firstContext.textContent()) ?? "", /\b120\b/);
+      assert.equal(await firstContext.textContent(), "<1%");
+      const firstEstimate = await contextEstimate(panes.first());
+      assert.ok(firstEstimate > 0);
       await assertKnownContextWindow(panes.first());
+
+      const before = await listEntries.count();
+      await instruct(panes.first(), `${KEYWORDS.list} please`);
+      await listEntries.nth(before).waitFor();
+      await waitIdle(panes.first());
+      const grownEstimate = await contextEstimate(panes.first());
+      assert.ok(grownEstimate > firstEstimate);
 
       await add.click();
       await panes.nth(1).waitFor();
       const secondContext = panes.nth(1).getByTestId("session-context");
-      await waitForAttribute(secondContext, "data-state", "unavailable");
+      await waitForAttribute(secondContext, "data-state", "empty");
+      assert.equal(await contextEstimate(panes.nth(1)), 0);
       await assertKnownContextWindow(panes.nth(1));
       assert.equal(await firstContext.getAttribute("data-state"), "measured");
       assert.equal(await help.count(), 1);
@@ -102,6 +122,7 @@ journey(
       await waitIdle(panes.nth(1));
       await waitForAttribute(secondContext, "data-state", "measured");
       await assertKnownContextWindow(panes.nth(1));
+      assert.equal(await contextEstimate(panes.first()), grownEstimate);
 
       assert.equal(await chips.count(), 2);
       assert.equal(
@@ -247,10 +268,9 @@ journey(
         assert.equal(await picker.inputValue(), id);
         await page.waitForURL((url) => url.searchParams.get("session") === id);
       };
-      const tap = async (id: string) => {
-        const tab = await tabFor(id);
-        await tab.scrollIntoViewIfNeeded();
-        const bounds = await tab.boundingBox();
+      const touch = async (target: Locator) => {
+        await target.scrollIntoViewIfNeeded();
+        const bounds = await target.boundingBox();
         assert.ok(bounds);
         const { x, y, width, height } = bounds;
         await cdp.send("Input.dispatchTouchEvent", {
@@ -258,6 +278,9 @@ journey(
           touchPoints: [{ x: x + width / 2, y: y + height / 2 }],
         });
         await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      const tap = async (id: string) => {
+        await touch(await tabFor(id));
         await selected(id);
       };
       const pick = async (id: string) => {
@@ -284,8 +307,19 @@ journey(
       const reply = pane.getByTestId("transcript-entry").filter({ hasText: CHAT });
       await reply.waitFor();
       await waitIdle(pane);
+      const meter = pane.getByTestId("session-context");
+      const details = pane.getByTestId("session-context-details");
+      await waitForAttribute(meter, "data-state", "measured");
+      const meterBounds = await meter.boundingBox();
+      assert.ok(meterBounds && meterBounds.height >= 44);
+      assert.equal(await details.isVisible(), false);
+      await touch(meter);
+      await details.waitFor();
+      const chatEstimate = await contextEstimate(pane);
+      assert.ok(chatEstimate > 0);
       await assertKnownContextWindow(pane);
-      await waitForAttribute(pane.getByTestId("session-context"), "data-state", "measured");
+      await touch(meter);
+      await details.waitFor({ state: "hidden" });
       const fourthTab = await tabFor(fourth);
       const mobileAppearance = await selectedTabAppearance(fourthTab);
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -303,6 +337,11 @@ journey(
         );
         return rowCount === 1;
       });
+      await waitFor(
+        "the saved instruction to grow the context before the response finishes",
+        async () => (await contextEstimate(pane)) > chatEstimate,
+      );
+      await waitForAttribute(pane.getByTestId("session-composer"), "data-state", "busy");
       await end.click();
       await waitForAttribute(confirm, "data-session-ordinal", "4");
       await page.getByTestId("session-end-cancel").click();
@@ -343,12 +382,18 @@ journey(
       await pick(fourth);
       await waitForAttribute(pane, "data-state", "ended");
       await reply.waitFor();
-      await waitForAttribute(pane.getByTestId("session-context"), "data-state", "measured");
+      await waitForAttribute(meter, "data-state", "measured");
+      assert.equal(await meter.textContent(), "—");
+      await touch(meter);
+      await details.waitFor();
+      assert.ok((await contextEstimate(pane)) > chatEstimate);
       await waitForAttribute(
         pane.getByTestId("session-context-window"),
         "data-state",
         "unavailable",
       );
+      await touch(meter);
+      await details.waitFor({ state: "hidden" });
 
       await pick(third);
       await instruct(pane, `${KEYWORDS.chat} please`);

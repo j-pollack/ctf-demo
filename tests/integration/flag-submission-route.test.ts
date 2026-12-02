@@ -65,6 +65,7 @@ test("Flag route accepts bounded live capabilities only", { timeout: 30_000 }, a
     "migrations/040-sandbox-cutover.sql",
     "migrations/043-monitor-claimed-at.sql",
     "migrations/044-session-end.sql",
+    "migrations/045-session-context.sql",
   ])
     await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
   process.env.BETTER_AUTH_SECRET = "integration-only-secret-long-enough-for-better-auth";

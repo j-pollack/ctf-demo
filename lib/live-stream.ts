@@ -42,7 +42,7 @@ type Tick = {
     message: number;
     data: Record<string, unknown> & { turn?: string };
   }[];
-  sessions: { id: string; busy: boolean }[];
+  sessions: { id: string; busy: boolean; contextTokens: number }[];
 };
 // One round trip for everything that changes by the tick. The overlap window returns only rows
 // this connection has not sent: `sent` holds the ids it sent recently, so a row is read in full
@@ -64,7 +64,8 @@ async function readTick(
         WHERE d.game_id=g.id AND (d.id>$3
           OR (d.created_at>now()-make_interval(secs=>$5) AND d.id<>ALL($7::bigint[])))
         ORDER BY d.id LIMIT ${BATCH}) x),'[]'::json) AS deltas,
-      coalesce((SELECT json_agg(json_build_object('id',s.id,'busy',coalesce(s.lease_until>now(),false))
+      coalesce((SELECT json_agg(json_build_object('id',s.id,'busy',coalesce(s.lease_until>now(),false),
+        'contextTokens',s.context_tokens)
         ORDER BY s.ordinal) FROM ctf.agent_sessions s WHERE s.game_id=g.id),'[]'::json) AS sessions
      FROM ctf.games g WHERE g.id=$1`,
     [
@@ -136,12 +137,13 @@ export function openRunStream(gameId: string, from: Cursor, signal: AbortSignal)
         status: tick.status,
         stateRevision: tick.state_revision,
         billing: await gameBilling(gameId),
-        sessions: tick.sessions.map(({ id, busy }) => {
+        sessions: tick.sessions.map(({ id, busy, contextTokens }) => {
           const state = states.find((entry) => entry.sessionId === id);
           const wait = state?.due ? state : undefined;
           return {
             id,
             busy: state?.busy ?? busy,
+            contextTokens,
             due: !!wait,
             dueSince: wait?.dueSince.toISOString() ?? null,
           };

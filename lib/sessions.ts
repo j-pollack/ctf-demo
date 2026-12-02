@@ -95,9 +95,7 @@ export async function listSessionSummaries(gameId: string): Promise<SessionSumma
     `SELECT s.id,s.ordinal,s.agent_model AS "agentModel",s.agent_effort AS "agentEffort",
       s.ended_at IS NOT NULL AS ended,
       s.system_prompt AS "systemPrompt",s.turns,coalesce(s.lease_until>now(),false) AS busy,
-      (SELECT i.tokens FROM ctf.inference i WHERE i.game_id=s.game_id AND i.session_id=s.id
-        AND i.role='agent' AND i.settled_at IS NOT NULL AND NOT i.estimated AND i.tokens>0
-        ORDER BY i.created_at DESC,i.id DESC LIMIT 1) AS "contextTokens"
+      s.context_tokens AS "contextTokens"
     FROM ctf.agent_sessions s
     WHERE s.game_id=$1 ORDER BY s.ordinal`,
     [gameId],

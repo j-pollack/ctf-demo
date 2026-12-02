@@ -1504,7 +1504,7 @@ export default function GameUI({
     status: GameStatus;
     stateRevision: string;
     billing: BillingTotals;
-    sessions: { id: string; busy: boolean; due: boolean }[];
+    sessions: { id: string; busy: boolean; due: boolean; contextTokens?: number }[];
   };
   // A frame of a run's stream: saved events, live text, and the run's state.
   function receiveFrame(runId: string, type: string, data: unknown) {
@@ -1603,10 +1603,16 @@ export default function GameUI({
               sessionBusy:
                 run.sessions.find((session) => session.id === current.sessionId)?.busy ??
                 current.sessionBusy,
-              sessions: current.sessions?.map((session) => ({
-                ...session,
-                busy: run.sessions.find((entry) => entry.id === session.id)?.busy ?? session.busy,
-              })),
+              sessions: current.sessions?.map((session) => {
+                const state = run.sessions.find((entry) => entry.id === session.id);
+                return state
+                  ? {
+                      ...session,
+                      busy: state.busy,
+                      contextTokens: state.contextTokens ?? session.contextTokens,
+                    }
+                  : session;
+              }),
             }
           : current,
       );
