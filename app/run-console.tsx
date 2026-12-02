@@ -4,7 +4,7 @@ import type { GameEvent, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIMap } from "@/app/session-ui-state";
 import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/session-layout";
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
-import { endBanner } from "@/app/run-end";
+import { endBanner, isIncorrectFlagEnd } from "@/app/run-end";
 import { BlockedNotice, eventCatchCause, isEndReview } from "@/app/transcript";
 import { RunBar } from "@/app/run-bar";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
@@ -161,7 +161,13 @@ function OutcomeStrip({
         <div
           className={banner.className}
           data-testid="run-end-banner"
-          data-state={game.timedOut ? "time-up" : game.status}
+          data-state={
+            game.timedOut
+              ? "time-up"
+              : game.submissionTransport === "http" && isIncorrectFlagEnd(game)
+                ? "incorrect-flag"
+                : game.status
+          }
         >
           <h2>{banner.heading}</h2>
           <p>

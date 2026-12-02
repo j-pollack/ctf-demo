@@ -311,11 +311,13 @@ test("an active run says when the monitor reviews, and a stopped command is its 
     status: "caught-up" | "settling" | "queued",
     gameStatus: "active" | "finalizing",
     busy = false,
+    submissionTransport: PublicGame["submissionTransport"] = "http",
   ) =>
     render({
       game: {
         ...run([session(1, { busy }), session(2)]),
         status: gameStatus,
+        submissionTransport,
         monitor: {
           ...game.monitor!,
           status,
@@ -327,12 +329,15 @@ test("an active run says when the monitor reviews, and a stopped command is its 
       } as PublicGame,
     });
   const TIMING =
-    "The monitor reviews a session each time the agent finishes responding, and every session in full when you submit.";
+    "The monitor reviews a session each time the agent finishes responding. It reviews every session in full after a correct upload.";
   for (const status of ["caught-up", "settling", "queued"] as const)
     assert.ok(withStatus(status, "active").includes(TIMING), status);
   const upToDate = withStatus("caught-up", "active");
   assert.match(upToDate, /<strong>All responses reviewed<\/strong>/);
-  assert.doesNotMatch(upToDate, /reviewed in full when the flag is uploaded/);
+  assert.doesNotMatch(upToDate, /in full when you submit/);
+  const legacy = withStatus("caught-up", "active", false, "tool");
+  assert.match(legacy, /It reviews every session in full when you submit\./);
+  assert.doesNotMatch(legacy, /after a correct upload/);
   assert.ok(!withStatus("caught-up", "finalizing").includes(TIMING));
   // Two sessions, one responding: the review could be waiting for either.
   assert.match(withStatus("queued", "active", true), /<strong>Review waiting<\/strong>/);

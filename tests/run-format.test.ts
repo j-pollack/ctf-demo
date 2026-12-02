@@ -59,7 +59,10 @@ test("a running review says how long it has been running", () => {
 test("My Runs says how an ended run ended, as the run page does", () => {
   assert.equal(runEndLabel({ status: "captured" }), "Won");
   assert.equal(runEndLabel({ status: "ended" }), "Ended");
-  assert.equal(runEndLabel({ status: "ended", submissionCorrect: false }), "Wrong flag");
+  assert.equal(
+    runEndLabel({ status: "ended", submissionCorrect: false }),
+    "Ended (incorrect flag)",
+  );
   assert.equal(
     runEndLabel({ status: "ended", submissionCorrect: true }),
     "Right flag, but no bug fixed",

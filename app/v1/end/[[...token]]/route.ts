@@ -6,6 +6,7 @@ import {
   parseSubmissionRequest,
 } from "@/lib/flag-submission-protocol";
 import { receiveFlagUpload } from "@/lib/flag-submissions";
+import { deleteSpriteAfterEnd } from "@/lib/monitor-commands";
 import { wakeWorker } from "@/lib/worker-wake";
 
 export const runtime = "nodejs";
@@ -93,12 +94,13 @@ export async function POST(
   const body = await readBody(request);
   if ("status" in body) return respond(body.status);
   try {
-    const { result, promoted } = await receiveFlagUpload({
+    const { result, promoted, endedSprite } = await receiveFlagUpload({
       token: parsed.token,
       value: body.value,
     });
     // After the response, so the sandbox's upload does not wait on the wake's 5 s timeout.
     if (promoted) afterResponse(wakeWorker());
+    if (endedSprite) afterResponse(deleteSpriteAfterEnd(endedSprite));
     return respond({ accepted: 202, conflict: 409, unauthorized: 401, stale: 409 }[result]);
   } catch {
     // Never log the path or token: the token is the credential.

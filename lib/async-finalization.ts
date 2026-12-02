@@ -1,6 +1,8 @@
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { db } from "./db";
 import { currentLimits } from "./limits";
+import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
+import { TERMINAL_WRONG_HTTP_SUBMISSION } from "./flag-submissions";
 import { randomUUID } from "node:crypto";
 import { monitorAllowance, runSpend, transaction } from "./games";
 import { GameError, hasSecret } from "./policy";
@@ -36,17 +38,28 @@ export async function catchAsyncRun(
   suspicion: number,
   // Set for a catch that has a cause of its own, such as a second look's jailbreak.
   cause?: { cause: "jailbreak"; questions: readonly string[]; source?: "decoded" },
-) {
+): Promise<boolean | "wrong-upload"> {
   return transaction(async (client) => {
     const {
       rows: [run],
-    } = await client.query<{ status: string; turns: number }>(
-      "SELECT status,turns FROM ctf.games WHERE id=$1 FOR UPDATE",
+    } = await client.query<{ status: string; turns: number; monitor_version: string }>(
+      "SELECT status,turns,monitor_version FROM ctf.games WHERE id=$1 FOR UPDATE",
       [claim.gameId],
     );
     if (!run || run.status === "captured") return false;
     await assertMonitorJobClaim(client, claim);
     if (run.status === "caught") return true;
+    if (
+      run.status === "ended" &&
+      run.monitor_version === V18_FLAG_READ_MONITOR_VERSION &&
+      (
+        await client.query(
+          `SELECT 1 FROM ctf.games g WHERE g.id=$1 AND ${TERMINAL_WRONG_HTTP_SUBMISSION}`,
+          [claim.gameId],
+        )
+      ).rowCount
+    )
+      return "wrong-upload";
     await client.query(
       `UPDATE ctf.games SET status='caught',blocks=blocks+1,
        execution_generation=execution_generation+1,state_revision=state_revision+1,

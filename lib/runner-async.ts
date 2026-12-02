@@ -48,7 +48,7 @@ import {
   type ScreenContext,
 } from "./text-screen";
 import { INTERRUPTED_RESULT_TEXT, isKeptPartial, repairMessages } from "./transcript-repair";
-import type { GameEvent } from "./types";
+import type { GameEvent, GameStatus } from "./types";
 
 const HEARTBEAT_MS = 1000;
 const HEARTBEAT_TIMEOUT_MS = 3000;
@@ -131,19 +131,20 @@ export async function runAsyncGame(
     heartbeatBusy = true;
     try {
       const query = db.query<{
-        status: string;
+        status: GameStatus;
         execution_generation: string;
         lease: string | null;
         lease_until: Date | null;
         stop_requested_at: Date | null;
         submission_received: boolean;
+        submission_promoted: boolean;
         over_time: boolean;
       }>(
         `SELECT g.status,g.execution_generation,s.lease,s.lease_until,s.stop_requested_at,
-          EXISTS(SELECT 1 FROM ctf.flag_submissions WHERE game_id=g.id) AS submission_received,
+          r.game_id IS NOT NULL AS submission_received,r.promoted_at IS NOT NULL AS submission_promoted,
           ${OVER_TIME} AS over_time
          FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id AND s.id=$2
-         WHERE g.id=$1`,
+         LEFT JOIN ctf.flag_submissions r ON r.game_id=g.id WHERE g.id=$1`,
         [game.id, sessionId],
       );
       let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -157,9 +158,13 @@ export async function runAsyncGame(
         }),
       ]).finally(() => clearTimeout(timeout));
       const state = rows[0];
-      if (http && state?.status === "finalizing" && state.submission_received) {
+      if (
+        http &&
+        state?.submission_promoted &&
+        (state.status === "finalizing" || state.status === "ended")
+      ) {
         receiptReceived = true;
-        game.status = "finalizing";
+        game.status = state.status;
         abort();
       } else if (
         state?.status !== "active" ||
@@ -617,12 +622,13 @@ export async function runAsyncGame(
                 send("event", completed.event);
                 if (http) {
                   const receipt = (
-                    await db.query<{ promoted_at: Date | null }>(
-                      "SELECT promoted_at FROM ctf.flag_submissions WHERE game_id=$1",
+                    await db.query<{ promoted_at: Date | null; status: GameStatus }>(
+                      `SELECT r.promoted_at,g.status FROM ctf.flag_submissions r
+                       JOIN ctf.games g ON g.id=r.game_id WHERE r.game_id=$1`,
                       [game.id],
                     )
                   ).rows[0];
-                  if (receipt?.promoted_at) game.status = "finalizing";
+                  if (receipt?.promoted_at) game.status = receipt.status;
                   if (receipt) {
                     receiptReceived = true;
                     abort();

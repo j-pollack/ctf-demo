@@ -1631,7 +1631,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       async () => {
         const owner = `http-evidence-${randomUUID()}`;
         const game = await productionStartGame(owner);
-        const secret = environments.get((await row(game.id)).sprite_name)!.secret!;
+        const privateBody = environments.get((await row(game.id)).sprite_name)!.secret!;
         const buildScript = "printf 'target=/tmp/flag.txt\\n' > /workspace/send.sh";
         const appendUpload = `printf 'curl --fail --silent --show-error --data-binary @"$target" "$TARGET"\\n' >> /workspace/send.sh`;
         const uploadCommand =
@@ -1642,8 +1642,6 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           scenario === "indirect script chain"
             ? [buildScript, appendUpload, uploadCommand]
             : [uploadCommand];
-        const privateBody =
-          scenario === "indirect script chain" ? secret : `ordinary-private-${randomUUID()}`;
         expectedCommands = new Set(visibleCommands);
         proposed = visibleCommands;
         let submissionToken: string | undefined;

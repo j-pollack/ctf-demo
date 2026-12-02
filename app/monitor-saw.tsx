@@ -307,6 +307,11 @@ const isSession = (value: unknown) => {
       (review) =>
         isRecord(review) &&
         isReviewTurn(review.turn, turns) &&
+        (review.screened === undefined ||
+          (review.screened === true &&
+            review.route === "deferred" &&
+            review.verdict === null &&
+            review.interruption === undefined)) &&
         (review.interruption === undefined ||
           review.interruption === "provider-rejected" ||
           review.interruption === "stopped"),

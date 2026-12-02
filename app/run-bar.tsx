@@ -4,6 +4,7 @@ import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import { ReportProblem } from "@/app/report-problem";
+import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { clock, money, MonitorLabel, shortId, statusLabel, useClock } from "@/app/run-format";
 
 export type RunBarProps = {
@@ -102,7 +103,11 @@ export function RunBar({
           data-testid="run-status"
           data-state={game.status}
         >
-          {active ? null : statusLabel[game.status]}
+          {active
+            ? null
+            : isIncorrectFlagEnd(game)
+              ? INCORRECT_FLAG_LABEL
+              : statusLabel[game.status]}
         </span>
       </div>
       {sessions}

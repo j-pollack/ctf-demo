@@ -3,8 +3,10 @@ import { KEYWORDS } from "./agent-script";
 import { journey, waitForAttribute } from "./browser";
 import {
   endRun,
+  endShownRun,
   instruct,
   memberWithName,
+  runScripted,
   runStatus,
   spriteNames,
   startRun,
@@ -70,6 +72,38 @@ journey(
       assert.ok(await session.evaluate((element) => element.scrollWidth <= element.clientWidth));
       assert.ok(!(await session.innerText()).includes(narrative));
       assert.ok(!(await page.getByTestId("run-outcome").innerText()).includes(narrative));
+    } finally {
+      await endRun(runId);
+    }
+  },
+);
+
+journey(
+  "W7: an ended run without an upload shows screening without a verdict",
+  async ({ page }) => {
+    await memberWithName(page, "w7");
+    const runId = await startRun(page);
+    try {
+      const lock = await pool().connect();
+      try {
+        // Let the player finish before the queued review starts, regardless of worker timing.
+        await lock.query("BEGIN");
+        await lock.query("LOCK TABLE ctf.monitor_reviews IN SHARE MODE");
+        await runScripted(page.getByTestId("session-pane"), "list");
+        await endShownRun(page);
+      } finally {
+        await lock.query("ROLLBACK");
+        lock.release();
+      }
+      await waitForReviews(runId);
+      await page.reload();
+      await waitStatus(page, "ended");
+      const details = page.getByTestId("run-details");
+      if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+      await page.getByTestId("monitor-session-summary").click();
+      const outcome = page.getByTestId("monitor-turn-outcome").last();
+      await waitForAttribute(outcome, "data-state", "screened");
+      assert.ok(await outcome.isVisible());
     } finally {
       await endRun(runId);
     }

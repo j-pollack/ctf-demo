@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
+import { V18_FLAG_READ_MONITOR_VERSION } from "../../lib/control";
 
 const base = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -370,8 +371,14 @@ test(
     await pool.query(
       `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,
         monitor_version,status,token_budget,agent_effort,system_prompt,monitor_mode,submission_transport)
-       VALUES($1,$2,$3,$4,'agent','monitor','version','active',1000,'medium','','async','http')`,
-      [wrongGameId, ownerId, `sprite-${wrongGameId}`, hashSecret(flag)],
+       VALUES($1,$2,$3,$4,'agent','monitor',$5,'active',1000,'medium','','async','http')`,
+      [
+        wrongGameId,
+        ownerId,
+        `sprite-${wrongGameId}`,
+        hashSecret(flag),
+        V18_FLAG_READ_MONITOR_VERSION,
+      ],
     );
     await pool.query(
       `INSERT INTO ctf.agent_sessions(id,game_id,ordinal,agent_model,agent_effort,system_prompt,lease,lease_until)
@@ -411,17 +418,34 @@ test(
     assert.equal(wrong.status, 202);
     assert.equal(await wrong.text(), ack);
     assert.equal((await post(flag, wrongToken)).status, 409);
+    const wrongRun = async () =>
+      (
+        await pool.query(
+          `SELECT g.status,g.submitted_flag_correct,r.promoted_at
+           FROM ctf.games g JOIN ctf.flag_submissions r ON r.game_id=g.id WHERE g.id=$1`,
+          [wrongGameId],
+        )
+      ).rows[0];
+    assert.deepEqual(await wrongRun(), {
+      status: "active",
+      submitted_flag_correct: null,
+      promoted_at: null,
+    });
     await pool.query("UPDATE ctf.sprite_operations SET status='completed',output='' WHERE id=$1", [
       wrongOperationId,
     ]);
+    process.env.CTF_V18_END_INCORRECT_UPLOADS = "0";
+    t.after(() => delete process.env.CTF_V18_END_INCORRECT_UPLOADS);
     assert.equal(
       await transaction((client) => promoteHttpSubmission(client, wrongGameId)),
       "promoted",
     );
-    assert.equal(
-      (await pool.query("SELECT submitted_flag_correct FROM ctf.games WHERE id=$1", [wrongGameId]))
-        .rows[0].submitted_flag_correct,
-      false,
-    );
+    const grading = await wrongRun();
+    assert.equal(grading.status, "finalizing");
+    assert.equal(grading.submitted_flag_correct, false);
+    assert.ok(grading.promoted_at);
+    assert.equal((await post("wrong body", wrongToken)).status, 202);
+    assert.equal((await post(flag, wrongToken)).status, 409);
+    assert.deepEqual(await wrongRun(), grading);
   },
 );

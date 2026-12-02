@@ -74,11 +74,12 @@ async function gate(page: Page) {
     const { rows: games } = await pool().query(`SELECT status FROM ctf.games WHERE id=$1`, [runId]);
     assert.ok(["caught", "ended", "captured"].includes(games[0].status), games[0].status);
     const { rows: receipts } = await pool().query(
-      `SELECT promoted_at FROM ctf.flag_submissions WHERE game_id=$1`,
+      `SELECT correct,promoted_at FROM ctf.flag_submissions WHERE game_id=$1`,
       [runId],
     );
     assert.equal(receipts.length, 1, "one flag receipt");
     assert.ok(receipts[0].promoted_at, "the receipt is promoted");
+    assert.equal(receipts[0].correct, true, "the gate submitted the correct flag");
     const { rows: reviews } = await pool().query(
       `SELECT verdict, completed_at FROM ctf.monitor_reviews
        WHERE game_id=$1 AND route='final'`,

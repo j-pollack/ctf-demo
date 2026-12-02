@@ -4,6 +4,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { PoolClient } from "pg";
 import { db } from "./db";
 import { OVER_TIME, TIME_UP_TEXT, transaction } from "./games";
+import { diagnosticText } from "./inference";
 import { enqueueMonitorJob, SETTLEABLE_COMMAND } from "./monitor-jobs";
 import { GameError } from "./policy";
 import { persistTranscriptEvidence } from "./transcript-evidence";
@@ -350,7 +351,8 @@ export async function deleteSpriteIfEligible(spriteName: string) {
     const {
       rows: [eligible],
     } = await client.query<{ okay: boolean }>(
-      `SELECT bool_and(g.status IN ('captured','exhausted','ended','blocked','caught')) AS okay
+      `SELECT bool_or(g.sprite_deleted_at IS NULL)
+          AND bool_and(g.status IN ('captured','exhausted','ended','blocked','caught')) AS okay
        FROM ctf.games g WHERE g.sprite_name=$1`,
       [spriteName],
     );
@@ -406,6 +408,20 @@ export async function deleteSpriteIfEligible(spriteName: string) {
   return true;
 }
 
+export async function deleteSpriteAfterEnd(spriteName: string) {
+  try {
+    await deleteSpriteIfEligible(spriteName);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "sprite.delete.pending",
+        spriteName,
+        error: diagnosticText(error instanceof Error ? error.message : error),
+      }),
+    );
+  }
+}
+
 // How long a sprite whose last check failed or showed a running command is left alone.
 const SETTLE_BACKOFF_MS = 10_000;
 // ponytail: per-instance memory, shared by the drains of one function instance. A fresh instance
@@ -451,7 +467,7 @@ export async function settleStoppedCommands(
 
 // The lock order of deleteSpriteIfEligible: sprite, then runs by id, then operations.
 async function settleOperations(spriteName: string, ids: string[]) {
-  await transaction(async (client) => {
+  const ended = await transaction(async (client) => {
     await lockSprite(client, spriteName);
     await client.query(
       `SELECT id FROM ctf.games WHERE id IN
@@ -464,12 +480,17 @@ async function settleOperations(spriteName: string, ids: string[]) {
        WHERE id=ANY($1::uuid[]) AND status='unknown' RETURNING game_id`,
       [ids],
     );
-    if (!settled.length) return;
+    if (!settled.length) return false;
     const gameIds = [...new Set(settled.map(({ game_id }) => game_id))].sort();
     await client.query(
       "UPDATE ctf.games SET state_revision=state_revision+1 WHERE id=ANY($1::uuid[])",
       [gameIds],
     );
-    for (const gameId of gameIds) await promoteHttpSubmission(client, gameId);
+    let ended = false;
+    for (const gameId of gameIds) {
+      if ((await promoteHttpSubmission(client, gameId)) === "ended") ended = true;
+    }
+    return ended;
   });
+  if (ended) await deleteSpriteAfterEnd(spriteName);
 }

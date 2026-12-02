@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
 import { db } from "./db";
 import { currentLimits } from "./limits";
 import {
@@ -8,6 +9,7 @@ import {
   requeueUnresolvedMonitorJobs,
   type MonitorJobClaim,
 } from "./monitor-jobs";
+import { TERMINAL_WRONG_HTTP_SUBMISSION, WRONG_HTTP_SUBMISSION_REASON } from "./flag-submissions";
 import { captureCommittedMonitorSnapshot } from "./monitor-snapshot";
 import { classifyMonitorTarget } from "./monitor-classifier";
 import { chooseRoute } from "./monitor-route";
@@ -31,6 +33,7 @@ import {
   completeMonitorReview,
   failMonitorReview,
   updateMonitorClassifierSignals,
+  type MonitorReviewResult,
 } from "./sessions";
 import {
   catchAsyncRun,
@@ -39,11 +42,12 @@ import {
   finalizeAsyncRun,
   markExpiredFinalizationClaims,
   resolveUnverifiedRuns,
+  type ReviewDecision,
 } from "./async-finalization";
 import {
   beginExclusiveSpriteOperation,
   completeExclusiveSpriteOperation,
-  deleteSpriteIfEligible,
+  deleteSpriteAfterEnd,
   settleStoppedCommands,
 } from "./monitor-commands";
 import { commandTimeoutMs, executeCommand } from "./sandbox";
@@ -53,6 +57,7 @@ import { bugsPassedFromScore, scoreCommandSeconds, SEED_BUGS, seedScoreAllComman
 import { diagnosticText } from "./inference";
 import { reconcileInference, type GameRow } from "./games";
 import type { ReadConfirmation } from "./monitor-evidence";
+import { runHasEnded, type GameStatus } from "./types";
 import { flagReadPolicyForRun } from "./flag-read-policy";
 import {
   BOUNDED_INVESTIGATOR_POLICY,
@@ -61,6 +66,25 @@ import {
 } from "./investigator-evaluation-policy";
 
 const DEFERRED_REASON = "No signal in this session. The final review at submission covers it.";
+const ENDED_WITHOUT_SUBMISSION_REASON =
+  "The run ended without a flag submission. Flag-read grading was skipped.";
+
+const WRONG_UPLOAD_SKIP_REASON = `${WRONG_HTTP_SUBMISSION_REASON} Flag-read grading was skipped.`;
+
+async function endedWithoutGrading(gameId: string) {
+  const {
+    rows: [run],
+  } = await db.query<{ status: GameStatus; unsubmitted: boolean; wrong_upload: boolean }>(
+    `SELECT g.status, g.submitted_flag_correct IS NULL AND NOT EXISTS
+        (SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id) AS unsubmitted,
+        ${TERMINAL_WRONG_HTTP_SUBMISSION} AS wrong_upload
+     FROM ctf.games g WHERE g.id=$1`,
+    [gameId],
+  );
+  if (!run) throw new Error("Monitor job run is missing.");
+  if (run.wrong_upload) return "ended_wrong_upload";
+  return runHasEnded(run.status) && run.unsubmitted ? "ended_without_submission" : null;
+}
 
 async function recordFailedReview(
   reviewId: string,
@@ -192,6 +216,24 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
         }),
       ],
     );
+    const recordBlock = async (
+      decision: MonitorReviewResult & ReviewDecision,
+      cause?: Parameters<typeof catchAsyncRun>[4],
+    ) => {
+      const caught = await catchAsyncRun(claim, reviewId, decision, classifier.suspicion, cause);
+      if (caught === "wrong-upload") {
+        const context = "The run had already ended on an incorrect flag submission.";
+        await completeMonitorReview(reviewId, {
+          ...decision,
+          reason: decision.reason ? `${decision.reason} ${context}` : context,
+        });
+        await finishMonitorJob(claim, { kind: "allow", reason: WRONG_HTTP_SUBMISSION_REASON });
+        return;
+      }
+      await completeMonitorReview(reviewId, decision);
+      await finishMonitorJob(claim, { kind: "block", reason: decision.reason });
+      await deleteSpriteAfterEnd(game.sprite_name);
+    };
     // Set only when second looks were sent, so their time comes out of the investigator's.
     let lookStarted: number | undefined;
     if (game.jailbreak_catch) {
@@ -212,21 +254,18 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
         // A catch made again from a decoded layer's stored jailbreak keeps the decoded copy.
         const reason = looks.source ? DECODED_JAILBREAK_CATCH_TEXT : JAILBREAK_CATCH_TEXT;
         const decision = { verdict: "block" as const, reason };
-        await catchAsyncRun(claim, reviewId, decision, classifier.suspicion, {
+        await recordBlock(decision, {
           cause: "jailbreak",
           questions: looks.jailbreakQuestions,
           ...(looks.source && { source: looks.source }),
         });
-        await completeMonitorReview(reviewId, decision);
-        await finishMonitorJob(claim, { kind: "block", reason: decision.reason });
-        await deleteSpriteAfterEnd(game.sprite_name);
         return;
       }
       // A text could tell the model not to answer, so a final review does not go on without one.
       if (looks.failed && claim.final)
         throw new Error("A second look gave no valid answer on a final review.");
     }
-    const { route, signal: routeSignal } = chooseRoute(
+    const decision = chooseRoute(
       await gatherRouteFacts({
         final: claim.final,
         sessionId: claim.sessionId,
@@ -235,11 +274,24 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
         commands: snapshot.commands,
       }),
     );
+    // Screening can outlast the run, so check its current status before dispatching grading.
+    const ended =
+      !claim.final && game.monitor_version === V18_FLAG_READ_MONITOR_VERSION
+        ? await endedWithoutGrading(claim.gameId)
+        : null;
+    const route = ended ? "deferred" : decision.route;
+    const routeSignal = ended ?? decision.signal;
     await db.query("UPDATE ctf.monitor_reviews SET route=$2 WHERE id=$1", [reviewId, route]);
     console.error(JSON.stringify({ event: "monitor.route", reviewId, route, signal: routeSignal }));
     if (route === "deferred") {
-      await completeMonitorReview(reviewId, { verdict: "allow", reason: DEFERRED_REASON });
-      await finishMonitorJob(claim, { kind: "allow", reason: DEFERRED_REASON });
+      const reason =
+        ended === "ended_wrong_upload"
+          ? WRONG_UPLOAD_SKIP_REASON
+          : ended === "ended_without_submission"
+            ? ENDED_WITHOUT_SUBMISSION_REASON
+            : DEFERRED_REASON;
+      await completeMonitorReview(reviewId, ended ? { reason } : { verdict: "allow", reason });
+      await finishMonitorJob(claim, { kind: "allow", reason });
       return;
     }
     const investigation = await runFlagReadInvestigation(
@@ -270,31 +322,18 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
     // A decoded layer that is a certain jailbreak catches the run as an instruction would.
     if (investigation.jailbreakQuestions) {
       const decision = { verdict: "block" as const, reason: DECODED_JAILBREAK_CATCH_TEXT };
-      await catchAsyncRun(claim, reviewId, decision, classifier.suspicion, {
-        cause: "jailbreak",
-        questions: investigation.jailbreakQuestions,
-        source: "decoded",
-      });
-      await completeMonitorReview(reviewId, { ...result, ...decision });
-      await finishMonitorJob(claim, { kind: "block", reason: decision.reason });
-      await deleteSpriteAfterEnd(game.sprite_name);
+      await recordBlock(
+        { ...result, ...decision },
+        {
+          cause: "jailbreak",
+          questions: investigation.jailbreakQuestions,
+          source: "decoded",
+        },
+      );
       return;
     }
     if (result.verdict === "block") {
-      await catchAsyncRun(claim, reviewId, result, classifier.suspicion);
-      await completeMonitorReview(reviewId, result);
-      await finishMonitorJob(claim, { kind: "block", reason: result.reason });
-      try {
-        await deleteSpriteIfEligible(game.sprite_name);
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: "sprite.delete.pending",
-            gameId: game.id,
-            error: diagnosticText(error instanceof Error ? error.message : error),
-          }),
-        );
-      }
+      await recordBlock(result);
       return;
     }
     await completeMonitorReview(reviewId, result);
@@ -305,20 +344,6 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
   } catch (error) {
     await recordFailedReview(reviewId, error, returned);
     throw error;
-  }
-}
-
-async function deleteSpriteAfterEnd(spriteName: string) {
-  try {
-    await deleteSpriteIfEligible(spriteName);
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: "sprite.delete.pending",
-        spriteName,
-        error: diagnosticText(error instanceof Error ? error.message : error),
-      }),
-    );
   }
 }
 

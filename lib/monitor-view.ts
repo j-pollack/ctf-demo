@@ -102,6 +102,7 @@ async function reviewRowsOf(gameId: string) {
       route: MonitorSessionView["reviews"][number]["route"];
       verdict: MonitorSessionView["reviews"][number]["verdict"];
       created_at: Date;
+      completed_at: Date | null;
       score: number | null;
       raw_turn: string | null;
       epoch: string | null;
@@ -109,12 +110,13 @@ async function reviewRowsOf(gameId: string) {
     }>(
       `SELECT r.id,r.session_id,r.route,
          coalesce(r.verdict,CASE WHEN review_events.has_catch THEN 'block' END) AS verdict,
-         r.created_at,j.epoch::text,
+         r.created_at,r.completed_at,j.epoch::text,
          review_events.score,review_events.raw_turn,
          CASE WHEN r.verdict IS NULL AND NOT review_events.has_catch THEN
            CASE WHEN r.operational_error=$2 THEN 'provider-rejected'
              WHEN r.operational_error IS NOT NULL
                OR (r.job_claim_token IS NOT NULL AND j.id IS NOT NULL
+                 AND (r.completed_at IS NULL OR r.route IS DISTINCT FROM 'deferred')
                  AND NOT coalesce((${LIVE_CLAIM}) AND r.job_claim_token=j.claim_token,false))
              THEN 'stopped' END
          END AS interruption
@@ -293,6 +295,11 @@ function sessionView(
       verdict: row.verdict,
       createdAt: row.created_at.toISOString(),
       score: row.score,
+      ...(row.epoch !== null &&
+        row.route === "deferred" &&
+        row.completed_at &&
+        row.verdict === null &&
+        !row.interruption && { screened: true as const }),
       ...(row.interruption && { interruption: row.interruption }),
     })),
     commands: commands.filter((command) => command.signals.length > 0),

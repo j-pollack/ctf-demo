@@ -280,6 +280,39 @@ test("A4: the panel shows loading, error and empty states", () => {
   );
 });
 
+test("completed screenings merge into a range without overwriting an earlier verdict", () => {
+  const base = view.sessions[0];
+  const [allow, , failed] = base.reviews;
+  const screened = { ...failed, route: "deferred" as const, screened: true as const };
+  const html = panel({
+    view: parseMonitorView(true, {
+      ...view,
+      sessions: [
+        {
+          ...base,
+          reviews: [
+            allow,
+            { ...screened, id: "screened-2", turn: 2 },
+            { ...screened, id: "screened-3", turn: 3, score: 0.89 },
+            { ...screened, id: "screened-4", turn: 4, score: 0.71 },
+            { ...failed, id: "stopped-5", turn: 5, interruption: "stopped" },
+            { ...failed, id: "unfinished-6", turn: 6, route: "deferred" },
+          ],
+        },
+      ],
+    }),
+  });
+  assert.match(html, /data-state="screened" data-through-turn="4" data-from-turn="3"/);
+  assert.match(coverageText(html), /Turns 1–2 · The monitor found no rule violation\./);
+  assert.match(
+    coverageText(html),
+    /Turns 3–4 · The monitor finished screening without starting a flag-read investigation\./,
+  );
+  assert.match(coverageText(html), /Turn 5 · The review stopped before the monitor could decide\./);
+  assert.match(coverageText(html), /Turn 6 · The monitor did not record a decision\./);
+  assert.match(html, /Session 1, turn 3: 89%/);
+});
+
 test("a failed refresh keeps the last view visible with an explicit notice", () => {
   const html = panel({
     view,
@@ -816,6 +849,18 @@ test("the response is parsed into a view or a clear error", () => {
           {
             ...view.sessions[0],
             reviews: [{ ...view.sessions[0].reviews[2], interruption: "raw error" }],
+          },
+        ],
+      },
+    ],
+    [
+      true,
+      {
+        ...view,
+        sessions: [
+          {
+            ...view.sessions[0],
+            reviews: [{ ...view.sessions[0].reviews[0], screened: true }],
           },
         ],
       },
