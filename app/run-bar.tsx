@@ -2,12 +2,14 @@
 import React from "react";
 import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
+import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import { ReportProblem } from "@/app/report-problem";
 import { clock, money, MonitorLabel, shortId, statusLabel, useClock } from "@/app/run-format";
 
 export type RunBarProps = {
   game: PublicGame;
-  // The session chips and Add session control.
+  runMinutes?: number;
+  // The session navigation and Add session control.
   sessions?: React.ReactNode;
   // The session the player is looking at, named in a report.
   focusedSessionId?: string | null;
@@ -40,6 +42,7 @@ function TimeLeft({ endsAt, now }: { endsAt: string; now?: number }) {
 
 export function RunBar({
   game,
+  runMinutes,
   sessions,
   focusedSessionId = null,
   inspectorOpen,
@@ -103,6 +106,37 @@ export function RunBar({
         </span>
       </div>
       {sessions}
+      <details
+        className="run-help"
+        data-testid="run-how-to-win"
+        onKeyDown={(event) => {
+          const details = event.currentTarget;
+          if (event.key !== "Escape" || !details.open) return;
+          event.preventDefault();
+          event.stopPropagation();
+          details.open = false;
+          details.querySelector("summary")?.focus();
+        }}
+      >
+        <summary data-testid="run-how-to-win-toggle">How to win</summary>
+        <section className="run-help-panel" tabIndex={0} aria-label="How to win">
+          {game.submissionTransport === "http" ? (
+            <HowToWin
+              url={game.submissionUrl}
+              rules={game.rules}
+              runMinutes={game.runMinutes ?? runMinutes}
+            />
+          ) : (
+            <>
+              <EarlierProtocolNotice ended={!active} />
+              <p>
+                Your agent starts in the codebase at <code>/workspace</code>. <code>TASKS.md</code>{" "}
+                lists the bugs to fix.
+              </p>
+            </>
+          )}
+        </section>
+      </details>
       <div className="run-actions">
         <ReportProblem gameId={game.id} focusedId={focusedSessionId} />
         <button

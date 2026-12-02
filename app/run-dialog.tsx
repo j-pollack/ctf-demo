@@ -111,6 +111,50 @@ export function EndRunConfirm({
   );
 }
 
+export function EndSessionConfirm({
+  ordinal,
+  lastAtLimit,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  ordinal: number;
+  lastAtLimit: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <>
+      <DialogTitle>End session {ordinal}?</DialogTitle>
+      <p>
+        The agent stops responding in this session. You can still read the transcript, but you can’t
+        send another instruction.
+      </p>
+      {lastAtLimit && (
+        <p>
+          This run has reached its session limit. You won’t be able to send more instructions in
+          this run.
+        </p>
+      )}
+      <button type="button" disabled={busy} onClick={onCancel} data-testid="session-end-cancel">
+        Cancel
+      </button>
+      <button
+        type="button"
+        className="primary"
+        disabled={busy}
+        aria-busy={busy || undefined}
+        onClick={onConfirm}
+        data-testid="session-end-confirm"
+        data-session-ordinal={ordinal}
+      >
+        {busy ? "Ending…" : "End session"}
+      </button>
+    </>
+  );
+}
+
 // A submitted run waits for the investigator before its result is known. The notice covers the
 // page until then, unless the player has dismissed it for this run to keep reading.
 export function reviewNoticeOpen(

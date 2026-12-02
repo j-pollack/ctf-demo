@@ -53,6 +53,8 @@ try {
     "041-live-deltas.sql",
     "042-live-deltas-message.sql",
     "043-monitor-claimed-at.sql",
+    "044-session-end.sql",
+    "045-session-context.sql",
   ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),

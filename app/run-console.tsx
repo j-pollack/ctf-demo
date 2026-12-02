@@ -1,7 +1,7 @@
 "use client";
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { GameEvent, PublicGame, SessionSummary } from "@/lib/types";
-import { runHasStarted, type SessionUIMap } from "@/app/session-ui-state";
+import type { SessionUIMap } from "@/app/session-ui-state";
 import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/session-layout";
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner } from "@/app/run-end";
@@ -60,6 +60,7 @@ export type RunConsoleProps = {
   outcome: ConsoleOutcome;
   pane: PaneHandlers;
   onCreateSession?: () => void;
+  onEndSession?: (id: string) => void;
   onFocusSession: (id: string) => void;
   onToggleDetails: () => void;
   onCloseInspector: () => void;
@@ -221,6 +222,20 @@ function useInspectorFocus(inspector: InspectorMode, onClose: () => void) {
 export function RunConsole(props: RunConsoleProps) {
   const { game, sessions, sessionViews, shownIds, focusedId, inspector, pane } = props;
   const { detailsRef, titleRef } = useInspectorFocus(inspector, props.onCloseInspector);
+  const [contextWindows, setContextWindows] = useState<Record<string, number>>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/games/model-context", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const { windows }: { windows: Record<string, number> } = await response.json();
+        if (!controller.signal.aborted) setContextWindows(windows);
+      })
+      .catch(() => {
+        // The pane shows that its context window is unavailable.
+      });
+    return () => controller.abort();
+  }, []);
   const events = sessions.flatMap((session) => sessionViews[session.id]?.events ?? []);
   const decisions: SessionDecision[] = sessions.flatMap((session) =>
     (sessionViews[session.id]?.events ?? [])
@@ -230,20 +245,14 @@ export function RunConsole(props: RunConsoleProps) {
       )
       .map((event) => ({ ordinal: session.ordinal, event })),
   );
-  const caughtId = game.caughtSessionId,
-    // For the intro only: a first instruction in flight already counts as a start.
-    started =
-      runHasStarted(game, sessionViews) ||
-      sessions.some((session) => {
-        const view = sessionViews[session.id];
-        return !!view && (view.busy || view.events.length > 0);
-      });
+  const caughtId = game.caughtSessionId;
   const modelsVary = runModelsVary(sessions, sessionViews);
   return (
     <div className="console" data-testid="run-console">
       {props.rack}
       <RunBar
         game={game}
+        runMinutes={props.runMinutes}
         focusedSessionId={focusedId}
         inspectorOpen={inspector !== "closed"}
         detailsRef={detailsRef}
@@ -258,7 +267,7 @@ export function RunConsole(props: RunConsoleProps) {
             caughtSessionId={caughtId}
             seen={props.seen}
             onActivate={(id) => {
-              // A chip switches the panes under an overlay, so the overlay closes to show them.
+              // Close the inspector overlay when switching panes.
               if (inspector === "overlay") props.onCloseInspector();
               props.onFocusSession(id);
             }}
@@ -310,19 +319,16 @@ export function RunConsole(props: RunConsoleProps) {
               <SessionPane
                 key={`${game.id}:${id}`}
                 session={session}
+                contextWindowTokens={contextWindows?.[session.agentModel]}
                 view={sessionViews[id]}
                 runStatus={game.status}
                 editable={props.editable}
                 focused={id === focusedId}
-                runStarted={started}
-                submissionTransport={game.submissionTransport}
-                submissionUrl={game.submissionUrl}
-                rules={game.rules}
-                runMinutes={game.runMinutes ?? props.runMinutes}
                 refusedTexts={game.refusedTexts}
                 showTurnModels={modelsVary}
                 disabled={props.busy}
                 onFocus={() => props.onFocusSession(id)}
+                onEnd={props.onEndSession && (() => props.onEndSession?.(id))}
                 onDraftChange={(value) => pane.onDraftChange(id, value)}
                 onSystemDraftChange={(value) => pane.onSystemDraftChange(id, value)}
                 onSend={() => pane.onSend(id)}

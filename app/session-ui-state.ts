@@ -166,12 +166,14 @@ export function newSessionView(
   });
 }
 
-// The requested session when it belongs to this run, otherwise the run's own session.
+// Explicit links can open ended transcripts. A fresh visit prefers a session that can take input.
 export function pickSession(run: PublicGame, requested: string | null): string {
-  const ids = run.sessions?.length
-    ? run.sessions.map((session) => session.id)
-    : [run.sessionId || run.id];
-  return requested && ids.includes(requested) ? requested : (run.sessionId ?? run.id);
+  const sessions = run.sessions ?? [];
+  if (requested && sessions.some((session) => session.id === requested)) return requested;
+  const fallback = run.sessionId || run.id;
+  return sessions.find((session) => session.id === fallback)?.ended
+    ? (sessions.find((session) => !session.ended)?.id ?? fallback)
+    : fallback;
 }
 
 export function sessionLoading(run: PublicGame, views: SessionUIMap, id: string): boolean {

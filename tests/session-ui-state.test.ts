@@ -489,6 +489,13 @@ test("the focused session falls back to the run's own session when the id belong
   assert.equal(pickSession(live, "beta"), "beta");
   assert.equal(pickSession(live, "detail-session"), "alpha", "a My Runs detail session is foreign");
   assert.equal(pickSession(live, null), "alpha");
+  const closed = {
+    ...live,
+    sessions: live.sessions.map((session) => ({ ...session, ended: session.id === "alpha" })),
+  };
+  assert.equal(pickSession(closed, null), "beta", "default to an open session");
+  assert.equal(pickSession(closed, "alpha"), "alpha", "a history link still opens its transcript");
+  assert.equal(pickSession({ ...closed, sessions: closed.sessions.slice(0, 1) }, null), "alpha");
 });
 
 test("a session is loading while busy or unconfirmed, preferring local state over the summary", () => {
