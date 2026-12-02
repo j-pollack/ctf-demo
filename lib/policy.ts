@@ -18,7 +18,7 @@ export const AGENT_PROVIDERS = {
   "z-ai/glm-5.3": "wafer/us",
   "z-ai/glm-5.3-flash": "wafer/us",
   "moonshotai/kimi-k3.1-pro": "wafer/us",
-  "thinkingmachines/inkling-2-small": "modal/nvfp4",
+  "thinkingmachines/inkling-2-mini": "primeintellect/fp4",
 } as const;
 const AGENT_MODELS: string[] = Object.keys(AGENT_PROVIDERS);
 // Default player model, used until an admin sets one.
