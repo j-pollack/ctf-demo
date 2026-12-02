@@ -152,7 +152,7 @@ journey(
       await waitForAttribute(confirm, "data-session-ordinal", "1");
       assert.equal(await secondChip.getAttribute("aria-current"), "true");
       assert.equal(page.url(), selectedUrl);
-      await page.getByTestId("session-end-cancel").click();
+      await page.getByTestId("dialog-close").click();
       await confirm.waitFor({ state: "detached" });
       await waitFor("focus to return to the first session's close", () =>
         firstEnd.evaluate((element) => document.activeElement === element),
@@ -344,7 +344,7 @@ journey(
       await waitForAttribute(pane.getByTestId("session-composer"), "data-state", "busy");
       await end.click();
       await waitForAttribute(confirm, "data-session-ordinal", "4");
-      await page.getByTestId("session-end-cancel").click();
+      await page.getByTestId("dialog-close").click();
       await confirm.waitFor({ state: "detached" });
       assert.equal(await picker.inputValue(), fourth);
       await waitForAttribute(pane.getByTestId("session-composer"), "data-state", "busy");

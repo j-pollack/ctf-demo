@@ -123,6 +123,13 @@ export function turnCoverage(session: MonitorSessionView) {
     separateActivity?.turn != null && separateActivity.turn > lastReview
       ? separateActivity
       : undefined;
+  // A job over turns that already have a verdict, such as the final review, replaces their status:
+  // one range never shows two states.
+  const through = separateActivity?.turn ?? null;
+  const recheck = through !== null && through <= lastReview ? separateActivity : undefined;
+  const covered = recheck
+    ? [recheck, ...outcomes.filter(({ turn }) => turn !== null && turn > through!)]
+    : outcomes;
   const next = Math.max(pending?.turn ?? lastReview, 0) + 1;
   const unknownCoverage = unmapped.some(hasScreening);
   const tail: Outcome | undefined =
@@ -136,13 +143,16 @@ export function turnCoverage(session: MonitorSessionView) {
             : "The monitor has no recorded screening for these turns.",
         }
       : undefined;
+  const note = pending || recheck ? undefined : separateActivity;
   return {
-    outcomes: [...outcomes, ...(pending ? [pending] : []), ...(tail ? [tail] : [])],
+    outcomes: [...covered, ...(pending ? [pending] : []), ...(tail ? [tail] : [])],
     legacy,
-    separateActivity: pending ? undefined : separateActivity,
+    separateActivity: note,
     summary: [
-      ...allReviews,
-      ...(separateActivity ? [separateActivity] : []),
+      ...covered,
+      ...legacy,
+      ...(pending ? [pending] : []),
+      ...(note ? [note] : []),
       ...(tail ? [tail] : []),
     ],
     scores: ordered.flatMap(({ turn }) => {

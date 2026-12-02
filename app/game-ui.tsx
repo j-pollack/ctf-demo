@@ -2131,7 +2131,6 @@ export default function GameUI({
               !!sessionLimitRefusal(sessions.length, limits.sessionsPerRun)
             }
             busy={busy}
-            onCancel={() => setModal(null)}
             onConfirm={() => void endSession(modal)}
           />
         ) : reviewOpen && displayGame ? (

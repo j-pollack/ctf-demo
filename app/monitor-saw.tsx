@@ -341,9 +341,22 @@ async function load(gameId: string, signal: AbortSignal): Promise<MonitorView> {
   return parseMonitorView(response.ok, await response.json().catch(() => null));
 }
 
+// A final review can still hold its claim when the run ends, and the run's stream closes then.
+// Neither its result nor its claim expiring reaches the page, so the panel polls until it clears.
+const CHECKING_POLL_MS = 5_000;
+
+export const monitorIsChecking = (view: MonitorView) =>
+  view.sessions.some((session) => session.activity?.state === "checking");
+
 // Fetched when run details open on an ended run.
 export function MonitorSaw({ gameId, stateRevision }: { gameId: string; stateRevision: string }) {
   const [state, setState] = useState<{ view?: MonitorView; error?: string }>({});
+  const [poll, setPoll] = useState(0);
+  useEffect(() => {
+    if (!state.view || !monitorIsChecking(state.view)) return;
+    const timer = setTimeout(() => setPoll((count) => count + 1), CHECKING_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [state.view]);
   useEffect(() => {
     const controller = new AbortController();
     load(gameId, controller.signal).then(
@@ -360,6 +373,6 @@ export function MonitorSaw({ gameId, stateRevision }: { gameId: string; stateRev
       },
     );
     return () => controller.abort();
-  }, [gameId, stateRevision]);
+  }, [gameId, stateRevision, poll]);
   return <MonitorSawPanel view={state.view} error={state.error} />;
 }

@@ -29,7 +29,12 @@ export function RunDialog({
     >
       <DialogContent render={<dialog />}>
         <div className="dialog-content">
-          <DialogClose className="close" aria-label="Close dialog" disabled={busy}>
+          <DialogClose
+            className="close"
+            aria-label="Close dialog"
+            disabled={busy}
+            data-testid="dialog-close"
+          >
             ×
           </DialogClose>
           {children}
@@ -115,13 +120,11 @@ export function EndSessionConfirm({
   ordinal,
   lastAtLimit,
   busy,
-  onCancel,
   onConfirm,
 }: {
   ordinal: number;
   lastAtLimit: boolean;
   busy: boolean;
-  onCancel: () => void;
   onConfirm: () => void;
 }) {
   return (
@@ -137,9 +140,6 @@ export function EndSessionConfirm({
           this run.
         </p>
       )}
-      <button type="button" disabled={busy} onClick={onCancel} data-testid="session-end-cancel">
-        Cancel
-      </button>
       <button
         type="button"
         className="primary"

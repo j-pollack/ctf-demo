@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { RunBar } from "../app/run-bar";
 import { RunInspector } from "../app/run-inspector";
 import { Entry, groupTurns } from "../app/transcript";
-import { MonitorSawPanel, parseMonitorView } from "../app/monitor-saw";
+import { MonitorSawPanel, monitorIsChecking, parseMonitorView } from "../app/monitor-saw";
 import * as UI from "../app/game-ui";
 import LandingContent from "../app/landing-content";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
@@ -313,6 +313,18 @@ test("completed screenings merge into a range without overwriting an earlier ver
   assert.match(html, /Session 1, turn 3: 89%/);
 });
 
+test("the panel refreshes only while a claim is checking, which outlives the run's stream", () => {
+  const base = view.sessions[0];
+  const withActivity = (state: "checking" | "waiting" | "retry" | "stopped") => ({
+    ...view,
+    sessions: [base, { ...base, id: "s2", activity: { state, turn: 2, reviewId: null } }],
+  });
+  assert.equal(monitorIsChecking(view), false);
+  assert.equal(monitorIsChecking(withActivity("checking")), true);
+  for (const state of ["waiting", "retry", "stopped"] as const)
+    assert.equal(monitorIsChecking(withActivity(state)), false, state);
+});
+
 test("a failed refresh keeps the last view visible with an explicit notice", () => {
   const html = panel({
     view,
@@ -587,14 +599,20 @@ test("P2: job-only activity uses its range without rewriting another attempt", (
   assert.match(unknown, /The monitor is checking this session\./);
   assert.doesNotMatch(unknown, /data-state="checking" data-through-turn/);
 
-  const sameTurn = coverageText(job("waiting", 2));
-  assert.match(sameTurn, /Turns 1–2 · The monitor found no rule violation\./);
-  assert.equal((sameTurn.match(/Turns 1–2 · Waiting for review\./g) ?? []).length, 1);
-  assert.match(
-    sameTurn,
-    /<summary[^>]*>.*The monitor found no rule violation\.<\/span><span[^>]*data-state="waiting">Waiting for review\./,
-  );
-  assert.doesNotMatch(sameTurn, /data-state="waiting" data-through-turn/);
+  // A job over turns that already have a verdict, such as the final review, is their one status.
+  for (const [state, text] of [
+    ["waiting", "Waiting for review."],
+    ["checking", "The monitor is checking these turns."],
+  ] as const) {
+    const recheck = coverageText(job(state, 2));
+    assert.doesNotMatch(recheck, /found no rule violation/, state);
+    assert.equal(recheck.split(`Turns 1–2 · ${text}`).length - 1, 2, state);
+    assert.match(
+      recheck,
+      new RegExp(`data-state="${state}" data-through-turn="2" data-from-turn="1"`),
+    );
+    assert.match(recheck, /Turns 3–6 · The monitor has no recorded screening for these turns\./);
+  }
 
   const stopped = { ...failed, turn: 3, interruption: "stopped" as const };
   const separate = coverageText(job("retry", 3, [allow, stopped]));
