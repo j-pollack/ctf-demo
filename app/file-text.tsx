@@ -19,7 +19,7 @@ function PieceView({ piece }: { piece: Piece }) {
 // text takes none of them. A hidden flag shows as a tag. `language` is the highlighter's, or plain.
 export function FileLines({ lines, language }: { lines: Piece[][]; language?: string }) {
   return (
-    <pre className="file-lines" data-language={language ?? "plain"}>
+    <pre className="file-lines hljs" data-language={language ?? "plain"}>
       {lines.map((line, index) => (
         <span className="file-line" key={index}>
           {line.map((piece, at) => (

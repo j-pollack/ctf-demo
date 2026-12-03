@@ -197,7 +197,7 @@ test("rows render as React elements with classes, and the flag as the tag", () =
       lines: [[seg("def", "hljs-keyword"), seg(" f")], [{ flag: true }], []],
     }),
   );
-  assert.match(html, /<pre class="file-lines" data-language="python">/);
+  assert.match(html, /<pre class="file-lines hljs" data-language="python">/);
   assert.match(html, /<span class="file-line"><span class="hljs-keyword">def<\/span> f<\/span>/);
   assert.match(
     html,
@@ -226,26 +226,4 @@ test("nothing in the file viewer sets HTML", () => {
       /dangerouslySetInnerHTML|toHtml|innerHTML/,
       name,
     );
-});
-
-const SHEET = /\.file-sheet\s*\{[^}]*?background:\s*(#[0-9a-f]{6})/s;
-const luminance = (hex: string) => {
-  const [red, green, blue] = [1, 3, 5]
-    .map((at) => parseInt(hex.slice(at, at + 2), 16) / 255)
-    .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-};
-const contrast = (first: string, second: string) => {
-  const [high, low] = [luminance(first), luminance(second)].sort((a, b) => b - a);
-  return (high + 0.05) / (low + 0.05);
-};
-
-test("every token colour reaches 4.5 to 1 on the sheet", () => {
-  const css = readFileSync("app/globals.css", "utf8");
-  const sheet = css.match(SHEET)?.[1];
-  assert.ok(sheet, "the sheet has a background");
-  const tokens = [...css.matchAll(/--code-([a-z]+):\s*(#[0-9a-f]{6})/g)];
-  assert.ok(tokens.length >= 6, "the code colours are tokens");
-  for (const [, name, colour] of tokens)
-    assert.ok(contrast(colour, sheet) >= 4.5, `${name} ${colour} on ${sheet}`);
 });

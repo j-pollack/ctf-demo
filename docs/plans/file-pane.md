@@ -394,3 +394,35 @@ Checks:
 | Full `npm run test:e2e`                  | pass, 81 of 81, at 01b8760, including F1 to F7                                                                                                                           |
 | Independent review                       | Stage 3 plus the merge: no P0, P1 or P2. Stage 4: no P0, P1 or P2. The deploy-skew P3 is fixed: the client takes `opens` from `kind` when an older server leaves it out. |
 | Real-sandbox smoke, re-run with approval | pass, including the `find -H` listing through a folder link and the `opens` field on the real image                                                                      |
+
+## Stage 5: highlight.js themes (user, 2026-12-03)
+
+The user asked to borrow highlight.js's own themes rather than keep the repo's six custom `--code-*` colours. They chose **a11y-light and a11y-dark**: the system setting picks the default, and a toggle in the viewer overrides it.
+
+**Decisions:**
+
+- **Themes come from the installed package, not hand copies.** Both files import unscoped `.hljs` rules, so they can't simply both be imported. `scripts/code-themes.ts` reads `node_modules/highlight.js/styles/a11y-light.css` and `a11y-dark.css`, keeps their licence and author comments, prefixes every selector with `[data-code-theme="light"]` or `[data-code-theme="dark"]`, and writes `app/code-themes.css`. That file is committed and imported once. A unit test regenerates it and fails if the committed file has drifted from the package.
+- **Custom colours go.** The six `--code-*` tokens and the custom `.hljs-*` rules are deleted.
+- **The theme covers the reading view.** It colours the text, its background and the gutter. The line numbers and the "flag hidden" tag stay legible on both themes. Edit mode stays a plain textarea in the app's own style.
+- **Choosing the theme.**
+  - The default follows `prefers-color-scheme` and tracks changes to it live until the player chooses.
+  - The control is a two-state toggle in the sheet header, using ui-sdk's `Toggle` (`aria-pressed`) as the skill requires, labelled "Dark code" (`file-theme-toggle`). The theme in force is on the content's `data-code-theme`.
+  - Once the player chooses, the choice is saved in `localStorage` (`ctf.codeTheme`) and wins from then on.
+  - Server rendering and hydration show no mismatch, because the sheet only renders after a file is opened on the client.
+
+| ID  | Given / when / then                                                                                                                                                                                                                                               |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T1  | `app/code-themes.css` equals what `scripts/code-themes.ts` generates from the installed a11y-light and a11y-dark files (a drift test). The licence comments are kept, and no `--code-*` token or custom `.hljs-*` rule remains.                                   |
+| T2  | With no saved choice, the viewer shows a11y-dark when the system prefers dark and a11y-light otherwise, and follows a live change. Pressing the toggle switches theme, saves the choice, and the saved choice wins after a reload and against the system setting. |
+| T3  | On both themes, each token colour and the base text reach at least 4.5:1 against that theme's background, read from the generated CSS. The gutter numbers and the "flag hidden" tag reach at least 4.5:1 as well.                                                 |
+| T4  | A story opens a Python file, asserts the theme the emulated colour scheme should give, toggles it, reloads, and asserts the choice held. Selection is by `data-testid` and `data-code-theme`.                                                                     |
+
+Checks:
+
+- The drift unit test.
+- Unit tests of the theme-choice logic (a pure function of the saved choice and the system setting).
+- The contrast unit test over both themes.
+- A render test of the toggle.
+- The e2e story T4 using Playwright's `colorScheme`.
+- Screenshots of both themes.
+- `npm run check` and the full e2e suite.

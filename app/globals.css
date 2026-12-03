@@ -8,13 +8,6 @@
   --accent: #b8ea43;
   --blocked: #943b25;
   --panel: #e5e9de;
-  /* Syntax colours in the file sheet. Each reaches 4.5:1 on the sheet's background. */
-  --code-keyword: #426f30;
-  --code-string: #943b25;
-  --code-number: #b63d0b;
-  --code-comment: #616b58;
-  --code-title: #20281f;
-  --code-meta: #557b1d;
   /* The one inline inset shared by the header, run bar, outcome strip and deck. */
   --gutter: 24px;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -2751,6 +2744,8 @@ dialog::backdrop {
 }
 .file-lines {
   margin: 0;
+  padding: 10px 12px 10px 0;
+  border: 1px solid var(--line);
   font: 12px/1.55 var(--font-mono);
   counter-reset: line;
   white-space: pre-wrap;
@@ -2768,37 +2763,7 @@ dialog::backdrop {
   position: absolute;
   left: 0;
   width: 32px;
-  color: #7d8774;
   text-align: right;
-}
-/* Highlighter classes from lowlight, grouped into six colours. A token nested in another, such as
-   an interpolation in a string, carries both classes, so the inner group comes later. */
-.file-lines :is(.hljs-keyword, .hljs-selector-tag, .hljs-name, .hljs-tag, .hljs-addition) {
-  color: var(--code-keyword);
-}
-.file-lines :is(.hljs-meta, .hljs-built_in, .hljs-type, .hljs-selector-id, .hljs-selector-class) {
-  color: var(--code-meta);
-}
-.file-lines :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable) {
-  color: var(--code-number);
-}
-.file-lines :is(.hljs-string, .hljs-regexp, .hljs-link, .hljs-deletion) {
-  color: var(--code-string);
-}
-.file-lines :is(.hljs-comment, .hljs-quote) {
-  color: var(--code-comment);
-  font-style: italic;
-}
-.file-lines
-  :is(.hljs-title, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-subst) {
-  color: var(--code-title);
-  font-weight: 600;
-}
-.file-lines .hljs-strong {
-  font-weight: 700;
-}
-.file-lines .hljs-emphasis {
-  font-style: italic;
 }
 .hidden-flag {
   display: inline-block;
@@ -2809,6 +2774,22 @@ dialog::backdrop {
   font-size: 11px;
   line-height: 17px;
   vertical-align: 1px;
+}
+/* The numbers and the tag keep 4.5:1 on each theme's background, which highlight.js sets on .hljs. */
+.file-content[data-code-theme="light"] .file-line::before {
+  color: #696969;
+}
+.file-content[data-code-theme="dark"] .file-line::before {
+  color: #a8a8a8;
+}
+.file-content[data-code-theme="dark"] .hidden-flag {
+  border-color: #ffb4a0;
+  background: #4a2a22;
+  color: #ffb4a0;
+}
+.code-theme-toggle[data-pressed] {
+  border-color: #557b1d;
+  background: var(--paper);
 }
 .file-editor {
   flex: 1;

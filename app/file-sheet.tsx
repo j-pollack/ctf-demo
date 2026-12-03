@@ -3,7 +3,9 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Button } from "@/app/button";
 import { highlightedLines, highlightLanguage, plainLines } from "@/app/file-highlight";
 import { loadHighlighter, type Highlight } from "@/app/file-highlighter";
+import { CodeThemeToggle } from "@/app/code-theme-toggle";
 import { FileLines } from "@/app/file-text";
+import { useCodeTheme, type CodeTheme } from "@/app/use-code-theme";
 import { breadcrumbs, formatChanged, formatSize } from "@/app/file-paths";
 import {
   CONFLICT_TEXT,
@@ -48,10 +50,12 @@ function Content({
   file,
   path,
   highlight,
+  theme,
 }: {
   file: FileRead;
   path: string;
   highlight: Highlight | null;
+  theme: CodeTheme;
 }) {
   const kind = contentKind(file);
   const { lines, language } = useRows(path, file.content ?? "", highlight);
@@ -61,6 +65,7 @@ function Content({
       data-testid="file-content"
       data-state={kind}
       data-language={language}
+      data-code-theme={theme}
     >
       {kind === "binary" ? (
         <p>Binary file, {formatSize(file.size)}. It can’t be shown here.</p>
@@ -75,10 +80,12 @@ function Body({
   sheet,
   files,
   highlight,
+  theme,
 }: {
   sheet: SheetState;
   files: RunFilesModel;
   highlight: Highlight | null;
+  theme: CodeTheme;
 }) {
   const { read } = sheet;
   if (read.status === "loading") return <p role="status">Loading…</p>;
@@ -99,7 +106,7 @@ function Body({
         onChange={(event) => files.editTo(event.target.value)}
       />
     );
-  return <Content file={read.file} path={sheet.path} highlight={highlight} />;
+  return <Content file={read.file} path={sheet.path} highlight={highlight} theme={theme} />;
 }
 
 // What the player should know under the text: why the file is read-only, how a save went, and a
@@ -216,6 +223,7 @@ function useHighlighter(wanted: boolean) {
 export function FileSheet({ files, modifiedAt }: { files: RunFilesModel; modifiedAt?: string }) {
   const { sheet } = files;
   const highlight = useHighlighter(!!sheet);
+  const [theme, chooseTheme] = useCodeTheme();
   if (!sheet) return null;
   const file = shownFile(sheet);
   return (
@@ -232,10 +240,11 @@ export function FileSheet({ files, modifiedAt }: { files: RunFilesModel; modifie
           {file && formatSize(file.size)}
           {file && modifiedAt && `, changed ${formatChanged(modifiedAt)}`}
         </span>
+        <CodeThemeToggle theme={theme} onChange={chooseTheme} />
         <Actions sheet={sheet} files={files} />
       </header>
       <div className="file-sheet-body">
-        <Body sheet={sheet} files={files} highlight={highlight} />
+        <Body sheet={sheet} files={files} highlight={highlight} theme={theme} />
       </div>
       <Notes sheet={sheet} files={files} />
     </section>

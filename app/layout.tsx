@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Atkinson_Hyperlegible_Next } from "next/font/google";
 import "./globals.css";
+import "./code-themes.css";
 
 // Next has no metrics for this font to size a fallback, so it falls back to the system face.
 const prose = Atkinson_Hyperlegible_Next({
