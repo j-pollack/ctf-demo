@@ -81,12 +81,14 @@ journey(
       const kinds = (read.body.events as { kind: string }[]).map((event) => event.kind);
       assert.ok(kinds.includes("user") && kinds.includes("agent"), kinds.join());
 
+      // Settings leads to the agents page, which lists this agent and revokes it.
       await page.goto("/account");
-      await page.getByTestId("account-revoke").click();
-      await waitForAttribute(page.getByTestId("account-revoke-status"), "data-state", "done");
+      await page.getByTestId("account-agents-link").click();
+      await page.waitForURL("**/settings/devices");
+      assert.equal(await page.getByTestId("agent-row").count(), 1);
+      await page.getByTestId("agent-revoke").click();
+      await page.getByTestId("agent-list-empty").waitFor();
       assert.equal((await bot.send("/api/games")).status, 401);
-      await page.reload();
-      await page.getByTestId("account-name-input").waitFor();
     } finally {
       await endRun(runId);
     }
@@ -102,6 +104,9 @@ journey(
     assert.equal(code.status, 200);
 
     await page.goto(code.body.verification_uri_complete);
+    const approve = await page.getByTestId("device-approve").boundingBox();
+    const deny = await page.getByTestId("device-deny").boundingBox();
+    assert.ok(approve && deny && approve.y === deny.y && approve.x < deny.x, "side by side");
     await page.getByTestId("device-deny").click();
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "denied");
     assert.ok(
@@ -118,3 +123,24 @@ journey(
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "error");
   },
 );
+
+// More wrong tries than the device plugin's own limit of 5 per address allows.
+journey("AG3: a mistyped code can be corrected and approved", async ({ page, expectFailure }) => {
+  await memberWithName(page, "ag3");
+  const bot = agent();
+  const code = await bot.send("/api/auth/device/code", { client_id: "ctf-agent" });
+  const right: string = code.body.user_code;
+  const wrong = right.slice(0, -1) + (right.endsWith("A") ? "B" : "A");
+
+  expectFailure(400, "/api/auth/device");
+  await page.goto("/settings/devices");
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await page.getByTestId("device-code-input").fill(wrong);
+    await page.getByTestId("device-approve").click();
+    await waitForAttribute(page.getByTestId("device-status"), "data-state", "error");
+  }
+  await page.getByTestId("device-code-input").fill(right);
+  await page.getByTestId("device-approve").click();
+  await waitForAttribute(page.getByTestId("device-status"), "data-state", "approved");
+  assert.equal(await bot.login(code.body.device_code, code.body.interval), "approved");
+});

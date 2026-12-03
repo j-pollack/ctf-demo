@@ -65,6 +65,7 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
         },
       }),
     );
+  let mailed = 0;
   const signIn = async (email: string) => {
     const sent = await call("/sign-in/magic-link", {
       method: "POST",
@@ -72,7 +73,7 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
       body: JSON.stringify({ email, callbackURL: "/play" }),
     });
     assert.equal(sent.status, 200);
-    const mail = await fake.waitForMail(1);
+    const mail = await fake.waitForMail(++mailed);
     const verified = await auth.handler(new Request(mail.at(-1)!.link));
     assert.equal(verified.status, 302);
     return cookieOf(verified);
@@ -85,6 +86,7 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
   const pollToken = (deviceCode: string) =>
     call("/device/token", {
       method: "POST",
+      headers: { "user-agent": "agent-test/1.0" },
       body: JSON.stringify({
         grant_type: GRANT,
         device_code: deviceCode,
@@ -117,7 +119,7 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     const code = await requestCode();
     assert.equal(code.status, 200);
     const { device_code, user_code, verification_uri } = await code.json();
-    assert.equal(new URL(verification_uri, origin).pathname, "/device");
+    assert.equal(new URL(verification_uri, origin).pathname, "/settings/devices");
 
     const pending = await pollToken(device_code);
     assert.equal(pending.status, 400);
@@ -194,14 +196,38 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     assert.equal(saved.rows[0].value, "7");
   });
 
-  await t.test("A6: signing out other sessions ends the agent's token", async () => {
-    const revoked = await call("/revoke-other-sessions", {
-      method: "POST",
-      headers: { cookie: member, origin },
-      body: "{}",
-    });
-    assert.equal(revoked.status, 200);
-    assert.equal((await readGames({ authorization: `Bearer ${token}` })).status, 401);
+  await t.test("A6: the member sees the agent and revokes it, and nothing else", async () => {
+    const { connectedAgents, revokeAgent } = await import("../../lib/agents");
+    const {
+      rows: [owner],
+    } = await pool.query(`SELECT id FROM ctf."user" WHERE email='member@example.invalid'`);
+    const marks = await pool.query(
+      `SELECT agent FROM ctf."session" WHERE "userId"=$1 ORDER BY agent`,
+      [owner.id],
+    );
+    assert.deepEqual(
+      marks.rows.map((row) => row.agent),
+      [false, true],
+      "the browser session is no agent; the device-login one is",
+    );
+    const listed = await connectedAgents(owner.id);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].userAgent, "agent-test/1.0");
+    const browserId = (
+      await pool.query(`SELECT id FROM ctf."session" WHERE "userId"=$1 AND NOT agent`, [owner.id])
+    ).rows[0].id;
+    const bearer = { authorization: `Bearer ${token}` };
+
+    const other = await signIn("other@example.invalid");
+    await revokeAgent(new Headers({ cookie: other }), listed[0].id);
+    await assert.rejects(revokeAgent(new Headers(bearer), listed[0].id), { status: 401 });
+    await revokeAgent(new Headers({ cookie: member }), browserId);
+    assert.equal((await readGames(bearer)).status, 200, "another member and a token cannot revoke");
+    assert.equal((await readGames({ cookie: member })).status, 200, "a browser is no agent");
+
+    await revokeAgent(new Headers({ cookie: member }), listed[0].id);
+    assert.equal((await readGames(bearer)).status, 401);
+    assert.deepEqual(await connectedAgents(owner.id), []);
     assert.equal((await readGames({ cookie: member })).status, 200);
   });
 
@@ -218,5 +244,17 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
       [stale],
     );
     assert.equal((await readGames(headers)).status, 401);
+  });
+
+  await t.test("A8: a member can correct a mistyped code, within a limit", async () => {
+    const check = (attempt: number) =>
+      auth.handler(
+        new Request(`${origin}/api/auth/device?user_code=WRONG${attempt}`, {
+          headers: { cookie: member, "x-forwarded-for": "203.0.113.9" },
+        }),
+      );
+    for (let attempt = 1; attempt <= 10; attempt++)
+      assert.equal((await check(attempt)).status, 400, `attempt ${attempt} is checked`);
+    assert.equal((await check(11)).status, 429);
   });
 });

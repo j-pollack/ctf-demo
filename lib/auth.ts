@@ -101,12 +101,31 @@ export const auth = betterAuth({
     window: 60,
     max: 20,
     // Each request can mail someone else's inbox.
-    customRules: { "/change-email": { window: 600, max: 3 } },
+    customRules: {
+      "/change-email": { window: 600, max: 3 },
+      // The device plugin allows 5 code checks per address in 30 minutes, which a member correcting
+      // a typo exhausts. A code is 8 of 32 characters and lives 30 minutes, so 10 a minute is safe.
+      "/device": { window: 60, max: 10 },
+    },
   },
   // The game is members-only. The anonymous plugin stays so existing guest sessions still resolve
   // (and are refused by player()) and can link to an account, but no new guest can sign in.
   // The email-change flow calls its verification sender directly; nothing needs it over HTTP.
   disabledPaths: ["/sign-in/anonymous", "/send-verification-email"],
+  // Marks the sessions device login creates, so a member can list and revoke their agents.
+  session: {
+    additionalFields: {
+      agent: { type: "boolean", required: false, defaultValue: false, input: false },
+    },
+  },
+  databaseHooks: {
+    session: {
+      create: {
+        before: async (session, ctx) =>
+          ctx?.path === "/device/token" ? { data: { ...session, agent: true } } : undefined,
+      },
+    },
+  },
   user: {
     additionalFields: {
       // Grant with SQL only: users can never set this through sign-up or profile updates.
@@ -178,7 +197,10 @@ export const auth = betterAuth({
         ]);
       },
     }),
-    deviceAuthorization({ validateClient: (clientId) => clientId === AGENT_CLIENT_ID }),
+    deviceAuthorization({
+      validateClient: (clientId) => clientId === AGENT_CLIENT_ID,
+      verificationUri: "/settings/devices",
+    }),
     magicLink({
       storeToken: "hashed",
       sendMagicLink: ({ email, url }) =>

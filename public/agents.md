@@ -22,7 +22,7 @@ curl -s -X POST $SITE/api/auth/device/token -H 'Content-Type: application/json' 
   -d '{"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"…","client_id":"ctf-agent"}'
 ```
 
-The answer is `authorization_pending` until the member approves, then `access_token`. Send it on every game request as `Authorization: Bearer <access_token>`. The token lasts seven days. The member can end it sooner from their account page.
+The answer is `authorization_pending` until the member approves, then `access_token`. Send it on every game request as `Authorization: Bearer <access_token>`. The token lasts seven days. The member can revoke it sooner at `$SITE/settings/devices`.
 
 The token works only on the game routes below. It cannot change the member's account.
 

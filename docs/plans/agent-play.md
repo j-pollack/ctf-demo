@@ -15,7 +15,7 @@ A member's own agent, such as Claude Code or a script, plays runs on the member'
 2. **Bearer tokens in `player()` only.** `player()` in `lib/http.ts` looks up `Authorization: Bearer <token>` with Better Auth's `internalAdapter.findSession` and checks its expiry. Every other session read, including the admin checks and Better Auth's own routes, sees cookies only. A leaked token can spend the member's run quota but cannot change the email, approve another agent or act as an admin. We rejected Better Auth's global `bearer` plugin because it makes every `getSession` call accept the token, so each admin check would need its own guard.
 3. **Origin check.** `checkOrigin()` accepts a request that carries a bearer token. A browser cannot attach that header cross-site without a CORS preflight, which the app never answers, so CSRF does not apply. Cookie requests keep the check.
 4. **Expiry.** The lookup does not renew the session, so an agent token lasts the default seven days and the agent then logs in again.
-5. **Revocation.** `/account` gets a button that signs out every other session, including agent tokens.
+5. **Revocation.** Superseded by the review changes below.
 6. **Instructions.** `public/agents.md` describes the login, the game loop and flag submission.
 
 ## Game loop for an agent
@@ -30,8 +30,18 @@ A member's own agent, such as Claude Code or a script, plays runs on the member'
 ## Tests
 
 - Integration, real Better Auth and Postgres: device code, approval by a signed-in member, token exchange, bearer request to a game route without `Origin`, a bearer token refused on `/change-email`, `/list-sessions`, device claims and admin changes, an unknown `client_id` refused, revocation and expiry ending the token.
-- Browser story `tests/e2e/agent-play.test.ts`: the agent requests a code, the member approves at `/device`, the agent starts a run and sends an instruction with the token, and the member sees the run. Then the member signs out other sessions and the token stops working. A second story, `AG2`, denies a code: the agent's poll answers `access_denied` and the spent code cannot be approved later.
+- Browser story `tests/e2e/agent-play.test.ts`: the agent requests a code, the member approves at `/settings/devices`, the agent starts a run and sends an instruction with the token, and the member sees the run and the agent in the list. Revoking it stops the token. `AG2` denies a code: the agent's poll answers `access_denied` and the spent code cannot be approved later. `AG3` corrects a mistyped code and approves it.
 
 ## Out of scope
 
 MCP server, CLI, an agent marker on the leaderboard. See the decisions of 2026-12-02.
+
+## Review changes, 2026-12-02
+
+The member tested the preview and asked for five changes.
+
+1. **Buttons.** Approve and Deny sit side by side.
+2. **A corrected code still failed.** The device plugin allows 5 checks of `/device` per IP address in 30 minutes, then answers 429 for every code. The page dropped the server's message and showed its fallback. A custom rule allows 10 per minute instead: a code has 8 characters from a 32-letter set and expires in 30 minutes, so guessing stays infeasible. The page shows the server's message and clears the error when the code is edited.
+3. **Location.** The page moves from `/device` to `/settings/devices`. `/settings` redirects to `/account`, which the menu already calls Settings.
+4. **Connected agents.** A `session.agent` column, set by a `session.create.before` hook when the session comes from `/device/token`, marks agent sessions. The page lists the member's unexpired agent sessions, and each has a Revoke form. The server action deletes only an agent session the signed-in member owns, read from the cookie session.
+5. **Account page.** The "Sign out other sessions" button goes. An Agents section links to `/settings/devices`.

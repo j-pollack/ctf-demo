@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import React, { useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import { useFramedShell } from "@/app/framed-shell";
@@ -231,37 +232,6 @@ function EmailForm({ email }: { email: string }) {
   );
 }
 
-// Ends every session but this one, agent tokens from device login included.
-function SessionsForm() {
-  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
-  async function revoke() {
-    setState("busy");
-    const result = await authClient.revokeOtherSessions().catch(() => ({ error: true }));
-    setState(result.error ? "error" : "done");
-  }
-  return (
-    <div className="account-form">
-      <p className="hint">
-        Signs out your other browsers and disconnects every agent you approved. This one stays
-        signed in.
-      </p>
-      <button
-        type="button"
-        disabled={state === "busy"}
-        aria-busy={state === "busy" || undefined}
-        onClick={() => void revoke()}
-        data-testid="account-revoke"
-      >
-        Sign out other sessions
-      </button>
-      <p role="status" className="saved" data-testid="account-revoke-status" data-state={state}>
-        {state === "done" ? "Done. Only this browser is signed in now." : ""}
-        {state === "error" ? "Could not sign out other sessions. Try again." : ""}
-      </p>
-    </div>
-  );
-}
-
 export function AccountPanel({ email, displayName, next, notice }: AccountPanelProps) {
   // The name saved in this visit, so the setup notice goes once there is one.
   const [savedName, setSavedName] = useState(displayName);
@@ -269,7 +239,9 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
   return (
     <main className="info account">
       <h2>Account</h2>
-      <p className="lede">Your name on the leaderboard and the email you sign in with.</p>
+      <p className="lede">
+        Your name on the leaderboard, the email you sign in with and the agents that play for you.
+      </p>
       <Notice notice={notice} email={email} />
       {!savedName && (
         <p role="status" className="notice" data-testid="account-setup-notice">
@@ -284,9 +256,17 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
         <h3 id="email-heading">Email</h3>
         <EmailForm email={email} />
       </section>
-      <section aria-labelledby="sessions-heading">
-        <h3 id="sessions-heading">Sessions and agents</h3>
-        <SessionsForm />
+      <section aria-labelledby="agents-heading">
+        <h3 id="agents-heading">Agents</h3>
+        <div className="account-form">
+          <p className="hint">
+            Let your own agent play for you. Approve its code, see the agents you connected and
+            revoke any of them.
+          </p>
+          <Link href="/settings/devices" className="button-link" data-testid="account-agents-link">
+            Manage agents
+          </Link>
+        </div>
       </section>
     </main>
   );
