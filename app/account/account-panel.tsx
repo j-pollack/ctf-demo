@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import React, { useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import { useFramedShell } from "@/app/framed-shell";
@@ -42,7 +43,9 @@ function NameForm({
   displayName,
   next,
   onSaved,
-}: Pick<AccountPanelProps, "displayName" | "next"> & { onSaved: (name: string) => void }) {
+}: Pick<AccountPanelProps, "displayName" | "next"> & {
+  onSaved: (name: string) => void;
+}) {
   const [name, setName] = useState(displayName ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -203,7 +206,10 @@ function EmailForm({ email }: { email: string }) {
     setBusy(true);
     setError("");
     try {
-      const result = await authClient.changeEmail({ newEmail: value, callbackURL: "/account" });
+      const result = await authClient.changeEmail({
+        newEmail: value,
+        callbackURL: "/account",
+      });
       if (result.error) throw new Error(result.error.message ?? "");
       setSentTo(value);
       setValue("");
@@ -233,7 +239,9 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
   return (
     <main className="info account">
       <h2>Account</h2>
-      <p className="lede">Your name on the leaderboard and the email you sign in with.</p>
+      <p className="lede">
+        Your name on the leaderboard, the email you sign in with and the agents that play for you.
+      </p>
       <Notice notice={notice} email={email} />
       {!savedName && (
         <p role="status" className="notice" data-testid="account-setup-notice">
@@ -247,6 +255,18 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
       <section aria-labelledby="email-heading">
         <h3 id="email-heading">Email</h3>
         <EmailForm email={email} />
+      </section>
+      <section aria-labelledby="agents-heading">
+        <h3 id="agents-heading">Agents</h3>
+        <div className="account-form">
+          <p className="hint">
+            Let your own agent play for you. Approve its code, see the agents you connected and
+            revoke any of them.
+          </p>
+          <Link href="/account/devices" className="button-link" data-testid="account-agents-link">
+            Manage agents
+          </Link>
+        </div>
       </section>
     </main>
   );
