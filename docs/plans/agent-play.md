@@ -30,7 +30,7 @@ A member's own agent, such as Claude Code or a script, plays runs on the member'
 ## Tests
 
 - Integration, real Better Auth and Postgres: device code, approval by a signed-in member, token exchange, bearer request to a game route without `Origin`, a bearer token refused on `/change-email`, `/list-sessions`, device claims and admin changes, an unknown `client_id` refused, revocation and expiry ending the token.
-- Browser story `tests/e2e/agent-play.test.ts`: the agent requests a code, the member approves at `/settings/devices`, the agent starts a run and sends an instruction with the token, and the member sees the run and the agent in the list. Revoking it stops the token. `AG2` denies a code: the agent's poll answers `access_denied` and the spent code cannot be approved later. `AG3` corrects a mistyped code and approves it.
+- Browser story `tests/e2e/agent-play.test.ts`: the agent requests a code, the member approves at `/account/devices`, the agent starts a run and sends an instruction with the token, and the member sees the run and the agent in the list. Revoking it stops the token. `AG2` denies a code: the agent's poll answers `access_denied` and the spent code cannot be approved later. `AG3` corrects a mistyped code and approves it.
 
 ## Out of scope
 
@@ -42,6 +42,6 @@ The member tested the preview and asked for five changes.
 
 1. **Buttons.** Approve and Deny sit side by side.
 2. **A corrected code still failed.** The device plugin allows 5 checks of `/device` per IP address in 30 minutes, then answers 429 for every code. The page dropped the server's message and showed its fallback. A custom rule allows 10 per minute instead: a code has 8 characters from a 32-letter set and expires in 30 minutes, so guessing stays infeasible. The page shows the server's message and clears the error when the code is edited.
-3. **Location.** The page moves from `/device` to `/settings/devices`. `/settings` redirects to `/account`, which the menu already calls Settings.
+3. **Location.** The page moves from `/device` to `/account/devices`, under the account page that the menu calls Settings.
 4. **Connected agents.** A `session.agent` column, set by a `session.create.before` hook when the session comes from `/device/token`, marks agent sessions. The page lists the member's unexpired agent sessions, and each has a Revoke form. The server action deletes only an agent session the signed-in member owns, read from the cookie session.
-5. **Account page.** The "Sign out other sessions" button goes. An Agents section links to `/settings/devices`.
+5. **Account page.** The "Sign out other sessions" button goes. An Agents section links to `/account/devices`.

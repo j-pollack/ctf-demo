@@ -263,7 +263,7 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
             Let your own agent play for you. Approve its code, see the agents you connected and
             revoke any of them.
           </p>
-          <Link href="/settings/devices" className="button-link" data-testid="account-agents-link">
+          <Link href="/account/devices" className="button-link" data-testid="account-agents-link">
             Manage agents
           </Link>
         </div>

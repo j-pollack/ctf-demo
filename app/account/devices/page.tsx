@@ -41,8 +41,8 @@ export default async function Devices({ searchParams }: { searchParams: Promise<
     redirect(
       signInPath(
         userCode
-          ? `/settings/devices?${new URLSearchParams({ user_code: userCode })}`
-          : "/settings/devices",
+          ? `/account/devices?${new URLSearchParams({ user_code: userCode })}`
+          : "/account/devices",
       ),
     );
   const agents = await connectedAgents(session.user.id);

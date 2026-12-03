@@ -199,7 +199,7 @@ export const auth = betterAuth({
     }),
     deviceAuthorization({
       validateClient: (clientId) => clientId === AGENT_CLIENT_ID,
-      verificationUri: "/settings/devices",
+      verificationUri: "/account/devices",
     }),
     magicLink({
       storeToken: "hashed",

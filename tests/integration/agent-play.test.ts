@@ -119,7 +119,7 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     const code = await requestCode();
     assert.equal(code.status, 200);
     const { device_code, user_code, verification_uri } = await code.json();
-    assert.equal(new URL(verification_uri, origin).pathname, "/settings/devices");
+    assert.equal(new URL(verification_uri, origin).pathname, "/account/devices");
 
     const pending = await pollToken(device_code);
     assert.equal(pending.status, 400);

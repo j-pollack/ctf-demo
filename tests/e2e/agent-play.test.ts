@@ -84,7 +84,7 @@ journey(
       // Settings leads to the agents page, which lists this agent and revokes it.
       await page.goto("/account");
       await page.getByTestId("account-agents-link").click();
-      await page.waitForURL("**/settings/devices");
+      await page.waitForURL("**/account/devices");
       assert.equal(await page.getByTestId("agent-row").count(), 1);
       await page.getByTestId("agent-revoke").click();
       await page.getByTestId("agent-list-empty").waitFor();
@@ -133,7 +133,7 @@ journey("AG3: a mistyped code can be corrected and approved", async ({ page, exp
   const wrong = right.slice(0, -1) + (right.endsWith("A") ? "B" : "A");
 
   expectFailure(400, "/api/auth/device");
-  await page.goto("/settings/devices");
+  await page.goto("/account/devices");
   for (let attempt = 0; attempt < 6; attempt++) {
     await page.getByTestId("device-code-input").fill(wrong);
     await page.getByTestId("device-approve").click();

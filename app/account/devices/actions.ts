@@ -18,5 +18,5 @@ export async function revokeAgentAction(formData: FormData) {
         }),
       );
   }
-  revalidatePath("/settings/devices");
+  revalidatePath("/account/devices");
 }
