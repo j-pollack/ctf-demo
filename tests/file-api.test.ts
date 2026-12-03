@@ -24,10 +24,26 @@ test("a listing keeps its entries and truncation, and anything else is refused",
     { entries: [{ ...entry, kind: "socket" }], truncated: false },
     { entries: [{ ...entry, size: "3" }], truncated: false },
     { entries: [{ ...entry, opens: "door" }], truncated: false },
-    { entries: [{ ...entry, opens: undefined }], truncated: false },
     { entries: [entry] },
   ])
     assert.equal(parseListing(bad), null, JSON.stringify(bad));
+});
+
+test("a listing from a server too old to send opens takes it from each entry's kind", () => {
+  const { opens: _, ...old } = entry;
+  const listing = parseListing({
+    entries: [
+      { ...old, name: "d", kind: "dir" },
+      { ...old, name: "f" },
+      { ...old, name: "l", kind: "link", target: "x" },
+      { ...old, name: "p", kind: "other" },
+    ],
+    truncated: false,
+  });
+  assert.deepEqual(
+    listing?.entries.map((item) => item.opens),
+    ["folder", "file", "none", "none"],
+  );
 });
 
 test("a read keeps its text, its hash and its flags, and anything else is refused", () => {

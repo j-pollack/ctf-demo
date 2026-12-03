@@ -384,3 +384,13 @@ Checks:
 - An e2e story at 375 px opens a folder nested eight or more levels deep and asserts that the inspector's `scrollWidth` is no greater than its `clientWidth`, and that the pinned header and the Close button sit inside the viewport.
 - `npm run check` and the full e2e suite.
 - The real-sandbox smoke's listing step is extended to assert `opens` for its link to `/tmp/flag.txt` and for its FIFO. It is not run without the user's approval.
+
+### Stages 3 and 4 evidence (2026-12-03)
+
+| Check                                    | Result                                                                                                                                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run check`                          | pass, 1,075 tests, at the final commit                                                                                                                                   |
+| Full `npm run test:integration`          | pass, 958 of 958, at 01b8760                                                                                                                                             |
+| Full `npm run test:e2e`                  | pass, 81 of 81, at 01b8760, including F1 to F7                                                                                                                           |
+| Independent review                       | Stage 3 plus the merge: no P0, P1 or P2. Stage 4: no P0, P1 or P2. The deploy-skew P3 is fixed: the client takes `opens` from `kind` when an older server leaves it out. |
+| Real-sandbox smoke, re-run with approval | pass, including the `find -H` listing through a folder link and the `opens` field on the real image                                                                      |

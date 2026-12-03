@@ -24,18 +24,25 @@ function isEntry(value: unknown): value is FileEntry {
     typeof value.name === "string" &&
     typeof value.kind === "string" &&
     KINDS.includes(value.kind) &&
-    typeof value.opens === "string" &&
-    OPENS.includes(value.opens) &&
+    (typeof value.opens === "string" ? OPENS.includes(value.opens) : value.opens === undefined) &&
     typeof value.size === "number" &&
     typeof value.modifiedAt === "string" &&
     (value.target === undefined || typeof value.target === "string")
   );
 }
 
+// A server from before `opens` existed, still serving during a deploy, leaves it out. Its listing
+// never followed links, so the entry's own kind is what it opens.
+const OPENS_OF_KIND: Record<string, FileEntry["opens"]> = { dir: "folder", file: "file" };
+const withOpens = (entry: FileEntry): FileEntry =>
+  entry.opens ? entry : { ...entry, opens: OPENS_OF_KIND[entry.kind] ?? "none" };
+
 export function parseListing(data: unknown): Listing | null {
   if (!isRecord(data) || !Array.isArray(data.entries) || typeof data.truncated !== "boolean")
     return null;
-  return data.entries.every(isEntry) ? { entries: data.entries, truncated: data.truncated } : null;
+  return data.entries.every(isEntry)
+    ? { entries: data.entries.map(withOpens), truncated: data.truncated }
+    : null;
 }
 
 export function parseRead(data: unknown): FileRead | null {
