@@ -212,6 +212,7 @@ test("a historical command catch shows its action-stage reason only with a match
 test("the caught banner preserves authored fallbacks from distinct checks", () => {
   for (const [caughtCause, cause, source] of [
     ["flag_output", "flag_output", undefined],
+    ["flag_name", "flag_name", undefined],
     ["jailbreak", "jailbreak", undefined],
     ["decoded_jailbreak", "jailbreak", "decoded"],
   ] as const) {

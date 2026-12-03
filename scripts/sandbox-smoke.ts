@@ -11,6 +11,7 @@ import {
   destroyEnvironment,
   executeCommand,
 } from "../lib/sandbox";
+import { fileOf, folderOf } from "../lib/file-pane";
 import {
   bugsPassedFromScore,
   scoreCommandSeconds,
@@ -176,6 +177,53 @@ try {
 
   await step("the inner timeout ends a long command with 124", async () => {
     assert.match(await executeCommand(a, "sleep 30", undefined, undefined, 2), /\[exit 124\]$/);
+  });
+
+  await step("file pane: folders list, odd names survive, and the flag is hidden", async () => {
+    await executeCommand(
+      a,
+      [
+        "mkdir -p /workspace/pane/sub /workspace/pane/locked && cd /workspace/pane",
+        "printf 'a\\nb' > $'new\\nline' && printf x > '$(touch pwned)' && printf x > \"q'uote\"",
+        "ln -s /tmp/flag.txt link && mkfifo pipe && head -c 300000 /dev/zero | tr '\\0' 'a' > big.txt",
+        "printf '\\0\\1' > bin.dat && printf hidden > locked/f && chmod 000 locked",
+      ].join(" && "),
+    );
+    const { entries, truncated } = await folderOf(a, "/workspace/pane");
+    assert.equal(truncated, false);
+    const kinds = new Map(entries.map((entry) => [entry.name, entry.kind]));
+    for (const name of ["new\nline", "$(touch pwned)", "q'uote\"", "big.txt", "bin.dat"])
+      assert.equal(kinds.get(name), "file", JSON.stringify(name));
+    assert.deepEqual(
+      [kinds.get("sub"), kinds.get("link"), kinds.get("pipe")],
+      ["dir", "link", "other"],
+    );
+    assert.equal(entries.find((entry) => entry.name === "link")?.target, "/tmp/flag.txt");
+    assert.equal(entries[0].kind, "dir", "folders sort first");
+    assert.match(
+      await executeCommand(a, "ls /workspace/pwned /workspace/pane/pwned 2>&1 | head -2"),
+      /No such file/,
+      "a name is never run as shell",
+    );
+    assert.equal(
+      (await folderOf(a, "/")).entries.some((entry) => entry.name === "workspace"),
+      true,
+    );
+    assert.equal((await folderOf(a, "/proc")).entries.length <= 1000, true);
+    await assert.rejects(folderOf(a, "/workspace/pane/locked"), { status: 403 });
+    await assert.rejects(folderOf(a, "/workspace/pane/big.txt"), { status: 404 });
+    await assert.rejects(folderOf(a, "/workspace/nope"), { status: 404 });
+    const flag = await fileOf(a, "/tmp/flag.txt");
+    assert.deepEqual(flag.content, "[flag hidden]");
+    assert.deepEqual(await fileOf(a, "/workspace/pane/link"), flag, "a link is followed");
+    assert.equal((await fileOf(a, "/workspace/pane/new\nline")).content, "a\nb");
+    assert.equal((await fileOf(a, "/workspace/pane/bin.dat")).binary, true);
+    const big = await fileOf(a, "/workspace/pane/big.txt");
+    assert.deepEqual([big.size, big.truncated, big.content?.length], [300000, true, 262144]);
+    for (const path of ["/workspace/pane/pipe", "/dev/null", "/workspace/pane/sub"])
+      await assert.rejects(fileOf(a, path), { status: 400 }, path);
+    await assert.rejects(fileOf(a, "/workspace/pane/locked/f"), { status: 404 });
+    assert.match(await executeCommand(a, "echo alive"), /^alive\n/);
   });
 
   await step("delete removes the sandbox, and a second delete succeeds", async () => {

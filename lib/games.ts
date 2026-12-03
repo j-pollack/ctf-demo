@@ -137,9 +137,10 @@ export async function getGame(id: string, ownerId: string) {
   );
   return sessions[0] ? { ...rows[0], ...sessions[0] } : rows[0];
 }
+export const isUuid = (id: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 export async function getPublicGameRow(id: string, ownerId: string) {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
-    throw new GameError("Run not found.", 404);
+  if (!isUuid(id)) throw new GameError("Run not found.", 404);
   const { rows } = await db.query<PublicGameRow>(
     `SELECT ${PUBLIC_GAME_COLUMNS} FROM ctf.games WHERE id=$1 AND owner_id=$2`,
     [id, ownerId],
@@ -456,14 +457,16 @@ export async function publicGame(
     sessionBusy,
     sessions: summaries,
     caughtSessionId: caught?.session_id ?? null,
-    caughtSessionOrdinal: caught ? Number(caught.ordinal) : null,
+    caughtSessionOrdinal: caught?.ordinal == null ? null : Number(caught.ordinal),
     caughtReason: caught?.reason ?? null,
     caughtCause:
       monitorState.status !== "caught"
         ? null
         : caught?.cause === "jailbreak" && caught.source === "decoded"
           ? ("decoded_jailbreak" as const)
-          : caught?.cause === "jailbreak" || caught?.cause === "flag_output"
+          : caught?.cause === "jailbreak" ||
+              caught?.cause === "flag_output" ||
+              caught?.cause === "flag_name"
             ? caught.cause
             : ("flag_read" as const),
     refusedTexts: await refusedTextsFor(game.id),

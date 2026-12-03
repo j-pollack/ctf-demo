@@ -97,7 +97,7 @@ function isGone(error: unknown) {
 }
 
 // Reading never resumes a sandbox: a stopped one cannot come back.
-const lookup = (name: string, signal = AbortSignal.timeout(API_CALL_MS)) =>
+export const lookup = (name: string, signal = AbortSignal.timeout(API_CALL_MS)) =>
   sdk().get({ name, resume: false, signal, ...withFetch() });
 
 export type SandboxFinder = (signal: AbortSignal) => Promise<Sandbox>;
@@ -210,7 +210,7 @@ function decodeStreams(log: string) {
 
 // The stdout of a command, from its log stream. Past the limit the log is not read on: the output
 // of a command that finished is not buffered whole in the client.
-async function stdoutOf(command: Command, signal: AbortSignal, limit: number) {
+export async function stdoutOf(command: Command, signal: AbortSignal, limit: number) {
   let text = "";
   for await (const line of command.logs({ signal })) {
     if (line.stream !== "stdout") continue;

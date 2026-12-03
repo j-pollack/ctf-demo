@@ -18,6 +18,13 @@ export function checkOrigin(request: Request) {
   )
     throw new GameError("Request origin is not allowed.", 403);
 }
+// A GET that can end a run must not be fired from another site. Clients that send no header, such
+// as older browsers and server-side callers, are let through.
+export function checkSameSite(request: Request) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin" && site !== "none")
+    throw new GameError("Request origin is not allowed.", 403);
+}
 export async function body(request: Request) {
   if (Number(request.headers.get("content-length") ?? 0) > 20000)
     throw new GameError("Instruction is too long.", 413);

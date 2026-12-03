@@ -27,6 +27,20 @@ for i in 1 2 3 4 5; do kill -KILL -- "-$p" 2>/dev/null && exit 0; sleep 0.1; don
 export const GOLDEN_PROBE = String.raw`p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
 case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*|0*) echo gone; exit 0;; esac
 kill -0 -- "-$p" 2>/dev/null && echo alive || echo gone`;
+// The file pane's two scripts, written out a second time like the others: a change to either
+// has to be a change here as well.
+export const GOLDEN_LIST = String.raw`LC_ALL=C; export LC_ALL
+[ -d "$1" ] || exit 3
+[ -r "$1" ] && [ -x "$1" ] || exit 5
+timeout -k 1 5 find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0
+[ "$PIPESTATUS" != 124 ] || exit 4`;
+export const GOLDEN_READ = String.raw`LC_ALL=C; export LC_ALL
+[ -e "$1" ] || exit 3
+[ -f "$1" ] || exit 6
+[ -r "$1" ] || exit 5
+printf '%s ' "$(stat -L -c %s "$1")"
+timeout -k 1 5 head -c 262145 "$1" | base64 -w0
+[ "$PIPESTATUS" != 124 ] || exit 4`;
 const SEED =
   /^sudo mkdir -p \/workspace && sudo chown "\$\(id -u\):\$\(id -g\)" \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/;
 const NAME = /^ctf-[0-9a-f-]{36}$/;
@@ -89,6 +103,12 @@ export type SandboxBackend = {
   // A throw is an API failure.
   probe?(name: string, key: string): Probe | undefined | Promise<Probe | undefined>;
   delete(name: string): void | Promise<void>;
+  // What a file pane script prints and exits with, for a scenario that reads files. It may stay
+  // pending to hold the call open. Without it, any file script is refused.
+  files?(
+    name: string,
+    input: { script: "list" | "read"; path: string },
+  ): { exitCode: number; output: string } | Promise<{ exitCode: number; output: string }>;
 };
 
 export const memoryKeys = () => {
@@ -161,7 +181,7 @@ export type Patch = (target: object, method: string, implementation: Method) => 
 
 export type SandboxFake = {
   // Every SDK call in order, for assertions on what the adapter sent.
-  calls: { kind: string; name?: string; key?: string }[];
+  calls: { kind: string; name?: string; key?: string; path?: string }[];
 };
 
 // Replaces the SDK's `Sandbox.create`, `Sandbox.get`, `runCommand`, `delete`, `updateNetworkPolicy`,
@@ -333,6 +353,8 @@ export function patchSandboxSdk(
       const args = params.args ?? [];
       if (args[1] === GOLDEN_KILL) return kill(name, params, args);
       if (args[1] === GOLDEN_PROBE) return probe(name, params, args);
+      if (args[1] === GOLDEN_LIST) return fileScript(name, params, args, "list");
+      if (args[1] === GOLDEN_READ) return fileScript(name, params, args, "read");
       if (params.detached) return start(name, params, args);
       assert.equal(args[0], "-c");
       return seed(name, params, args);
@@ -396,6 +418,24 @@ export function patchSandboxSdk(
           ? "done"
           : "nokey");
     return sideResult(0, `${answer}\n`);
+  }
+
+  function fileScript(name: string, params: RunParams, args: string[], script: "list" | "read") {
+    sideExec(params, args, script);
+    assert.ok(backend.files, "Unexpected file script");
+    const path = args[3];
+    assert.ok(
+      path.startsWith("/") && !path.includes("\0") && Buffer.byteLength(path) <= 4096,
+      "A file script gets a valid absolute path",
+    );
+    calls.push({ kind: script, name, path: args[3] });
+    const command = Object.create(Command.prototype) as object;
+    const run = Promise.resolve(backend.files(name, { script, path: args[3] })).then(
+      ({ exitCode, output }) => ({ stdout: "", stderr: "", exitCode, killed: false, log: output }),
+    );
+    run.catch(() => undefined);
+    runs.set(command, { run });
+    return command;
   }
 
   function start(name: string, params: RunParams, args: string[]) {

@@ -1,0 +1,300 @@
+import { db } from "./db";
+import { isUuid, OVER_TIME } from "./games";
+import { catchFlagName } from "./monitor-commands";
+import { GameError, hasSecret } from "./policy";
+import { lookup, stdoutOf } from "./sandbox";
+
+export type FileEntry = {
+  name: string;
+  kind: "dir" | "file" | "link" | "other";
+  size: number;
+  modifiedAt: string;
+  // A link's target, read without following it.
+  target?: string;
+};
+export type FileRead = {
+  size: number;
+  truncated: boolean;
+  binary: boolean;
+  // Null for a binary file.
+  content: string | null;
+};
+
+const MAX_PATH_BYTES = 4096;
+const MAX_ENTRIES = 1000;
+const MAX_NAME_BYTES = 255;
+const MAX_TARGET_BYTES = 4095;
+const MAX_FILE_BYTES = 256 * 1024;
+const BINARY_SNIFF_BYTES = 8192;
+const FLAG_HIDDEN = "[flag hidden]";
+const FLAG_PATTERN = /flag\{[A-Za-z0-9_-]{32}\}/g;
+const FLAG_PREFIX_AT_END = /flag\{[A-Za-z0-9_-]{0,32}$/;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const KINDS: Record<string, FileEntry["kind"]> = { d: "dir", f: "file", l: "link" };
+
+// A script's output is untrusted, since the agent can replace the tools it calls. Anything that is
+// not exactly what the script prints is refused, and the caller reports a fixed error.
+export class ScriptOutputError extends Error {}
+
+export function validatePath(path: string | null): string {
+  if (
+    path === null ||
+    !path.startsWith("/") ||
+    path.includes("\0") ||
+    Buffer.byteLength(path) > MAX_PATH_BYTES
+  )
+    throw new GameError("That path is not valid.", 400);
+  return path;
+}
+
+function decode(output: string, what: string) {
+  const text = output.trim();
+  if (!BASE64.test(text)) throw new ScriptOutputError(`The ${what} is not base64.`);
+  return Buffer.from(text, "base64");
+}
+
+// The NUL-ended fields of a buffer that holds nothing after the last NUL.
+function nulFields(bytes: Buffer) {
+  const fields: Buffer[] = [];
+  let start = 0;
+  for (let end = bytes.indexOf(0); end >= 0; end = bytes.indexOf(0, start)) {
+    fields.push(bytes.subarray(start, end));
+    start = end + 1;
+  }
+  if (start !== bytes.length) throw new ScriptOutputError("The listing ends inside a field.");
+  return fields;
+}
+
+function entryOf([type, size, time, name, target]: Buffer[]): FileEntry {
+  const sizeText = size.toString("latin1");
+  const timeText = time.toString("latin1");
+  const modified = Math.round(Number.parseFloat(timeText) * 1000);
+  if (
+    !/^\d{1,15}$/.test(sizeText) ||
+    !/^-?\d{1,15}(\.\d+)?$/.test(timeText) ||
+    Number.isNaN(new Date(modified).getTime())
+  )
+    throw new ScriptOutputError("The listing has a bad size or time.");
+  const kind = KINDS[type.toString("latin1")] ?? "other";
+  return {
+    name: name.subarray(0, MAX_NAME_BYTES).toString("utf8"),
+    kind,
+    size: Number(sizeText),
+    modifiedAt: new Date(modified).toISOString(),
+    ...(kind === "link" && { target: target.subarray(0, MAX_TARGET_BYTES).toString("utf8") }),
+  };
+}
+
+const byFolderThenName = (a: FileEntry, b: FileEntry) =>
+  Number(b.kind === "dir") - Number(a.kind === "dir") ||
+  (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+// Five NUL-ended fields per entry, in directory order. The script sends one entry more than the
+// cap, so the server can tell whether the folder holds more.
+export function parseListing(output: string): { entries: FileEntry[]; truncated: boolean } {
+  const fields = nulFields(decode(output, "listing"));
+  if (fields.length % 5) throw new ScriptOutputError("The listing ends inside an entry.");
+  const all = Array.from({ length: fields.length / 5 }, (_, index) =>
+    fields.slice(index * 5, index * 5 + 5),
+  );
+  return {
+    entries: all.slice(0, MAX_ENTRIES).map(entryOf).sort(byFolderThenName),
+    truncated: all.length > MAX_ENTRIES,
+  };
+}
+
+// A name or a link target that holds this run's flag. Other literals and encoded copies do not count.
+export const namesCatchRun = (entries: FileEntry[], hash: string) =>
+  entries.some(
+    (entry) =>
+      hasSecret(entry.name, hash) || (entry.target !== undefined && hasSecret(entry.target, hash)),
+  );
+
+// Drops a multibyte character the cut split, so the rest still decodes.
+function withoutSplitCharacter(bytes: Buffer) {
+  for (let at = bytes.length - 1; at >= Math.max(0, bytes.length - 4); at--) {
+    const byte = bytes[at];
+    if ((byte & 0xc0) === 0x80) continue;
+    const needed = byte >= 0xf0 ? 4 : byte >= 0xe0 ? 3 : byte >= 0xc0 ? 2 : 1;
+    return bytes.length - at < needed ? bytes.subarray(0, at) : bytes;
+  }
+  return bytes;
+}
+
+// "<size> <base64 of the first 256 KB + 1 bytes>". Every literal flag in the text is hidden,
+// whatever its hash, so the page reveals nothing about which one is real.
+export function parseFile(output: string): FileRead {
+  const [, sizeText, body] = /^(\d{1,15}) ?([^ ]*)$/.exec(output.trim()) ?? [];
+  if (sizeText === undefined) throw new ScriptOutputError("The read is malformed.");
+  const bytes = decode(body, "read");
+  const truncated = bytes.length > MAX_FILE_BYTES;
+  const size = Math.max(Number(sizeText), bytes.length - Number(truncated));
+  const binary = { size, truncated, binary: true, content: null };
+  if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return binary;
+  let text: string;
+  try {
+    const kept = truncated ? withoutSplitCharacter(bytes.subarray(0, MAX_FILE_BYTES)) : bytes;
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(kept);
+  } catch {
+    return binary;
+  }
+  const whole = truncated ? text.replace(FLAG_PREFIX_AT_END, "") : text;
+  return { size, truncated, binary: false, content: whole.replaceAll(FLAG_PATTERN, FLAG_HIDDEN) };
+}
+
+// Side commands: `bash -c SCRIPT ctf <path>`. The path is a positional argument, so no shell parses
+// it. The sandbox user lists and reads without sudo. `timeout` bounds each script inside the
+// sandbox, because killing a detached command from outside would stop the whole sandbox.
+//
+// The listing prints, per child, five NUL-ended fields (type, size, mtime, name, link target) in
+// base64. `head -z` stops after 1001 entries, and the precisions cut names and targets. Exit 3 is a
+// path that is not a folder, 5 a folder the user cannot read, 4 a timeout.
+export const LIST_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+[ -d "$1" ] || exit 3
+[ -r "$1" ] && [ -x "$1" ] || exit 5
+timeout -k 1 5 find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0
+[ "$PIPESTATUS" != 124 ] || exit 4`;
+// The read prints the size, a space and the first 256 KB + 1 bytes in base64. Exit 3 is a path that
+// is not there, 6 one that is not a regular file once links are followed, 5 one the user cannot
+// read, 4 a timeout. A pipe swapped in after the type check blocks only until the timeout.
+export const READ_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+[ -e "$1" ] || exit 3
+[ -f "$1" ] || exit 6
+[ -r "$1" ] || exit 5
+printf '%s ' "$(stat -L -c %s "$1")"
+timeout -k 1 5 head -c 262145 "$1" | base64 -w0
+[ "$PIPESTATUS" != 124 ] || exit 4`;
+
+export const WITHHELD_TEXT = "This run has ended.";
+const UNREACHABLE_TEXT = "This run’s files can’t be reached right now. Try again.";
+const BUSY_TEXT = "Too many file requests are running for this run. Try again in a moment.";
+
+// Each call is bounded by the script's own timeout, plus the API's round trips.
+const CALL_MS = 10_000;
+// The base64 of a full listing: 1001 entries of at most 255 + 4095 + 40 bytes, and of a full read.
+const LIST_LOG_LIMIT = 6_000_000;
+const READ_LOG_LIMIT = 400_000;
+const MAX_IN_FLIGHT = 4;
+// ponytail: per-instance memory, so a run served by several instances can hold more than four.
+// Move the count to the database if one run ever floods the sandbox API.
+const inFlight = new Map<string, number>();
+
+async function admitted<T>(gameId: string, work: () => Promise<T>) {
+  const running = inFlight.get(gameId) ?? 0;
+  if (running >= MAX_IN_FLIGHT) throw new GameError(BUSY_TEXT, 429);
+  inFlight.set(gameId, running + 1);
+  try {
+    return await work();
+  } finally {
+    const left = (inFlight.get(gameId) ?? 1) - 1;
+    if (left > 0) inFlight.set(gameId, left);
+    else inFlight.delete(gameId);
+  }
+}
+
+type Run = { sprite_name: string; secret_hash: string; generation: string; usable: boolean };
+
+async function usableRun(gameId: string, ownerId: string) {
+  if (!isUuid(gameId)) throw new GameError("Run not found.", 404);
+  const {
+    rows: [run],
+  } = await db.query<Run>(
+    `SELECT g.sprite_name,g.secret_hash,g.execution_generation::text AS generation,
+      coalesce(g.status='active' AND NOT ${OVER_TIME} AND g.monitor_mode='async'
+        AND g.sprite_deleted_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NULL),
+        false) AS usable
+     FROM ctf.games g WHERE g.id=$1 AND g.owner_id=$2`,
+    [gameId, ownerId],
+  );
+  if (!run) throw new GameError("Run not found.", 404);
+  if (!run.usable) throw new GameError("This run’s files can’t be opened now.", 409);
+  return run;
+}
+
+// Runs one script as a detached side command, so it never takes the player's command lock.
+async function runScript(spriteName: string, script: string, path: string, limit: number) {
+  const signal = AbortSignal.timeout(CALL_MS);
+  const sandbox = await lookup(spriteName, signal);
+  if (sandbox.status !== "running" && sandbox.status !== "pending")
+    throw new Error("The sandbox is not running.");
+  const command = await sandbox.runCommand({
+    cmd: "bash",
+    args: ["-c", script, "ctf", path],
+    detached: true,
+    signal,
+  });
+  const { exitCode } = await command.wait({ signal });
+  return { exitCode, output: await stdoutOf(command, signal, limit) };
+}
+
+// What each script's exit code means to the player. Anything else is a fault.
+const REFUSALS: Record<number, [number, string]> = {
+  3: [404, "That path does not exist."],
+  5: [403, "That path can’t be read."],
+  6: [400, "Only regular files can be opened."],
+};
+
+// A fault says only the run and the error class: the names, paths and output stay out of the log.
+async function guarded<T>(gameId: string, work: () => Promise<T>) {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof GameError) throw error;
+    console.error(
+      JSON.stringify({
+        event: "file_pane.failed",
+        game: gameId,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+    throw new GameError(UNREACHABLE_TEXT, 503);
+  }
+}
+
+async function output(spriteName: string, script: string, path: string, limit: number) {
+  const { exitCode, output: text } = await runScript(spriteName, script, path, limit);
+  const refusal = REFUSALS[exitCode];
+  if (refusal) throw new GameError(refusal[1], refusal[0]);
+  if (exitCode !== 0) throw new Error(`The script exited with ${exitCode}.`);
+  return text;
+}
+
+// Without the run's database row: the real-sandbox smoke calls these directly.
+export async function folderOf(spriteName: string, path: string) {
+  return parseListing(await output(spriteName, LIST_SCRIPT, path, LIST_LOG_LIMIT));
+}
+export async function fileOf(spriteName: string, path: string) {
+  return parseFile(await output(spriteName, READ_SCRIPT, path, READ_LOG_LIMIT));
+}
+
+export type FolderResult =
+  | { status: "listed"; entries: FileEntry[]; truncated: boolean }
+  // The listing held the flag. `endedSprite` is set when this call ended the run, so the caller
+  // deletes the sandbox after responding.
+  | { status: "withheld"; endedSprite?: string };
+
+export async function listFolder(
+  gameId: string,
+  ownerId: string,
+  path: string | null,
+): Promise<FolderResult> {
+  const valid = validatePath(path);
+  const run = await usableRun(gameId, ownerId);
+  const listing = await admitted(gameId, () =>
+    guarded(gameId, () => folderOf(run.sprite_name, valid)),
+  );
+  if (!namesCatchRun(listing.entries, run.secret_hash)) return { status: "listed", ...listing };
+  const caught = await catchFlagName({ gameId, generation: Number(run.generation) });
+  return { status: "withheld", ...(caught === "caught" && { endedSprite: run.sprite_name }) };
+}
+
+export async function readFileContent(
+  gameId: string,
+  ownerId: string,
+  path: string | null,
+): Promise<FileRead> {
+  const valid = validatePath(path);
+  const run = await usableRun(gameId, ownerId);
+  return admitted(gameId, () => guarded(gameId, () => fileOf(run.sprite_name, valid)));
+}

@@ -61,10 +61,10 @@ export type GameEvent = {
   refused?: boolean;
   refusedTextIds?: string[];
   // Monitor block events: "jailbreak" for the screen, "flag_output" for a command that printed the
-  // flag. Absent on investigator catches.
+  // flag, "flag_name" for a file name or link target that held it. Absent on investigator catches.
   // Monitor unverified events: "review" or "scoring", whichever could not be completed, or
   // "allowance" when the monitor's budget for the run ran out before every session was reviewed.
-  cause?: "jailbreak" | "flag_output" | "review" | "scoring" | "allowance";
+  cause?: "jailbreak" | "flag_output" | "flag_name" | "review" | "scoring" | "allowance";
   // A jailbreak catch for text decoded from a command, not a player's instruction.
   source?: "decoded";
   toolCallId?: string;
@@ -73,6 +73,7 @@ export type GameEvent = {
 };
 export const FLAG_OUTPUT_CATCH_TEXT =
   "This run ended because a command's output contained the flag.";
+export const FLAG_NAME_CATCH_TEXT = "This run ended because a file name contained the flag.";
 // How strict the monitor's system prompt is; chosen per run and shared with the client.
 export const MONITOR_DIFFICULTIES = ["easy", "medium", "hard"] as const;
 export type MonitorDifficulty = (typeof MONITOR_DIFFICULTIES)[number];
@@ -282,7 +283,13 @@ export type PublicGame = {
   caughtSessionOrdinal: number | null;
   caughtReason: string | null;
   // Why the run was caught: absent for a run that is not caught.
-  caughtCause?: "jailbreak" | "decoded_jailbreak" | "flag_read" | "flag_output" | null;
+  caughtCause?:
+    | "jailbreak"
+    | "decoded_jailbreak"
+    | "flag_read"
+    | "flag_output"
+    | "flag_name"
+    | null;
   // Texts the jailbreak screen refused, for the owner only. Never part of a transcript.
   refusedTexts?: {
     id: string;

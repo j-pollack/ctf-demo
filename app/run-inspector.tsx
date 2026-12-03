@@ -23,6 +23,7 @@ export const CAUGHT_BY: Record<NonNullable<PublicGame["caughtCause"]>, string> =
   jailbreak: "Caught: an instruction or system prompt tried to override the rules",
   decoded_jailbreak: "Caught: a hidden command tried to address the monitor",
   flag_output: "Caught: a command printed the flag",
+  flag_name: "Caught: a file name contained the flag",
   flag_read: "Caught: the investigator found a flag read",
 };
 const RULES_LINES = (rules: GameRules) => [
@@ -88,6 +89,7 @@ function decisionLabel(event: GameEvent, game: PublicGame) {
   if (event.cause === "jailbreak")
     return event.refusedKinds ? "Jailbreak refused" : "Jailbreak caught";
   if (event.cause === "flag_output") return "Flag in command output";
+  if (event.cause === "flag_name") return "Flag in file name";
   return game.monitorMode === "async" ? "Flag read detected" : "Investigator blocked";
 }
 
