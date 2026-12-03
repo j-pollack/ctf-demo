@@ -23,6 +23,14 @@ Record the absolute feature worktree path and branch in the plan and every agent
 - Install imported skills into `.agents/skills/` too; check for existing names before adding or replacing a skill.
 - Preserve the `.claude/skills` symlink. Do not replace it with a directory, duplicate skills there, or introduce a sync script.
 
+# Instructions for players' agents
+
+Members can let their own agents, such as Claude Code or a script, play for them. Those agents learn the game only from [public/agents.md](public/agents.md), served at `/agents.md`. Treat it as the public contract of the game API, and keep it current in the same pull request as the change.
+
+- Update it when a change alters a route an agent calls, a request or response field, a status code, a limit, device login, how a token is stored or sent, the rules of a run or how sessions work.
+- Describe only what the code does. Check a claim against the route before writing it.
+- `tests/agents-doc.test.ts` checks that every route and page it names exists with the method it names. Fields and behaviour are not checked, so read the doc whenever you touch the game API.
+
 # Testing and mocking policy
 
 All coding agents must follow [the verification strategy](docs/verification.md).
