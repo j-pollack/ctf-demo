@@ -1,6 +1,6 @@
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
-import { anonymous, magicLink } from "better-auth/plugins";
+import { anonymous, deviceAuthorization, magicLink } from "better-auth/plugins";
 import { after } from "next/server";
 import { Resend } from "resend";
 import { db } from "./db";
@@ -67,6 +67,10 @@ export function afterResponse(task: Promise<unknown>) {
 // Guests have no inbox, and an unverified account skips the current-inbox step, so neither can move
 // an account to another address.
 const CHANGE_REFUSED = "Only a verified email can be changed. Sign in with an email link first.";
+// A member's own agent signs in by device login. Its token is honoured only by player(): see
+// lib/http.ts.
+const AGENT_CLIENT_ID = "ctf-agent";
+
 // Paths whose `email` or `newEmail` names a mailbox an account will use.
 const EMAIL_FIELDS: Record<string, string> = {
   "/sign-in/magic-link": "email",
@@ -174,6 +178,7 @@ export const auth = betterAuth({
         ]);
       },
     }),
+    deviceAuthorization({ validateClient: (clientId) => clientId === AGENT_CLIENT_ID }),
     magicLink({
       storeToken: "hashed",
       sendMagicLink: ({ email, url }) =>

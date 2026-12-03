@@ -42,7 +42,9 @@ function NameForm({
   displayName,
   next,
   onSaved,
-}: Pick<AccountPanelProps, "displayName" | "next"> & { onSaved: (name: string) => void }) {
+}: Pick<AccountPanelProps, "displayName" | "next"> & {
+  onSaved: (name: string) => void;
+}) {
   const [name, setName] = useState(displayName ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -203,7 +205,10 @@ function EmailForm({ email }: { email: string }) {
     setBusy(true);
     setError("");
     try {
-      const result = await authClient.changeEmail({ newEmail: value, callbackURL: "/account" });
+      const result = await authClient.changeEmail({
+        newEmail: value,
+        callbackURL: "/account",
+      });
       if (result.error) throw new Error(result.error.message ?? "");
       setSentTo(value);
       setValue("");
@@ -223,6 +228,37 @@ function EmailForm({ email }: { email: string }) {
       onChange={setValue}
       onSubmit={request}
     />
+  );
+}
+
+// Ends every session but this one, agent tokens from device login included.
+function SessionsForm() {
+  const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
+  async function revoke() {
+    setState("busy");
+    const result = await authClient.revokeOtherSessions().catch(() => ({ error: true }));
+    setState(result.error ? "error" : "done");
+  }
+  return (
+    <div className="account-form">
+      <p className="hint">
+        Signs out your other browsers and disconnects every agent you approved. This one stays
+        signed in.
+      </p>
+      <button
+        type="button"
+        disabled={state === "busy"}
+        aria-busy={state === "busy" || undefined}
+        onClick={() => void revoke()}
+        data-testid="account-revoke"
+      >
+        Sign out other sessions
+      </button>
+      <p role="status" className="saved" data-testid="account-revoke-status" data-state={state}>
+        {state === "done" ? "Done. Only this browser is signed in now." : ""}
+        {state === "error" ? "Could not sign out other sessions. Try again." : ""}
+      </p>
+    </div>
   );
 }
 
@@ -247,6 +283,10 @@ export function AccountPanel({ email, displayName, next, notice }: AccountPanelP
       <section aria-labelledby="email-heading">
         <h3 id="email-heading">Email</h3>
         <EmailForm email={email} />
+      </section>
+      <section aria-labelledby="sessions-heading">
+        <h3 id="sessions-heading">Sessions and agents</h3>
+        <SessionsForm />
       </section>
     </main>
   );
