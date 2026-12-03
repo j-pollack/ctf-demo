@@ -67,6 +67,42 @@ export async function migrateFreshDatabase(pool: Pool) {
   await backfillTranscriptSearchText(pool);
 }
 
+// Logs the fixture's player actions as the viewer would have: flag-shaped literals hidden, the
+// hash that of the bytes sent. Rows go in log order, which is how a snapshot reads them.
+async function seedPlayerFiles(
+  pool: Pool,
+  gameId: string,
+  playerFiles: MonitorFixtureSnapshot["playerFiles"],
+) {
+  if (!playerFiles?.length) return;
+  const { loggedEntry } = await import("../lib/file-actions");
+  for (const row of playerFiles) {
+    const logged = loggedEntry({
+      action: row.action,
+      path: row.path,
+      newPath: row.newPath ?? undefined,
+      content: row.content ?? undefined,
+    });
+    await pool.query(
+      `INSERT INTO ctf.player_file_actions
+        (game_id,action,path,new_path,content,content_sha256,size,result,sent_at,returned_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [
+        gameId,
+        logged.action,
+        logged.path,
+        logged.newPath,
+        logged.content,
+        row.contentSha256,
+        row.size,
+        row.result,
+        row.sentAt,
+        row.returnedAt,
+      ],
+    );
+  }
+}
+
 export async function seedWorkspace(
   pool: Pool,
   source: MonitorFixtureSnapshot,
@@ -151,6 +187,7 @@ export async function seedWorkspace(
           operation.returnedAt,
         ],
       );
+  await seedPlayerFiles(pool, gameId, source.playerFiles);
   const { persistTranscriptEvidence } = await import("../lib/transcript-evidence");
   const evidenceClient = await pool.connect();
   try {
