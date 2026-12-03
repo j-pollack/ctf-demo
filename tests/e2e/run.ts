@@ -369,6 +369,17 @@ export async function entries(pane: Locator) {
 
 // Polls until the check holds, within the suite's timeout or the longer time given. For a database row or a directory, which
 // have no test id to wait on.
+// The side column opens on its own once the page has measured its width, so a panel button read
+// as closed may be about to open, and one press then shuts it. Press until the panel reads open.
+export async function openPanel(button: Locator) {
+  await waitFor("the panel to open", async () => {
+    if ((await button.getAttribute("data-state")) === "open") return true;
+    await button.click();
+    await sleep(300);
+    return (await button.getAttribute("data-state")) === "open";
+  });
+}
+
 export async function waitFor(
   what: string,
   check: () => boolean | Promise<boolean>,

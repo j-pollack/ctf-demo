@@ -6,6 +6,7 @@ import { visibleEvents } from "@/lib/auto-continue";
 import { Entry, groupTurns, isEndReview, liveCall } from "@/app/transcript";
 import { sessionIsRunning, sessionTurns } from "@/app/session-layout";
 import { ScrollArea, ScrollAreaContent, ScrollAreaViewport } from "@ui-sdk/react/scroll-area";
+import { Button } from "@/app/button";
 import { useScrollFollow } from "@/app/scroll-follow";
 import { SessionContext } from "@/app/session-context";
 
@@ -289,15 +290,15 @@ function Composer({
         data-testid="session-instruction"
       />
       {(view?.busy || view?.due) && (
-        <button
+        <Button
           type="button"
           onClick={onStop}
-          disabled={stopping}
-          aria-busy={stopping || undefined}
+          busy={stopping}
+          busyLabel="Stopping…"
           data-testid="session-stop"
         >
-          {stopping ? "Stopping…" : "Stop"}
-        </button>
+          Stop
+        </Button>
       )}
       {!view?.busy && (
         <button className="primary" disabled={!sendable} data-testid="session-send">

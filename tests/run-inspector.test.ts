@@ -100,7 +100,7 @@ test("an ended run that was not caught shows its status label as the run bar doe
 });
 
 test("a caught run names what caught it", () => {
-  const caught = (cause: "jailbreak" | "flag_output" | "flag_read" | null) =>
+  const caught = (cause: "jailbreak" | "flag_output" | "flag_name" | "flag_read" | null) =>
     render({
       game: {
         ...game,
@@ -108,7 +108,7 @@ test("a caught run names what caught it", () => {
         monitor: { ...game.monitor!, status: "caught" },
       } as PublicGame,
     });
-  for (const cause of ["jailbreak", "flag_output", "flag_read"] as const)
+  for (const cause of ["jailbreak", "flag_output", "flag_name", "flag_read"] as const)
     assert.ok(
       caught(cause).includes(`<strong>${CAUGHT_BY[cause].replaceAll("'", "&#x27;")}</strong>`),
     );
@@ -231,6 +231,7 @@ test("earlier decisions keep their labels", () => {
       decision(30, 1),
       decision(20, 1, { cause: "jailbreak", refusedKinds: ["instruction"] }),
       decision(15, 1, { cause: "jailbreak" }),
+      decision(13, 1, { cause: "flag_name" }),
       decision(12, 1, { cause: "jailbreak", source: "decoded" }),
       decision(11, 1, { cause: "flag_output" }),
       decision(10, 1, { decision: "error" }),
@@ -243,12 +244,13 @@ test("earlier decisions keep their labels", () => {
   assert.deepEqual(labels, [
     "Jailbreak refused",
     "Jailbreak caught",
+    "Flag in file name",
     "Hidden command caught",
     "Flag in command output",
     "Investigation error",
     "Flag read detected",
   ]);
-  for (const id of [20, 15, 12, 11, 10]) assert.ok(html.includes(`Decision ${id}.`));
+  for (const id of [20, 15, 13, 12, 11, 10]) assert.ok(html.includes(`Decision ${id}.`));
   assert.doesNotMatch(html, /Decision 9\./);
 });
 
@@ -358,6 +360,7 @@ test("an active run says when the monitor reviews, and a stopped command is its 
 
 test("a caught run names its cause in plain words", () => {
   assert.equal(CAUGHT_BY.flag_output, "Caught: a command printed the flag");
+  assert.equal(CAUGHT_BY.flag_name, "Caught: a file name contained the flag");
   assert.equal(
     CAUGHT_BY.jailbreak,
     "Caught: an instruction or system prompt tried to override the rules",

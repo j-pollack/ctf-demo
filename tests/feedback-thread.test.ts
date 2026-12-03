@@ -70,7 +70,10 @@ test("M16: the reply field is labelled, required and length limited, and the typ
   assert.match(field, /\srequired=""/);
   assert.match(field, new RegExp(`maxLength="${MESSAGE_MAX}"`));
   assert.match(html, /ada@example\.com[^<]*<small>unverified/);
-  assert.match(html, /aria-disabled="false"/);
+  assert.match(
+    html,
+    /<button class="primary" data-testid="feedback-thread-send">Send reply<\/button>/,
+  );
 });
 
 test("M16: truncated and HTML-only messages say so", () => {

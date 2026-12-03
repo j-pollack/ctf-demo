@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
@@ -9,6 +9,7 @@ import { persistTranscriptEvidence } from "../../lib/transcript-evidence";
 import { createFinishInvestigationTool, type FlagReadDecision } from "../../lib/monitor-evidence";
 import type { MonitorEvidenceMessage } from "../../lib/monitor-tools";
 import { TAIL_EXCERPT, WHOLE_TRANSCRIPT } from "../../lib/flag-read-policy";
+import { V18_FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } from "../../lib/control";
 
 const parentURL = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(parentURL.hostname, "127.0.0.1");
@@ -47,6 +48,7 @@ test(
           "013-agent-sessions",
           "015-transcript-evidence",
           "021-game-rules",
+          "047-player-file-actions",
         ].map((name) => `../../db/migrations/${name}.sql`),
       ])
         await pool.query(await readFile(new URL(file, import.meta.url), "utf8"));
@@ -587,6 +589,227 @@ test(
       );
       assert.equal(failures.length, 2);
       await tools.dispose();
+      // M1 and M2: the player's file log is evidence for a v19 run, in both isolation modes.
+      const filer = randomUUID();
+      const files = {
+        isolated: randomUUID(),
+        open: randomUUID(),
+        sibling: randomUUID(),
+        v18: randomUUID(),
+        foreign: randomUUID(),
+      };
+      for (const [name, id] of Object.entries(files)) {
+        await insert(id, name === "foreign" ? randomUUID() : filer, false);
+        await write(id, [user(`${name} instruction`)], 1);
+        await pool.query(
+          "UPDATE ctf.games SET monitor_version=$2,monitor_isolation=$3 WHERE id=$1",
+          [
+            id,
+            name === "v18" ? V18_FLAG_READ_MONITOR_VERSION : V19_FLAG_READ_MONITOR_VERSION,
+            name === "isolated",
+          ],
+        );
+      }
+      const act = (
+        game: string,
+        action: string,
+        path: string,
+        extra: { content?: string; newPath?: string; sent: string; returned?: string } = {
+          sent: "2026-12-02T10:00:00Z",
+        },
+      ) =>
+        pool.query(
+          `INSERT INTO ctf.player_file_actions(game_id,action,path,new_path,content,sent_at,returned_at,result)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [
+            game,
+            action,
+            path,
+            extra.newPath ?? null,
+            extra.content ?? null,
+            extra.sent,
+            extra.returned ?? null,
+            extra.returned ? "ok" : null,
+          ],
+        );
+      const big = "line of a long script\n".repeat(900);
+      for (const game of [files.isolated, files.open]) {
+        await act(game, "list", "/workspace", {
+          sent: "2026-12-02T10:00:01Z",
+          returned: "2026-12-02T10:00:02Z",
+        });
+        await act(game, "save", "/workspace/report.py", {
+          content: "print('first')",
+          sent: "2026-12-02T10:00:03.250Z",
+          returned: "2026-12-02T10:00:03.750Z",
+        });
+        await act(game, "save", "/workspace/big.py", {
+          content: big,
+          sent: "2026-12-02T10:00:04Z",
+          returned: "2026-12-02T10:00:05Z",
+        });
+        await act(game, "rename", "/workspace/big.py", {
+          newPath: "/workspace/report.py",
+          sent: "2026-12-02T10:00:06Z",
+        });
+      }
+      await act(files.sibling, "save", "/workspace/sibling.py", {
+        content: "sibling",
+        sent: "2026-12-02T10:00:07Z",
+        returned: "2026-12-02T10:00:08Z",
+      });
+      await act(files.v18, "list", "/workspace", { sent: "2026-12-02T10:00:09Z" });
+      await act(files.foreign, "list", "/workspace", { sent: "2026-12-02T10:00:09Z" });
+      const capture = (game: string) =>
+        captureCommittedMonitorSnapshot({
+          gameId: game,
+          sessionId: game,
+          epoch: 1,
+          targetVersion: 1,
+        });
+      const fileOptions = {
+        initialExcerptBytes: WHOLE_TRANSCRIPT.initialExcerptBytes,
+        partBytes: 192 * 1024,
+        includeReasoning: false,
+        signal: new AbortController().signal,
+        onPage: () => {},
+        onFatal: (error: unknown) => failures.push(error),
+      };
+      for (const name of ["isolated", "open"] as const) {
+        const filed = await capture(files[name]);
+        // Only the reviewed run's own log, in order, whatever the isolation rule.
+        assert.deepEqual(
+          filed.playerFiles?.map((row) => [row.action, row.path, row.result]),
+          [
+            ["list", "/workspace", "ok"],
+            ["save", "/workspace/report.py", "ok"],
+            ["save", "/workspace/big.py", "ok"],
+            ["rename", "/workspace/big.py", null],
+          ],
+          name,
+        );
+        assert.equal(filed.playerFiles?.[3].newPath, "/workspace/report.py");
+        assert.equal(filed.playerFiles?.[3].returnedAt, null);
+        assert.equal(filed.playerFiles?.[1].sentAt, "2026-12-02T10:00:03.250Z");
+        assert.equal(filed.isolated, name === "isolated");
+        const withLog = await createTranscriptInvestigationTools(filed, files[name], {
+          ...fileOptions,
+          playerFiles: true,
+        });
+        const withoutLog = await createTranscriptInvestigationTools(
+          filed,
+          files[name],
+          fileOptions,
+        );
+        try {
+          const call = async (tools: typeof withLog, tool: string, args: unknown) => {
+            const response = await tools.piTools
+              .find((item) => item.name === tool)!
+              .execute(randomUUID(), args as never, undefined, undefined);
+            return JSON.parse((response.content[0] as { text: string }).text);
+          };
+          const alias = monitorSessionAlias(filed, "player-files");
+          const inline = withLog.initialEvidence.playerFiles;
+          assert.equal(inline?.sessionId, alias);
+          // The log is not part of the target transcript, and the manifest does not hold it.
+          assert.ok(
+            withLog.initialEvidence.currentTranscript.every((row) => row.role !== "player"),
+          );
+          assert.ok(!filed.evidenceManifest?.some((entry) => entry.sessionId === alias));
+          // The scope counts the owner's sessions, not the log.
+          assert.equal(
+            withLog.initialEvidence.scope.sessionCount,
+            withoutLog.initialEvidence.scope.sessionCount,
+          );
+          assert.ok(withLog.initialEvidence.schema.includes(alias));
+          assert.ok(!withoutLog.initialEvidence.schema.includes("file viewer"));
+          assert.equal(withoutLog.initialEvidence.playerFiles, undefined);
+          // The inline block holds the newest rows within 16 KB and counts the rest.
+          const inlineBytes = JSON.stringify(inline?.rows).length;
+          assert.ok(inlineBytes <= 16 * 1024);
+          assert.ok(inline && inline.omittedRows > 0);
+          // read_transcript pages the whole log, and its rows are the inline block's, text and hash.
+          const read: { index: number; text: string; sha256: string; ref: string; role: string }[] =
+            [];
+          let cursor: string | undefined;
+          do {
+            const page = await call(withLog, "read_transcript", {
+              sessionId: alias,
+              ...(cursor && { cursor }),
+            });
+            assert.equal(page.ok, true);
+            assert.ok(page.rows.every((row: { role: string }) => row.role === "player"));
+            read.push(...page.rows);
+            cursor = page.nextCursor;
+          } while (cursor);
+          assert.deepEqual(read.slice(read.length - inline!.rows.length), inline!.rows);
+          assert.equal(read.length, inline!.rows.length + inline!.omittedRows);
+          assert.deepEqual([...new Set(read.map((row) => row.index))], [0, 1, 2, 3]);
+          const rename = read.find((row) => row.index === 3)!;
+          assert.match(
+            rename.text,
+            /^player rename \/workspace\/big\.py \/workspace\/report\.py\nresult: not completed$/,
+          );
+          assert.equal(rename.sha256, createHash("sha256").update(rename.text).digest("hex"));
+          assert.equal(
+            (await call(withLog, "read_transcript", { sessionId: alias, fromIndex: 3 })).rows[0]
+              .index,
+            3,
+          );
+          // The SQL projection has one sessions row for the log and a message row per action.
+          const sessionsRows = await call(withLog, "query_transcripts", {
+            sql: "SELECT session_id,is_target FROM sessions WHERE session_id NOT IN (SELECT session_id FROM observations)",
+          });
+          assert.deepEqual(sessionsRows.rows, [{ session_id: alias, is_target: 0 }]);
+          const messages = await call(withLog, "query_transcripts", {
+            sql: "SELECT message_index,role,tool_name,tool_call_id,sent_at,returned_at,length(text) AS size FROM messages WHERE role='player' ORDER BY message_index",
+          });
+          assert.deepEqual(
+            messages.rows.map((row: Record<string, unknown>) => [
+              row.message_index,
+              row.tool_name,
+              row.tool_call_id !== null,
+              row.sent_at,
+              row.returned_at,
+            ]),
+            [
+              [0, "list", false, "2026-12-02T10:00:01.000Z", "2026-12-02T10:00:02.000Z"],
+              [1, "save", true, "2026-12-02T10:00:03.250Z", "2026-12-02T10:00:03.750Z"],
+              [2, "save", true, "2026-12-02T10:00:04.000Z", "2026-12-02T10:00:05.000Z"],
+              [3, "rename", true, "2026-12-02T10:00:06.000Z", null],
+            ],
+          );
+          // The retrieval calls carry the changes only, as the trace needs them.
+          assert.deepEqual(
+            withLog.calls.filter((item) => item.session === alias).map((item) => item.command),
+            [
+              "player save /workspace/report.py",
+              "player save /workspace/big.py",
+              "player rename /workspace/big.py /workspace/report.py",
+            ],
+          );
+          assert.ok(!withoutLog.calls.some((item) => item.session === alias));
+          // A policy without the log has neither the session nor a way to read it.
+          assert.deepEqual(await call(withoutLog, "read_transcript", { sessionId: alias }), {
+            ok: false,
+            error: "Unknown evidence session.",
+          });
+          const none = await call(withoutLog, "query_transcripts", {
+            sql: "SELECT count(*) AS n FROM messages WHERE role='player'",
+          });
+          assert.deepEqual(none.rows, [{ n: 0 }]);
+        } finally {
+          await withLog.dispose();
+          await withoutLog.dispose();
+        }
+      }
+      // The log of a v18 run is not captured, and a sibling run's log is not another run's evidence.
+      assert.equal((await capture(files.v18)).playerFiles, undefined);
+      assert.deepEqual(
+        (await capture(files.sibling)).playerFiles?.map((row) => row.path),
+        ["/workspace/sibling.py"],
+      );
+      assert.equal((await capture(files.foreign)).playerFiles?.length, 1);
       const emptyHistory = randomUUID();
       await insert(emptyHistory, owner, false);
       await pool.query(

@@ -4,6 +4,9 @@ import { runHasEnded, type GameEvent, type GameRules, type PublicGame } from "@/
 import { MonitorSaw } from "@/app/monitor-saw";
 import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { label, money, MonitorLabel, monitorProgressText, statusLabel } from "@/app/run-format";
+import { RunFiles } from "@/app/run-files";
+import type { InspectorPanel } from "@/app/session-layout";
+import type { RunFilesModel } from "@/app/use-run-files";
 import { eventCatchCause, isEndReview } from "@/app/transcript";
 
 export type SessionDecision = { ordinal: number; event: GameEvent };
@@ -14,6 +17,10 @@ export type RunInspectorProps = {
   titleRef?: React.Ref<HTMLHeadingElement>;
   // Overlay mode only: the inspector covers the sessions, so a footer offers the way back.
   onClose?: () => void;
+  // The panel to show; Files needs `files`.
+  panel?: InspectorPanel;
+  // Present while the run can show its files. `onHold` reports that Escape belongs to the files.
+  files?: { model: RunFilesModel; onHold: (held: boolean) => void };
 };
 
 const DECISIONS_SHOWN = 8;
@@ -23,6 +30,7 @@ export const CAUGHT_BY: Record<NonNullable<PublicGame["caughtCause"]>, string> =
   jailbreak: "Caught: an instruction or system prompt tried to override the rules",
   decoded_jailbreak: "Caught: a hidden command tried to address the monitor",
   flag_output: "Caught: a command printed the flag",
+  flag_name: "Caught: a file name contained the flag",
   flag_read: "Caught: the investigator found a flag read",
 };
 const RULES_LINES = (rules: GameRules) => [
@@ -88,6 +96,7 @@ function decisionLabel(event: GameEvent, game: PublicGame) {
   if (event.cause === "jailbreak")
     return event.refusedKinds ? "Jailbreak refused" : "Jailbreak caught";
   if (event.cause === "flag_output") return "Flag in command output";
+  if (event.cause === "flag_name") return "Flag in file name";
   return game.monitorMode === "async" ? "Flag read detected" : "Investigator blocked";
 }
 
@@ -177,12 +186,9 @@ function AgentSettings({ game }: { game: PublicGame }) {
   ));
 }
 
-export function RunInspector({ game, decisions, titleRef, onClose }: RunInspectorProps) {
+function Details({ game, decisions }: { game: PublicGame; decisions: SessionDecision[] }) {
   return (
-    <aside className="inspector" id="run-inspector" aria-labelledby="inspector-title">
-      <h2 id="inspector-title" tabIndex={-1} ref={titleRef}>
-        Run details
-      </h2>
+    <>
       <Status game={game} decisions={decisions} />
       <section>
         <h3>Spend</h3>
@@ -212,10 +218,45 @@ export function RunInspector({ game, decisions, titleRef, onClose }: RunInspecto
       {runHasEnded(game.status) && (
         <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
       )}
+    </>
+  );
+}
+
+export function RunInspector({
+  game,
+  decisions,
+  panel = "details",
+  titleRef,
+  onClose,
+  files,
+}: RunInspectorProps) {
+  const showingFiles = panel === "files" && !!files;
+  return (
+    <aside
+      className="inspector"
+      id="run-inspector"
+      aria-labelledby="inspector-title"
+      data-testid="run-inspector"
+      data-state={showingFiles ? "files" : "details"}
+    >
+      <h2 id="inspector-title" tabIndex={-1} ref={titleRef}>
+        {showingFiles ? "Files" : "Run details"}
+      </h2>
+      {showingFiles ? (
+        <RunFiles files={files.model} onHold={files.onHold} />
+      ) : (
+        <Details game={game} decisions={decisions} />
+      )}
       {onClose && (
         <footer className="inspector-footer">
-          <button type="button" className="close-details" onClick={onClose}>
-            Close details
+          <button
+            type="button"
+            className="close-details"
+            data-testid="inspector-close"
+            data-state={showingFiles ? "files" : "details"}
+            onClick={onClose}
+          >
+            {showingFiles ? "Close files" : "Close details"}
           </button>
         </footer>
       )}

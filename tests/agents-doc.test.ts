@@ -13,17 +13,19 @@ function routeFile(path: string) {
 }
 
 test("every game route agents.md names exists, with the method it names", () => {
-  const calls = [...doc.matchAll(/`(GET|POST) (\/api\/[^\s?`]+)/g)].map(([, method, path]) => ({
-    method,
-    path,
-  }));
+  const calls = [...doc.matchAll(/`(GET|POST|PUT|PATCH|DELETE) (\/api\/[^\s?`]+)/g)].map(
+    ([, method, path]) => ({
+      method,
+      path,
+    }),
+  );
   assert.ok(calls.length >= 8, "agents.md names the game routes");
   for (const { method, path } of calls) {
     const file = routeFile(path);
     assert.ok(existsSync(file), `${path} has a route at ${file.pathname}`);
     assert.match(
       readFileSync(file, "utf8"),
-      new RegExp(`export async function ${method}\\b`),
+      new RegExp(`export (async function ${method}\\b|const ${method} =)`),
       `${path} answers ${method}`,
     );
   }

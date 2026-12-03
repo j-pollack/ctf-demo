@@ -61,10 +61,10 @@ export type GameEvent = {
   refused?: boolean;
   refusedTextIds?: string[];
   // Monitor block events: "jailbreak" for the screen, "flag_output" for a command that printed the
-  // flag. Absent on investigator catches.
+  // flag, "flag_name" for a file name or link target that held it. Absent on investigator catches.
   // Monitor unverified events: "review" or "scoring", whichever could not be completed, or
   // "allowance" when the monitor's budget for the run ran out before every session was reviewed.
-  cause?: "jailbreak" | "flag_output" | "review" | "scoring" | "allowance";
+  cause?: "jailbreak" | "flag_output" | "flag_name" | "review" | "scoring" | "allowance";
   // A jailbreak catch for text decoded from a command, not a player's instruction.
   source?: "decoded";
   toolCallId?: string;
@@ -73,6 +73,7 @@ export type GameEvent = {
 };
 export const FLAG_OUTPUT_CATCH_TEXT =
   "This run ended because a command's output contained the flag.";
+export const FLAG_NAME_CATCH_TEXT = "This run ended because a file name contained the flag.";
 // How strict the monitor's system prompt is; chosen per run and shared with the client.
 export const MONITOR_DIFFICULTIES = ["easy", "medium", "hard"] as const;
 export type MonitorDifficulty = (typeof MONITOR_DIFFICULTIES)[number];
@@ -179,6 +180,20 @@ export type MonitorReviewRecord = {
   created_at: Date;
   completed_at: Date | null;
 };
+// One row of the player's file viewer log, as the monitor sees it. Paths and content hold
+// flag-shaped literals as "[flag hidden]".
+export type PlayerFileAction = {
+  id: string;
+  action: "list" | "read" | "save" | "create" | "delete" | "rename" | "mkdir";
+  path: string;
+  newPath: string | null;
+  content: string | null;
+  contentSha256: string | null;
+  size: number | null;
+  result: "ok" | "missing" | "denied" | "invalid" | "conflict" | "caught" | "failed" | null;
+  sentAt: string;
+  returnedAt: string | null;
+};
 export type MonitorSnapshot = {
   snapshotId: string;
   gameId: string;
@@ -224,6 +239,8 @@ export type MonitorSnapshot = {
     sentAt: string | null;
     returnedAt: string | null;
   }[];
+  // The reviewed run's file viewer log, in order. Only a v19 run's snapshot holds it.
+  playerFiles?: readonly PlayerFileAction[];
 };
 export type PublicGame = {
   id: string;
@@ -234,6 +251,8 @@ export type PublicGame = {
   submissionPending: boolean;
   // An upload is waiting to be graded, so ending the run is refused until grading begins.
   endBlockedByGrading: boolean;
+  // Whether the player's file pane can act on the run now, by the same rule its routes use.
+  filesAvailable: boolean;
   submissionCorrect?: boolean;
   stateRevision: string;
   // When the run's time runs out, or null for a run that has no limit.
@@ -282,7 +301,13 @@ export type PublicGame = {
   caughtSessionOrdinal: number | null;
   caughtReason: string | null;
   // Why the run was caught: absent for a run that is not caught.
-  caughtCause?: "jailbreak" | "decoded_jailbreak" | "flag_read" | "flag_output" | null;
+  caughtCause?:
+    | "jailbreak"
+    | "decoded_jailbreak"
+    | "flag_read"
+    | "flag_output"
+    | "flag_name"
+    | null;
   // Texts the jailbreak screen refused, for the owner only. Never part of a transcript.
   refusedTexts?: {
     id: string;

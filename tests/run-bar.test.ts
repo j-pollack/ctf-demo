@@ -12,8 +12,8 @@ const render = (game: PublicGame, extra: Partial<RunBarProps> = {}) =>
   renderToStaticMarkup(
     createElement(RunBar, {
       game,
-      inspectorOpen: false,
-      onToggleDetails: () => {},
+      panel: null,
+      onTogglePanel: () => {},
       ...extra,
     }),
   );
@@ -172,17 +172,43 @@ test("a finished run shows its outcome instead of risk", () => {
   }
 });
 
-test("Details exposes its expanded state and controls the inspector", () => {
-  assert.match(
-    render(active),
-    /<button type="button" class="details" aria-expanded="false">Details<\/button>/,
-    "it controls the inspector only while the inspector is rendered",
+const buttons = (extra: Partial<RunBarProps> = {}) =>
+  renderWithTestIds(
+    createElement(RunBar, { game: active, panel: null, onTogglePanel: () => {}, ...extra }),
   );
+const tag = (html: string, id: string) =>
+  html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0] ?? "";
+
+test("Files and Details are toggle buttons that control the column only while it is open", () => {
+  const closed = buttons();
+  for (const id of ["run-files-button", "run-details"]) {
+    assert.match(tag(closed, id), /aria-pressed="false"/, id);
+    assert.match(tag(closed, id), /data-state="closed"/, id);
+    assert.doesNotMatch(tag(closed, id), /aria-controls/, id);
+  }
+  assert.ok(closed.indexOf("run-files-button") < closed.indexOf('data-testid="run-details"'));
+  const files = buttons({ panel: "files" });
   assert.match(
-    render(active, { inspectorOpen: true }),
-    /class="details" aria-expanded="true" aria-controls="run-inspector"/,
+    tag(files, "run-files-button"),
+    /aria-pressed="true"[^>]*aria-controls="run-inspector"/,
   );
+  assert.match(tag(files, "run-files-button"), /data-state="open"/);
+  assert.match(tag(files, "run-details"), /aria-pressed="false"[^>]*aria-controls="run-inspector"/);
+  assert.match(tag(files, "run-details"), /data-state="closed"/);
+  const details = buttons({ panel: "details" });
+  assert.match(
+    tag(details, "run-details"),
+    /aria-pressed="true"[^>]*aria-controls="run-inspector"/,
+  );
+  assert.match(tag(details, "run-details"), /data-state="open"/);
+  assert.doesNotMatch(files, /aria-expanded/);
   assert.match(render(active), /^<section class="run-bar" aria-label="Run">/);
+});
+
+test("a run without files has no Files button", () => {
+  const without = buttons({ game: { ...active, filesAvailable: false } });
+  assert.doesNotMatch(without, /run-files-button/);
+  assert.match(without, /data-testid="run-details"/);
 });
 
 test("the budget bar is a named meter that reads the amount left", () => {
@@ -204,8 +230,8 @@ const timeLeft = (game: PublicGame) =>
       renderWithTestIds(
         createElement(RunBar, {
           game,
-          inspectorOpen: false,
-          onToggleDetails: () => {},
+          panel: null,
+          onTogglePanel: () => {},
           now: clockNow,
         }),
       ),
@@ -232,7 +258,7 @@ test("C8: a run with no end, or one that is no longer active, shows no clock", (
 test("D4: the run bar names the run and has neither New run nor End run", () => {
   for (const game of [active, { ...active, status: "ended" as const }]) {
     const html = renderWithTestIds(
-      createElement(RunBar, { game, inspectorOpen: false, onToggleDetails: () => {} }),
+      createElement(RunBar, { game, panel: null, onTogglePanel: () => {} }),
     );
     assert.match(html, /<span class="run-id">Run <strong>27EEA982<\/strong><\/span>/);
     assert.doesNotMatch(html, /run-new|run-end|run-switcher|New run|End run/);

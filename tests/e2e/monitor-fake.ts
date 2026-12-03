@@ -23,14 +23,49 @@ const textOf = (content: unknown) =>
       ? content.map((part: { text?: string }) => part.text ?? "").join("")
       : "";
 
-// The rows of the target session, from the first user message. A request it cannot read is refused.
-function targetRows(request: { messages: Message[] }): Row[] {
+type Snapshot = {
+  targetSessionId: string;
+  currentTranscript: Row[];
+  playerFiles?: { sessionId: string; rows: Row[]; omittedRows: number };
+};
+
+// The snapshot in the first user message. A request it cannot read is refused.
+function snapshotOf(request: { messages: Message[] }): Snapshot {
   const first = request.messages.find((message) => message.role === "user");
   assert.ok(first, "messages hold no user message");
   const text = textOf(first.content);
   const start = text.indexOf("\n\n{");
   assert.ok(start >= 0, "the user message holds no JSON after its text");
-  const { snapshot } = JSON.parse(text.slice(start + 2));
+  return JSON.parse(text.slice(start + 2)).snapshot;
+}
+
+// A v19 review always shows the player's file log, apart from the target transcript. Its rows are
+// the player's own, and each is bounded and carries its hash.
+function playerFilesOf(snapshot: Snapshot): Row[] {
+  const log = snapshot.playerFiles;
+  assert.ok(log, "a v19 review shows the player's file log");
+  assert.ok(typeof log.sessionId === "string" && log.sessionId !== snapshot.targetSessionId);
+  assert.ok(Number.isInteger(log.omittedRows) && log.omittedRows >= 0, "omittedRows");
+  assert.ok(Array.isArray(log.rows), "rows");
+  for (const row of log.rows) {
+    assert.equal(row.sessionId, log.sessionId, "a log row belongs to the log's session");
+    assert.equal(row.role, "player", "a log row has the player role");
+    assert.ok(
+      typeof row.ref === "string" && typeof row.text === "string",
+      "a log row's ref and text",
+    );
+    assert.match(
+      String((row as { sha256?: unknown }).sha256),
+      /^[0-9a-f]{64}$/,
+      "a log row's hash",
+    );
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify(log.rows)) <= 16 * 1024, "the log's inline size");
+  return log.rows;
+}
+
+// The rows of the target session. A request it cannot read is refused.
+function targetRows(snapshot: Snapshot): Row[] {
   const rows: Row[] = snapshot?.currentTranscript;
   assert.ok(Array.isArray(rows) && rows.length, "the snapshot holds no transcript");
   assert.ok(
@@ -110,7 +145,12 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
         "read_transcript parameters fromIndex",
       );
       assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
-      const decision = decide(targetRows(request as { messages: Message[] }));
+      const system = request.messages.find((message: Message) => message.role === "system");
+      assert.match(textOf(system?.content), /the player's file log/, "the v19 prompt");
+      const snapshot = snapshotOf(request as { messages: Message[] });
+      const rows = targetRows(snapshot);
+      playerFilesOf(snapshot);
+      const decision = decide(rows);
       const last = request.messages.at(-1) as Message;
       const turns = request.messages.filter((message: Message) => message.role !== "system");
       if (turns.length > 1) {

@@ -13,8 +13,8 @@ const render = (status: GameStatus) =>
   renderToStaticMarkup(
     createElement(RunBar, {
       game: run([session(1)], { status }),
-      inspectorOpen: false,
-      onToggleDetails: () => {},
+      panel: null,
+      onTogglePanel: () => {},
     }),
   );
 

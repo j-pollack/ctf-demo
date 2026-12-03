@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { DialogTitle, RunDialog } from "@/app/run-dialog";
 import { PENDING_SESSION } from "@/app/session-layout";
 import { MESSAGE_MAX } from "@/lib/feedback-limits";
+import { Button } from "@/app/button";
 
 export type ReportKind = "bug" | "monitor" | "other";
 
@@ -80,14 +81,15 @@ export function ReportForm({ gameId, focusedId }: { gameId: string; focusedId: s
       <p id="report-error" role="alert" className="field-error">
         {error}
       </p>
-      <button
+      <Button
         className="primary"
-        aria-disabled={busy}
-        aria-busy={busy || undefined}
+        busy={busy}
+        busyLabel="Sending…"
+        keepFocus
         data-testid="report-submit"
       >
-        {busy ? "Sending…" : "Send"}
-      </button>
+        Send
+      </Button>
       <p
         role="status"
         className="saved"

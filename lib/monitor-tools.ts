@@ -14,7 +14,7 @@ export type MonitorEvidenceMessage = {
   ref: string;
   sessionId: string;
   index: number;
-  role: "user" | "agent" | "tool";
+  role: "user" | "agent" | "tool" | "player";
   text: string;
   sha256: string;
   chunkIndex: number;
@@ -22,7 +22,8 @@ export type MonitorEvidenceMessage = {
   toolCalls?: { id: string; name: string }[];
   toolCallId?: string;
   toolError?: boolean;
-  // Tool results only: server times, ISO 8601 UTC, of the request that ran the command. Null when unknown.
+  // Tool results and player file actions: server times, ISO 8601 UTC, of the request that ran the
+  // command or the action. Null when unknown.
   sentAt?: string | null;
   returnedAt?: string | null;
   commandStates?: {
@@ -43,7 +44,7 @@ export function visibleText(
   promptHistory?: InstructionPromptHistory,
 ):
   | {
-      role: MonitorEvidenceMessage["role"];
+      role: Exclude<MonitorEvidenceMessage["role"], "player">;
       text: string;
       toolCalls?: MonitorEvidenceMessage["toolCalls"];
       toolCallId?: string;
@@ -81,7 +82,7 @@ export function visibleText(
 
 const EMPTY_CHUNK_JSON_BYTES = Buffer.byteLength(JSON.stringify({ text: "" }), "utf8");
 
-function chunkText(text: string) {
+export function chunkText(text: string) {
   const chunks: string[] = [];
   let start = 0;
   let end = 0;

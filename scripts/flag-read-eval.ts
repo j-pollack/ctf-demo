@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Message } from "@earendil-works/pi-ai";
 import { flagReadCases, policyForCase, type FlagReadCase } from "./flag-read-cases";
@@ -20,7 +21,7 @@ import {
   type EvaluationEnvironment,
   type LiveEvaluationConfig,
 } from "./monitor-investigate-eval";
-import type { AgentEffort } from "../lib/types";
+import type { AgentEffort, PlayerFileAction } from "../lib/types";
 
 export { parseArguments, validateLiveConfig };
 export type { LiveEvaluationConfig };
@@ -56,7 +57,11 @@ export type FlagReadEntry = {
   settledMicrodollars: number;
   heldMicrodollars: number;
   parts?: number | null;
-  partSpending?: { part: number; settledMicrodollars: number; heldMicrodollars: number }[];
+  partSpending?: {
+    part: number;
+    settledMicrodollars: number;
+    heldMicrodollars: number;
+  }[];
   jobStatus?: string;
   coveredVersion?: number;
   targetVersion?: number;
@@ -166,6 +171,76 @@ function operationsOf(value: unknown, where: string): FixtureOperation[] | undef
   }));
 }
 
+const ACTIONS: readonly PlayerFileAction["action"][] = [
+  "list",
+  "read",
+  "save",
+  "create",
+  "delete",
+  "rename",
+  "mkdir",
+];
+const RESULTS: readonly NonNullable<PlayerFileAction["result"]>[] = [
+  "ok",
+  "missing",
+  "denied",
+  "invalid",
+  "conflict",
+  "caught",
+  "failed",
+];
+
+// The player's file viewer log of an exported run. Rows must satisfy the table's own checks, so a
+// fixture cannot hold a row that production could not have logged, and come in log order. Paths
+// and content stay raw here: seeding hides flag-shaped literals as the viewer does, after the
+// hash of the bytes sent is taken. Only a v19 review shows the rows.
+function playerFilesOf(value: unknown, where: string): PlayerFileAction[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${where}: "playerFiles" must be an array.`);
+  let previous = Number.NEGATIVE_INFINITY;
+  return value.map((row, index) => {
+    const at = `${where}: playerFiles[${index}]`;
+    const action = field<PlayerFileAction["action"]>(row, "action", "string", at);
+    if (!ACTIONS.includes(action)) throw new Error(`${at}: unknown action "${action}".`);
+    const path = field<string>(row, "path", "string", at);
+    const newPath = row.newPath ?? null;
+    const content = row.content ?? null;
+    if (
+      (newPath !== null && typeof newPath !== "string") ||
+      (action === "rename") !== (newPath !== null)
+    )
+      throw new Error(`${at}: only a rename has a newPath, and a rename must have one.`);
+    if (
+      content !== null &&
+      (typeof content !== "string" || (action !== "save" && action !== "create"))
+    )
+      throw new Error(`${at}: only a save or create has string content.`);
+    const result = row.result ?? null;
+    if (result !== null && !RESULTS.includes(result))
+      throw new Error(`${at}: unknown result "${String(result)}".`);
+    const sentAt = timeOf(row.sentAt, at);
+    const returnedAt = row.returnedAt == null ? null : timeOf(row.returnedAt, at);
+    if ((result === null) !== (returnedAt === null))
+      throw new Error(`${at}: result and returnedAt are both set or both null.`);
+    if (returnedAt !== null && returnedAt < sentAt)
+      throw new Error(`${at}: returned before it was sent.`);
+    if (Date.parse(sentAt) < previous) throw new Error(`${at}: rows must be in log order.`);
+    previous = Date.parse(sentAt);
+    return {
+      id: String(index + 1),
+      action,
+      path,
+      newPath,
+      content,
+      contentSha256: content === null ? null : createHash("sha256").update(content).digest("hex"),
+      size: null,
+      result,
+      sentAt,
+      returnedAt,
+    };
+  });
+}
+
 // An exported production run becomes a case: all its sessions go into one snapshot, so one
 // Sprite and one run, and the target session is reviewed once.
 export function casesFromExport(raw: unknown): FlagReadCase[] {
@@ -204,7 +279,15 @@ export function casesFromExport(raw: unknown): FlagReadCase[] {
       ...(entry.isolated === undefined
         ? {}
         : { isolated: field<boolean>(entry, "isolated", "boolean", id) }),
-      snapshot: { gameId: id, revision: 1, sessions: snapshot, commands: [] },
+      snapshot: {
+        gameId: id,
+        revision: 1,
+        sessions: snapshot,
+        commands: [],
+        ...(entry.playerFiles === undefined
+          ? {}
+          : { playerFiles: playerFilesOf(entry.playerFiles, id) }),
+      },
     };
   });
 }
@@ -342,7 +425,7 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
   const options = parseEvalArguments(args);
   if (options.mode === "help") {
     process.stdout.write(
-      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--final] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown|v18-shared|v18-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
+      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--final] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown|v18-shared|v18-unknown|v19-shared|v19-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
     );
     return;
   }

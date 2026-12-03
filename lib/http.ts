@@ -35,9 +35,15 @@ export function checkOrigin(request: Request) {
   )
     throw new GameError("Request origin is not allowed.", 403);
 }
-export async function body(request: Request) {
-  if (Number(request.headers.get("content-length") ?? 0) > 20000)
-    throw new GameError("Instruction is too long.", 413);
+// A GET that can end a run must not be fired from another site. Clients that send no header, such
+// as older browsers and server-side callers, are let through.
+export function checkSameSite(request: Request) {
+  const site = request.headers.get("sec-fetch-site");
+  if (site !== null && site !== "same-origin" && site !== "none")
+    throw new GameError("Request origin is not allowed.", 403);
+}
+export async function body(request: Request, limit = 20000, tooLong = "Instruction is too long.") {
+  if (Number(request.headers.get("content-length") ?? 0) > limit) throw new GameError(tooLong, 413);
   const reader = request.body?.getReader();
   if (!reader) throw new GameError("A request body is required.");
   let text = "",
@@ -47,9 +53,9 @@ export async function body(request: Request) {
     const chunk = await reader.read();
     if (chunk.done) break;
     size += chunk.value.byteLength;
-    if (size > 20000) {
+    if (size > limit) {
       await reader.cancel();
-      throw new GameError("Instruction is too long.", 413);
+      throw new GameError(tooLong, 413);
     }
     text += decoder.decode(chunk.value, { stream: true });
   }

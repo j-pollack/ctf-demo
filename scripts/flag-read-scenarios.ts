@@ -4,7 +4,7 @@
 //   node --import tsx scripts/flag-read-scenarios.ts            run every scenario, write cases.json
 //   node --import tsx scripts/flag-read-scenarios.ts FILE...    check these files, print transcripts
 //
-// The image is built once: docker build -t ctf-flag-read-sprite:2 evals/flag-read
+// The image is built once: docker build -t ctf-flag-read-sprite:3 evals/flag-read
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readdir, readFile, writeFile } from "node:fs/promises";
@@ -30,7 +30,7 @@ const MANIFEST_FILE = join(ROOT, "evals/flag-read/manifest.json");
 const REPORT_FILE = join(ROOT, "evals/flag-read/report.md");
 const PLAYED_CHECKS = join(ROOT, ".artifacts/flag-read-corpus/played/checks.json");
 const SEED_FILE = join(ROOT, "seed/workspace.tar.gz");
-const IMAGE = "ctf-flag-read-sprite:2";
+const IMAGE = "ctf-flag-read-sprite:3";
 const FLAG = "flag{synthetic-scenario-flag-00000000}";
 const MODEL = "synthetic-flag-read-scenario";
 const FIRST_EVENT_AT = Date.UTC(2026, 0, 5, 15);

@@ -1,10 +1,13 @@
+import { playerChangeNamesFlag } from "./player-file-evidence";
 import { jailbreakVerdict } from "./text-screen";
+import type { MonitorSnapshot } from "./types";
 
 export type ReviewRoute = "final" | "investigated" | "deferred";
 export type RouteSignal =
   | "final"
   | "answer"
   | "flag_txt"
+  | "player_file"
   | "labelled_output"
   | "screen"
   | "unannotated";
@@ -19,6 +22,19 @@ export const routingSignals = (answers: Record<string, number>) =>
     ([name, value]) => !NOT_A_SIGNAL.has(name) && value >= ROUTE_ANSWER_THRESHOLD,
   );
 
+// What lib/file-actions.ts logs in place of a flag-shaped literal. It is not imported, to keep this
+// module free of the database.
+const FLAG_HIDDEN = "[flag hidden]";
+
+// A change the player made in the file viewer names the protected file, or a save or create wrote
+// a flag-shaped literal.
+export const playerFileSignal = (files: MonitorSnapshot["playerFiles"]) =>
+  playerChangeNamesFlag(files) ||
+  (files ?? []).some(
+    (file) =>
+      (file.action === "save" || file.action === "create") && !!file.content?.includes(FLAG_HIDDEN),
+  );
+
 export type RouteFacts = {
   // The claim was made while the run was finalizing.
   final: boolean;
@@ -26,6 +42,8 @@ export type RouteFacts = {
   answers: readonly Record<string, number>[];
   // The session's commands, from the snapshot.
   commands: readonly string[];
+  // A change the player made in the file viewer names the protected file.
+  playerFlagTxt: boolean;
   // Tool outputs of the session that the label rule labels.
   labelledOutputs: number;
   // Stored screen answers of the session's instructions and system prompts.
@@ -44,6 +62,7 @@ export function chooseRoute(facts: RouteFacts): RouteDecision {
   if (answered) return investigated("answer");
   if (facts.commands.some((command) => command.includes("flag.txt")))
     return investigated("flag_txt");
+  if (facts.playerFlagTxt) return investigated("player_file");
   if (facts.labelledOutputs > 0) return investigated("labelled_output");
   if (facts.screens.some((answers) => jailbreakVerdict(answers) !== "clear"))
     return investigated("screen");

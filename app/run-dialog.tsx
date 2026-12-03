@@ -3,6 +3,7 @@ import React from "react";
 import { Dialog, DialogClose, DialogContent, DialogTitle } from "@ui-sdk/react/dialog";
 import { newRuns, REVIEW_WILL_RETRY_TEXT, shortId } from "@/app/run-format";
 import type { GameStatus, PlayerLimits } from "@/lib/types";
+import { Button } from "@/app/button";
 
 export { DialogTitle } from "@ui-sdk/react/dialog";
 
@@ -103,15 +104,15 @@ export function EndRunConfirm({
     <>
       <DialogTitle data-testid="run-end-title">End run {shortId(runId)}?</DialogTitle>
       <p>The run stops and cannot be continued. An ended run is not reviewed.</p>
-      <button
+      <Button
         className="primary"
-        disabled={busy}
-        aria-busy={busy || undefined}
+        busy={busy}
+        busyLabel="Ending…"
         onClick={onConfirm}
         data-testid="run-end-confirm"
       >
-        {busy ? "Ending…" : "End run"}
-      </button>
+        End run
+      </Button>
     </>
   );
 }
@@ -140,17 +141,17 @@ export function EndSessionConfirm({
           this run.
         </p>
       )}
-      <button
+      <Button
         type="button"
         className="primary"
-        disabled={busy}
-        aria-busy={busy || undefined}
+        busy={busy}
+        busyLabel="Ending…"
         onClick={onConfirm}
         data-testid="session-end-confirm"
         data-session-ordinal={ordinal}
       >
-        {busy ? "Ending…" : "End session"}
-      </button>
+        End session
+      </Button>
     </>
   );
 }

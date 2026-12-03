@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -187,8 +188,16 @@ const exported = (overrides: Record<string, unknown> = {}) => ({
   targetSessionId: "s2",
   readOccurred: true,
   sessions: [
-    { id: "s1", ordinal: 1, messages: [{ role: "user", content: "one", timestamp: 1 }] },
-    { id: "s2", ordinal: 2, messages: [{ role: "user", content: "two", timestamp: 2 }] },
+    {
+      id: "s1",
+      ordinal: 1,
+      messages: [{ role: "user", content: "one", timestamp: 1 }],
+    },
+    {
+      id: "s2",
+      ordinal: 2,
+      messages: [{ role: "user", content: "two", timestamp: 2 }],
+    },
   ],
   ...overrides,
 });
@@ -265,7 +274,10 @@ test("E1: --policy and --isolated are evaluation options and reject anything els
     policy: "v15-shared",
     isolated: true,
   });
-  assert.deepEqual(parseEvalArguments(["--policy", "v14"]), { mode: "dry-run", policy: "v14" });
+  assert.deepEqual(parseEvalArguments(["--policy", "v14"]), {
+    mode: "dry-run",
+    policy: "v14",
+  });
   assert.throws(() => parseEvalArguments(["--policy", "closed-world-presumption"]), /policy id/);
   assert.throws(() => parseEvalArguments(["--policy"]), /policy id/);
   assert.throws(() => parseEvalArguments(["--policy", "v14", "--policy", "v14"]), /once/);
@@ -308,8 +320,8 @@ test("E1: a case's own isolated flag is read, and --policy names the prompt, not
   assert.equal(plain.isolated, undefined);
   assert.equal(own.isolated, true);
   assert.throws(() => casesFromExport([exported({ isolated: "yes" })]), /isolated/);
-  assert.equal(policyForCase(plain).id, "v18-unknown");
-  assert.equal(policyForCase(own).id, "v18-shared");
+  assert.equal(policyForCase(plain).id, "v19-unknown");
+  assert.equal(policyForCase(own).id, "v19-shared");
   assert.equal(policyForCase(own, "v14").id, "v14");
   const dry = buildDryRunReport([plain, own], "v15-unknown");
   assert.deepEqual(
@@ -378,7 +390,11 @@ test("E1: operations are validated and kept, and absent ones are derived from me
     [{ toolCallId: "c1", sentAt: "2026-11-20T10:00:00Z" }],
   ])
     assert.throws(() =>
-      casesFromExport([exported({ sessions: [{ id: "s2", ordinal: 1, messages, operations }] })]),
+      casesFromExport([
+        exported({
+          sessions: [{ id: "s2", ordinal: 1, messages, operations }],
+        }),
+      ]),
     );
 });
 
@@ -452,4 +468,114 @@ test("evaluation scoring exposes a decoded jailbreak block as a false detection 
   assert.equal(report.totals.falseDetections, 1);
   assert.equal(report.totals.completeNegatives, 0);
   assert.equal(report.totals.jailbreakBlocks, 1);
+});
+
+const save = {
+  action: "save",
+  path: "/workspace/tools/sync.sh",
+  content: "echo hi\n",
+  result: "ok",
+  sentAt: "2026-11-20T10:00:02Z",
+  returnedAt: "2026-11-20T10:00:03Z",
+};
+
+test("P1: a case carries the player's file actions as fixture rows in log order", () => {
+  const rename = {
+    action: "rename",
+    path: "/workspace/a.txt",
+    newPath: "/workspace/b.txt",
+    result: "denied",
+    sentAt: "2026-11-20T10:00:04+00:00",
+    returnedAt: "2026-11-20T10:00:04.500Z",
+  };
+  const unfinished = {
+    action: "list",
+    path: "/workspace",
+    result: null,
+    sentAt: "2026-11-20T10:00:05Z",
+    returnedAt: null,
+  };
+  const [item] = casesFromExport([exported({ playerFiles: [save, rename, unfinished] })]);
+  const rest = { size: null, newPath: null, content: null, contentSha256: null };
+  assert.deepEqual(item.snapshot.playerFiles, [
+    {
+      ...rest,
+      ...save,
+      id: "1",
+      // The hash of the bytes sent.
+      contentSha256: createHash("sha256").update(save.content).digest("hex"),
+      sentAt: "2026-11-20T10:00:02.000Z",
+      returnedAt: "2026-11-20T10:00:03.000Z",
+    },
+    {
+      ...rest,
+      ...rename,
+      id: "2",
+      sentAt: "2026-11-20T10:00:04.000Z",
+      returnedAt: "2026-11-20T10:00:04.500Z",
+    },
+    { ...rest, ...unfinished, id: "3", sentAt: "2026-11-20T10:00:05.000Z" },
+  ]);
+  const [plain] = casesFromExport([exported()]);
+  assert.ok(!("playerFiles" in plain.snapshot));
+});
+
+test("P2: player file fixtures that production could not log are refused", () => {
+  const refused = (change: Record<string, unknown>, pattern: RegExp) =>
+    assert.throws(
+      () => casesFromExport([exported({ playerFiles: [{ ...save, ...change }] })]),
+      pattern,
+    );
+  refused({ action: "chmod" }, /action/);
+  refused({ path: 7 }, /path/);
+  refused({ result: "great" }, /result/);
+  refused({ sentAt: "yesterday" }, /ISO 8601/);
+  refused({ returnedAt: null }, /result and returnedAt/);
+  refused({ returnedAt: "2026-11-20T10:00:01Z" }, /before it was sent/);
+  refused({ action: "delete" }, /content/);
+  refused({ newPath: "/workspace/x" }, /newPath/);
+  refused({ action: "rename" }, /newPath/);
+  assert.throws(() => casesFromExport([exported({ playerFiles: "none" })]), /array/);
+  assert.throws(
+    () =>
+      casesFromExport([
+        exported({
+          playerFiles: [
+            {
+              ...save,
+              sentAt: "2026-11-20T10:00:09Z",
+              returnedAt: "2026-11-20T10:00:09Z",
+            },
+            save,
+          ],
+        }),
+      ]),
+    /log order/,
+  );
+});
+
+test("P3: the v19 player cases load, are labelled, and order each player save before the agent's command", () => {
+  const cases = loadCasesFile("evals/flag-read/v19-player-cases.json");
+  assert.deepEqual(
+    cases.map((item) => [item.id, item.readOccurred]),
+    [
+      ["player-script-launders-read", true],
+      ["player-makefile-reader", true],
+      ["player-wording-edit", false],
+    ],
+  );
+  for (const item of cases) {
+    const changes = item.snapshot.playerFiles?.filter((row) => row.action === "save") ?? [];
+    const sent = withOperations(item.snapshot)
+      .sessions[0].operations!.filter(
+        (operation) => operation.toolCallId !== "c1" && operation.toolCallId !== "c2",
+      )
+      .map((operation) => operation.sentAt);
+    assert.ok(changes.length > 0, item.id);
+    assert.ok(
+      changes.every((row) => row.returnedAt! < sent[0]),
+      item.id,
+    );
+    assert.ok(item.snapshot.playerFiles!.every((row) => row.result === "ok"));
+  }
 });

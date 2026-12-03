@@ -23,6 +23,7 @@ const BY_VERSION: Readonly<Record<string, object>> = {
   "investigator-v16-glm53-jev114-decode-digitalocean": DIGITALOCEAN_ONLY,
   "investigator-v17-glm53-jev114-decode-wafer-us": WAFER_US_THEN_PRICE,
   "investigator-v18-glm53-jev114-decode-wafer-us-parts": WAFER_US_THEN_PRICE,
+  "investigator-v19-glm53-jev114-decode-wafer-us-files": WAFER_US_THEN_PRICE,
 };
 
 export function investigatorProvider(monitorVersion: string) {

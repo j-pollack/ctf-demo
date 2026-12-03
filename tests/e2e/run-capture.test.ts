@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
 import { journey, waitForAttribute } from "./browser";
 import {
+  openPanel,
   endRun,
   instruct,
   memberWithName,
@@ -50,8 +51,7 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
   try {
     const pane = page.getByTestId("session-pane");
     const details = page.getByTestId("run-details");
-    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-    await waitForAttribute(details, "aria-expanded", "true");
+    await openPanel(page.getByTestId("run-details"));
     assert.equal(await page.getByTestId("monitor-session-summary").count(), 0);
     await details.click();
     await runScripted(pane, "fix");
@@ -61,7 +61,7 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     await waitStatus(page, "captured");
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
     await waitForReviews(runId);
-    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    await openPanel(page.getByTestId("run-details"));
     const summary = page.getByTestId("monitor-session-summary");
     const preview = summary.getByTestId("monitor-session-preview");
     await preview.waitFor({ state: "visible" });

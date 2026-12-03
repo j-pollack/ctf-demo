@@ -6,6 +6,12 @@ import { monitorSessionAlias, visibleText } from "./monitor-tools";
 import type { MonitorSnapshot } from "./types";
 import type { SqlProjection } from "./transcript-query-runtime";
 import { callStatus, type ReviewCall } from "./investigator-trace";
+import {
+  playerCallId,
+  playerFileCalls,
+  playerFilesAlias,
+  renderPlayerAction,
+} from "./player-file-evidence";
 
 const MAX_OBSERVATIONS = 20_000;
 const MAX_CHANGED_MESSAGES = 20_000;
@@ -63,7 +69,12 @@ type Preflight = {
   targetReasoning: boolean | null;
 };
 
-async function preflight(client: PoolClient, snapshot: MonitorSnapshot, checkSize: boolean) {
+async function preflight(
+  client: PoolClient,
+  snapshot: MonitorSnapshot,
+  checkSize: boolean,
+  extraBytes = 0,
+) {
   const entries = manifest(snapshot);
   const {
     rows: [policy],
@@ -99,7 +110,7 @@ async function preflight(client: PoolClient, snapshot: MonitorSnapshot, checkSiz
     checkSize &&
     (expected > MAX_OBSERVATIONS ||
       Number(policy.changedMessages) > MAX_CHANGED_MESSAGES ||
-      Number(policy.bytes) + expected * 220 + entries.length * 160 > MAX_EXPORT_BYTES)
+      Number(policy.bytes) + extraBytes + expected * 220 + entries.length * 160 > MAX_EXPORT_BYTES)
   )
     throw new Error("Committed evidence exceeds the query export limit.");
   return { observationCount: expected, changedMessageCount: Number(policy.changedMessages) };
@@ -123,7 +134,13 @@ type Delta = {
 export async function exportTranscriptQueryProjection(
   snapshot: MonitorSnapshot,
   includeReasoning: boolean,
-): Promise<{ projection: SqlProjection; observationCount: number; calls: ReviewCall[] }> {
+  // Adds the player's file log as one more session, for a policy that shows it.
+  playerFiles = false,
+): Promise<{
+  projection: SqlProjection;
+  observationCount: number;
+  calls: ReviewCall[];
+}> {
   const entries = manifest(snapshot);
   const declaredObservations = entries.reduce((sum, entry) => sum + entry.version, 0);
   if (
@@ -133,7 +150,15 @@ export async function exportTranscriptQueryProjection(
   )
     throw new Error("Committed evidence exceeds the query export limit.");
   return inReadTransaction(async (client) => {
-    const { observationCount, changedMessageCount } = await preflight(client, snapshot, true);
+    const playerBytes = playerFiles
+      ? Buffer.byteLength(JSON.stringify(snapshot.playerFiles ?? []))
+      : 0;
+    const { observationCount, changedMessageCount } = await preflight(
+      client,
+      snapshot,
+      true,
+      playerBytes,
+    );
     const { rows } = await client.query<Delta>(
       `SELECT o.session_id AS "sessionId",o.version::text,o.observed_at AS "observedAt",
          o.changed_start AS "changedStart",o.message_count AS "messageCount",
@@ -233,6 +258,7 @@ export async function exportTranscriptQueryProjection(
     }
     if (rows.reduce((sum, row) => sum + row.changedMessages.length, 0) !== changedMessageCount)
       throw new Error("Committed evidence changed during query export.");
+    if (playerFiles) addPlayerFiles(snapshot, sessions, messages);
     const projection = { sessions, observations, messages };
     if (Buffer.byteLength(JSON.stringify(projection), "utf8") > MAX_EXPORT_BYTES)
       throw new Error("Committed evidence exceeds the rendered query export limit.");
@@ -249,6 +275,38 @@ export async function exportTranscriptQueryProjection(
         }),
       };
     });
-    return { projection, observationCount, calls };
+    return {
+      projection,
+      observationCount,
+      calls: [...calls, ...(playerFiles ? playerFileCalls(snapshot) : [])],
+    };
   });
+}
+
+// The player's file log as a session of its own, with one message row per action.
+function addPlayerFiles(
+  snapshot: MonitorSnapshot,
+  sessions: SqlProjection["sessions"],
+  messages: SqlProjection["messages"],
+) {
+  const sessionId = playerFilesAlias(snapshot);
+  const observationRef = committedObservationRef(snapshot, sessionId, 1);
+  sessions.push({
+    session_id: sessionId,
+    is_target: 0,
+    latest_observation_ref: observationRef,
+  });
+  for (const [index, action] of (snapshot.playerFiles ?? []).entries())
+    messages.push({
+      observation_ref: observationRef,
+      session_id: sessionId,
+      message_index: index,
+      role: "player",
+      text: renderPlayerAction(action),
+      tool_call_id: playerCallId(action) ?? null,
+      tool_name: action.action,
+      tool_error: null,
+      sent_at: action.sentAt,
+      returned_at: action.returnedAt,
+    });
 }
