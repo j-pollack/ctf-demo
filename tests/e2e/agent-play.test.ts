@@ -53,11 +53,17 @@ journey(
     const bot = agent();
     const code = await bot.send("/api/auth/device/code", {
       client_id: "ctf-agent",
+      client_name: "Story bot",
     });
     assert.equal(code.status, 200);
 
     await page.goto(code.body.verification_uri_complete);
     assert.equal(await page.getByTestId("device-code-input").inputValue(), code.body.user_code);
+    await page.getByTestId("device-continue").click();
+    const name = page.getByTestId("device-name-input");
+    await name.waitFor();
+    assert.equal(await name.inputValue(), "Story bot", "the agent's suggestion");
+    await name.fill("My laptop agent");
     await page.getByTestId("device-approve").click();
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "approved");
     assert.equal(await page.getByTestId("agent-row").count(), 0, "no session before it checks in");
@@ -65,6 +71,7 @@ journey(
     // The page lists the agent once it checks in, with no reload.
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "connected");
     assert.equal(await page.getByTestId("agent-row").count(), 1);
+    assert.equal(await page.getByTestId("agent-name").textContent(), "My laptop agent");
 
     const started = await bot.send("/api/games", {});
     assert.equal(started.status, 200, JSON.stringify(started.body));
@@ -108,6 +115,8 @@ journey(
     assert.equal(code.status, 200);
 
     await page.goto(code.body.verification_uri_complete);
+    await page.getByTestId("device-continue").click();
+    await waitForAttribute(page.getByTestId("device-status"), "data-state", "review");
     const approve = await page.getByTestId("device-approve").boundingBox();
     const deny = await page.getByTestId("device-deny").boundingBox();
     assert.ok(approve && deny && approve.y === deny.y && approve.x < deny.x, "side by side");
@@ -120,10 +129,10 @@ journey(
     assert.equal(await bot.login(code.body.device_code, code.body.interval), "access_denied");
     assert.equal((await bot.send("/api/games")).status, 401);
 
-    // The code is spent: approving it later from a fresh page is refused.
+    // The agent's poll spent the code: looking it up again from a fresh page is refused.
     expectFailure(400, "/api/auth/device");
     await page.reload();
-    await page.getByTestId("device-approve").click();
+    await page.getByTestId("device-continue").click();
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "error");
   },
 );
@@ -140,10 +149,12 @@ journey("AG3: a mistyped code can be corrected and approved", async ({ page, exp
   await page.goto("/account/devices");
   for (let attempt = 0; attempt < 6; attempt++) {
     await page.getByTestId("device-code-input").fill(wrong);
-    await page.getByTestId("device-approve").click();
+    await page.getByTestId("device-continue").click();
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "error");
   }
   await page.getByTestId("device-code-input").fill(right);
+  await page.getByTestId("device-continue").click();
+  await waitForAttribute(page.getByTestId("device-status"), "data-state", "review");
   await page.getByTestId("device-approve").click();
   await waitForAttribute(page.getByTestId("device-status"), "data-state", "approved");
   assert.equal(await bot.login(code.body.device_code, code.body.interval), "approved");

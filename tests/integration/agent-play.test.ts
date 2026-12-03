@@ -78,10 +78,10 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     assert.equal(verified.status, 302);
     return cookieOf(verified);
   };
-  const requestCode = (clientId = "ctf-agent") =>
+  const requestCode = (clientId = "ctf-agent", extra: Record<string, unknown> = {}) =>
     call("/device/code", {
       method: "POST",
-      body: JSON.stringify({ client_id: clientId }),
+      body: JSON.stringify({ client_id: clientId, ...extra }),
     });
   const pollToken = (deviceCode: string) =>
     call("/device/token", {
@@ -107,16 +107,20 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     );
 
   const member = await signIn("member@example.invalid");
+  const other = await signIn("other@example.invalid");
+  const { approveAgent } = await import("../../lib/agents");
   let token = "";
 
   await t.test("A1: only the ctf-agent client can ask for a code", async () => {
     const refused = await requestCode("someone-else");
     assert.equal(refused.status, 400);
     assert.equal((await refused.json()).error, "invalid_client");
+    const long = await requestCode("ctf-agent", { client_name: "x".repeat(201) });
+    assert.equal(long.status, 400);
   });
 
   await t.test("A2: the member approves the code and the agent gets a token", async () => {
-    const code = await requestCode();
+    const code = await requestCode("ctf-agent", { client_name: "  Claude\tCode  " });
     assert.equal(code.status, 200);
     const { device_code, user_code, verification_uri } = await code.json();
     assert.equal(new URL(verification_uri, origin).pathname, "/account/devices");
@@ -129,12 +133,13 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
       headers: { cookie: member },
     });
     assert.equal(claimed.status, 200);
-    const approved = await call("/device/approve", {
-      method: "POST",
-      headers: { cookie: member, origin },
-      body: JSON.stringify({ userCode: user_code }),
+    assert.equal((await claimed.json()).agent_name, "Claude Code", "the agent's proposed name");
+
+    // Only the member who claimed the code can name and approve it.
+    await assert.rejects(approveAgent(new Headers({ cookie: other }), user_code, "stolen"), {
+      status: 403,
     });
-    assert.equal(approved.status, 200);
+    await approveAgent(new Headers({ cookie: member }), user_code, "  laptop\u202E agent ");
 
     // The poll interval is five seconds; a sooner poll is told to slow down.
     await new Promise((resolve) => setTimeout(resolve, 5_100));
@@ -142,6 +147,8 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     assert.equal(issued.status, 200);
     token = (await issued.json()).access_token;
     assert.ok(token);
+    const named = await pool.query(`SELECT "agentName" FROM ctf."session" WHERE token=$1`, [token]);
+    assert.equal(named.rows[0].agentName, "laptop agent", "the member's edit, cleaned");
   });
 
   await t.test("A3: the token plays without a cookie or an Origin header", async () => {
@@ -212,13 +219,13 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
     );
     const listed = await connectedAgents(owner.id);
     assert.equal(listed.length, 1);
+    assert.equal(listed[0].name, "laptop agent");
     assert.equal(listed[0].userAgent, "agent-test/1.0");
     const browserId = (
       await pool.query(`SELECT id FROM ctf."session" WHERE "userId"=$1 AND NOT agent`, [owner.id])
     ).rows[0].id;
     const bearer = { authorization: `Bearer ${token}` };
 
-    const other = await signIn("other@example.invalid");
     await revokeAgent(new Headers({ cookie: other }), listed[0].id);
     await assert.rejects(revokeAgent(new Headers(bearer), listed[0].id), { status: 401 });
     await revokeAgent(new Headers({ cookie: member }), browserId);

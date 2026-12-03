@@ -45,3 +45,9 @@ The member tested the preview and asked for five changes.
 3. **Location.** The page moves from `/device` to `/account/devices`, under the account page that the menu calls Settings.
 4. **Connected agents.** A `session.agent` column, set by a `session.create.before` hook when the session comes from `/device/token`, marks agent sessions. The page lists the member's unexpired agent sessions, and each has a Revoke form. The server action deletes only an agent session the signed-in member owns, read from the cookie session.
 5. **Account page.** The "Sign out other sessions" button goes. An Agents section links to `/account/devices`.
+
+## Agent names and token handling, 2026-12-03
+
+- **Names.** The agent proposes a name with `client_name` on `/device/code`, through the device plugin's `grant` option in `lib/agent-grant.ts`. The approval page has two steps: Continue looks the code up and shows the proposed name, which the member may edit before Approve. `approveAgent` stores the edit on the code and approves it in one server action. The plugin deletes the code just before it creates the session, so the name passes from redemption to the session hook through an in-process map within the token request. `lib/agent-name.ts` keeps a name to one line of at most 60 characters with no control or format characters.
+- **Token handling.** Harnesses avoid secrets in their context. `agents.md` now has the agent pipe the token straight into `$HOME/.config/ctf/auth`, mode 600, and send it with `curl -H @file`, so the token is not printed or repeated in commands. A later session reuses the file after checking it.
+- **Next.** A remote MCP server with OAuth, so a harness like Claude Code holds the token itself and the model never sees it. That is a separate pull request.

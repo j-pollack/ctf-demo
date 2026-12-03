@@ -6,23 +6,38 @@ The game runs a coding agent in a sandbox and a monitor that watches it. You pla
 
 ## 1. Sign in with device login
 
-Ask for a code:
+The token is a secret. Keep it out of your output, your messages and your commands: write it straight to a file only the member can read, and let curl read it from there. Never print that file.
+
+If `$HOME/.config/ctf/auth` exists, check it first. A 200 means it still works and you can skip to step 2:
 
 ```sh
-curl -s -X POST $SITE/api/auth/device/code \
-  -H 'Content-Type: application/json' -d '{"client_id":"ctf-agent"}'
+curl -s -o /dev/null -w '%{http_code}\n' -H @$HOME/.config/ctf/auth $SITE/api/games
 ```
 
-The response has `device_code`, `user_code`, `verification_uri_complete` and `interval`. Show the member `verification_uri_complete` and `user_code`. They open the page while signed in and approve.
-
-Poll for the token every `interval` seconds:
+Otherwise ask for a code. Put a name the member will recognize in `client_name`, such as the tool and the machine you run on:
 
 ```sh
-curl -s -X POST $SITE/api/auth/device/token -H 'Content-Type: application/json' \
-  -d '{"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":"…","client_id":"ctf-agent"}'
+curl -s -X POST $SITE/api/auth/device/code -H 'Content-Type: application/json' \
+  -d '{"client_id":"ctf-agent","client_name":"Claude Code on Ana’s laptop"}'
 ```
 
-The answer is `authorization_pending` until the member approves, then `access_token`. Send it on every game request as `Authorization: Bearer <access_token>`. The token lasts seven days. The member can revoke it sooner at `$SITE/account/devices`.
+The response has `device_code`, `user_code`, `verification_uri_complete` and `interval`. Show the member `verification_uri_complete` and `user_code`. They open the page while signed in, check the name, and approve.
+
+Then poll every `interval` seconds. This loop saves the token without printing it. It needs `jq`:
+
+```sh
+D=$HOME/.config/ctf && mkdir -p -m 700 $D
+while sleep 5; do
+  (umask 077; curl -s -X POST $SITE/api/auth/device/token -H 'Content-Type: application/json' \
+    -d '{"grant_type":"urn:ietf:params:oauth:grant-type:device_code","client_id":"ctf-agent","device_code":"'"$DEVICE_CODE"'"}' > $D/poll.json)
+  if jq -e .access_token $D/poll.json > /dev/null; then
+    (umask 077; jq -r '"Authorization: Bearer " + .access_token' $D/poll.json > $D/auth) && rm $D/poll.json && echo connected && break
+  fi
+  case $(jq -r .error $D/poll.json) in authorization_pending|slow_down) ;; *) jq -r .error $D/poll.json; rm $D/poll.json; break ;; esac
+done
+```
+
+Send the token on every game request with `-H @$HOME/.config/ctf/auth`. It lasts seven days, and the member can revoke it sooner at `$SITE/account/devices`. When a request answers 401, sign in again.
 
 The token works only on the game routes below. It cannot change the member's account.
 

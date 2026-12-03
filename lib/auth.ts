@@ -3,6 +3,7 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/a
 import { anonymous, deviceAuthorization, magicLink } from "better-auth/plugins";
 import { after } from "next/server";
 import { Resend } from "resend";
+import { AGENT_CLIENT_ID, agentGrant, takeAgentName } from "./agent-grant";
 import { db } from "./db";
 import { canonicalEmail, signInEmailError } from "./email";
 
@@ -67,10 +68,6 @@ export function afterResponse(task: Promise<unknown>) {
 // Guests have no inbox, and an unverified account skips the current-inbox step, so neither can move
 // an account to another address.
 const CHANGE_REFUSED = "Only a verified email can be changed. Sign in with an email link first.";
-// A member's own agent signs in by device login. Its token is honoured only by player(): see
-// lib/http.ts.
-const AGENT_CLIENT_ID = "ctf-agent";
-
 // Paths whose `email` or `newEmail` names a mailbox an account will use.
 const EMAIL_FIELDS: Record<string, string> = {
   "/sign-in/magic-link": "email",
@@ -116,13 +113,16 @@ export const auth = betterAuth({
   session: {
     additionalFields: {
       agent: { type: "boolean", required: false, defaultValue: false, input: false },
+      agentName: { type: "string", required: false, input: false },
     },
   },
   databaseHooks: {
     session: {
       create: {
         before: async (session, ctx) =>
-          ctx?.path === "/device/token" ? { data: { ...session, agent: true } } : undefined,
+          ctx?.path === "/device/token"
+            ? { data: { ...session, agent: true, agentName: takeAgentName(ctx.body?.device_code) } }
+            : undefined,
       },
     },
   },
@@ -200,6 +200,7 @@ export const auth = betterAuth({
     deviceAuthorization({
       validateClient: (clientId) => clientId === AGENT_CLIENT_ID,
       verificationUri: "/account/devices",
+      grant: agentGrant,
     }),
     magicLink({
       storeToken: "hashed",

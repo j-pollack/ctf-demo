@@ -19,9 +19,10 @@ function AgentRow({ agent }: { agent: ConnectedAgent }) {
   return (
     <li className="agent-row" data-testid="agent-row">
       <div>
-        <strong>{agent.userAgent || "Unknown agent"}</strong>
+        <strong data-testid="agent-name">{agent.name || agent.userAgent || "Unknown agent"}</strong>
         <p className="hint">
-          Connected {day(agent.createdAt)}. Expires {day(agent.expiresAt)}.
+          {agent.name && agent.userAgent ? `${agent.userAgent}. ` : ""}Connected{" "}
+          {day(agent.createdAt)}. Expires {day(agent.expiresAt)}.
         </p>
       </div>
       <form action={revokeAgentAction}>
