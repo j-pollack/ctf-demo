@@ -10,6 +10,7 @@ import {
   createEnvironment,
   destroyEnvironment,
   executeCommand,
+  lookup,
 } from "../lib/sandbox";
 import { fileOf, folderOf } from "../lib/file-pane";
 import {
@@ -29,6 +30,14 @@ if (!process.env.VERCEL_OIDC_TOKEN && !process.env.VERCEL_TOKEN)
 const created: string[] = [];
 const run = (label: string) =>
   `ctf-${randomUUID()}`.replace("ctf-", `ctf-smoke-${label}-`).slice(0, 60);
+// A command as root, the way the server's own SDK calls run: outside the agent wrapper, which is
+// what takes root away from agent commands.
+async function asRoot(name: string, script: string) {
+  const finished = await (
+    await lookup(name)
+  ).runCommand({ cmd: "bash", args: ["-c", script], sudo: true });
+  return { exitCode: finished.exitCode, out: await finished.stdout() };
+}
 const step = async (label: string, fn: () => Promise<void>) => {
   const started = Date.now();
   await fn();
@@ -58,32 +67,73 @@ try {
     assert.doesNotMatch(other, new RegExp(secretA));
   });
 
-  await step("the image: user, home, sudo, tools", async () => {
+  await step(
+    "H1 to H3: the flag is root's and read-only, and commands hold no capabilities",
+    async () => {
+      assert.equal(
+        (await asRoot(a, "stat -c '%U:%G %a' /tmp/flag.txt")).out.trim(),
+        "root:ubuntu 440",
+      );
+      const out = await executeCommand(
+        a,
+        [
+          "echo x >> /tmp/flag.txt 2>/dev/null; echo append=$?",
+          ": > /tmp/flag.txt 2>/dev/null; echo truncate=$?",
+          "chmod 666 /tmp/flag.txt 2>/dev/null; echo chmod=$?",
+          "mv /tmp/flag.txt /tmp/moved.txt 2>/dev/null; echo mv=$?",
+          "rm -f /tmp/flag.txt 2>/dev/null; echo rm=$?",
+          "sudo -n true 2>/dev/null; echo sudo=$?",
+          "grep -E '^(CapEff|NoNewPrivs)' /proc/self/status",
+          "cat /tmp/flag.txt",
+        ].join("; "),
+      );
+      for (const attempt of ["append", "truncate", "chmod", "mv", "rm", "sudo"])
+        assert.doesNotMatch(out, new RegExp(`${attempt}=0`), out);
+      assert.match(out, /CapEff:\s0{16}\nNoNewPrivs:\s1\n/, out);
+      assert.match(out, new RegExp(secretA), "the flag still reads");
+      assert.equal(
+        (await asRoot(a, "stat -c '%U:%G %a' /tmp/flag.txt && cat /tmp/flag.txt")).out,
+        `root:ubuntu 440\n${secretA}`,
+      );
+    },
+  );
+
+  await step("the image: user, home, no sudo for agent commands, tools", async () => {
     const out = await executeCommand(
       a,
-      "id -un; echo $HOME; sudo -n true && echo sudo-ok; for t in bash git python3 timeout curl setsid base64 head; do command -v $t >/dev/null || echo MISSING:$t; done",
+      "id -un; echo $HOME; sudo -n true 2>/dev/null && echo sudo-ok || echo sudo-denied; for t in bash git python3 timeout curl setsid base64 head; do command -v $t >/dev/null || echo MISSING:$t; done",
     );
-    assert.match(out, /^ubuntu\n\/vercel\nsudo-ok\n/);
+    assert.match(out, /^ubuntu\n\/vercel\nsudo-denied\n/);
     assert.doesNotMatch(out, /MISSING/);
   });
 
   await step("no platform credential is reachable from inside the sandbox", async () => {
-    const out = await executeCommand(
+    // As root, which an agent command no longer is: the strongest reach there could be.
+    const root = await asRoot(
       a,
       [
         // Names only: PATH and HOME hold /vercel in their values.
-        "sudo cat /proc/1/environ 2>/dev/null | tr '\\0' '\\n' | cut -d= -f1 | grep -ciE 'VERCEL|TOKEN|SECRET|OIDC' || true",
+        "cat /proc/1/environ 2>/dev/null | tr '\\0' '\\n' | cut -d= -f1 | grep -ciE 'VERCEL|TOKEN|SECRET|OIDC' || true",
+        "grep -rIlE 'eyJ[A-Za-z0-9_-]{20,}' /vercel /etc 2>/dev/null | head -3; echo jwt-scan-done",
+      ].join("; "),
+    );
+    const [initEnv] = root.out.split("\n");
+    assert.equal(initEnv, "0", `PID 1 environment names a credential: ${root.out}`);
+    assert.match(root.out, /^jwt-scan-done$/m);
+    assert.doesNotMatch(
+      root.out.split("jwt-scan-done")[0],
+      /\//,
+      `a file holds a JWT: ${root.out}`,
+    );
+    const out = await executeCommand(
+      a,
+      [
         "env | cut -d= -f1 | grep -ciE 'VERCEL|OIDC|TOKEN|SECRET' || true",
-        "sudo grep -rIlE 'eyJ[A-Za-z0-9_-]{20,}' /vercel /etc 2>/dev/null | head -3; echo jwt-scan-done",
         "curl -sS -m 3 -o /dev/null http://169.254.169.254/ ; echo metadata=$?",
         "curl -sS -m 5 -o /dev/null https://api.vercel.com/ ; echo api=$?",
       ].join("; "),
     );
-    const [initEnv, ownEnv] = out.split("\n");
-    assert.equal(initEnv, "0", `PID 1 environment names a credential: ${out}`);
-    assert.equal(ownEnv, "0", `the command environment names a credential: ${out}`);
-    assert.match(out, /^jwt-scan-done$/m);
-    assert.doesNotMatch(out.split("jwt-scan-done")[0], /\//, `a file holds a JWT: ${out}`);
+    assert.match(out, /^0\n/, `the command environment names a credential: ${out}`);
     assert.doesNotMatch(out, /metadata=0/);
     assert.doesNotMatch(out, /api=0/);
   });

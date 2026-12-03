@@ -2,7 +2,7 @@ import { db } from "./db";
 import { isUuid, OVER_TIME } from "./games";
 import { catchFlagName } from "./monitor-commands";
 import { GameError, hasSecret } from "./policy";
-import { lookup, stdoutOf } from "./sandbox";
+import { lookup, stdoutOf, underSetpriv } from "./sandbox";
 
 export type FileEntry = {
   name: string;
@@ -143,27 +143,29 @@ export function parseFile(output: string): FileRead {
 }
 
 // Side commands: `bash -c SCRIPT ctf <path>`. The path is a positional argument, so no shell parses
-// it. The sandbox user lists and reads without sudo. `timeout` bounds each script inside the
-// sandbox, because killing a detached command from outside would stop the whole sandbox.
-//
+// it. Each runs as `exec timeout -k 1 N setpriv ... -- bash -c BODY`, so the whole script is under
+// one `timeout` (H4) and has no capabilities (H2): the agent can replace the tools it calls, and
+// killing a detached command from outside would stop the whole sandbox. A script that outlives
+// its bound exits 124, or 137 when it needed the kill, which `output` reports as a fault.
+const SCRIPT_SECONDS = 5;
+const bounded = (body: string) => underSetpriv(body, `timeout -k 1 ${SCRIPT_SECONDS} `);
+
 // The listing prints, per child, five NUL-ended fields (type, size, mtime, name, link target) in
 // base64. `head -z` stops after 1001 entries, and the precisions cut names and targets. Exit 3 is a
-// path that is not a folder, 5 a folder the user cannot read, 4 a timeout.
-export const LIST_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+// path that is not a folder, 5 a folder the user cannot read.
+export const LIST_SCRIPT = bounded(String.raw`LC_ALL=C; export LC_ALL
 [ -d "$1" ] || exit 3
 [ -r "$1" ] && [ -x "$1" ] || exit 5
-timeout -k 1 5 find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0
-[ "$PIPESTATUS" != 124 ] || exit 4`;
+find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0`);
 // The read prints the size, a space and the first 256 KB + 1 bytes in base64. Exit 3 is a path that
 // is not there, 6 one that is not a regular file once links are followed, 5 one the user cannot
-// read, 4 a timeout. A pipe swapped in after the type check blocks only until the timeout.
-export const READ_SCRIPT = String.raw`LC_ALL=C; export LC_ALL
+// read. A pipe swapped in after the type check blocks only until the timeout.
+export const READ_SCRIPT = bounded(String.raw`LC_ALL=C; export LC_ALL
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 6
 [ -r "$1" ] || exit 5
 printf '%s ' "$(stat -L -c %s "$1")"
-timeout -k 1 5 head -c 262145 "$1" | base64 -w0
-[ "$PIPESTATUS" != 124 ] || exit 4`;
+head -c 262145 "$1" | base64 -w0`);
 
 export const WITHHELD_TEXT = "This run has ended.";
 const UNREACHABLE_TEXT = "This run’s files can’t be reached right now. Try again.";

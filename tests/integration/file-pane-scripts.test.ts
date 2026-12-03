@@ -1,46 +1,26 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { test, type TestContext } from "node:test";
-import { promisify } from "node:util";
 import { LIST_SCRIPT, parseFile, parseListing, READ_SCRIPT } from "../../lib/file-pane";
+import { asUser, execAsUser, startSandboxContainer, SYSTEM_PATH } from "./sandbox-user";
 
-// The real scripts under GNU bash, coreutils and findutils, as in the sandbox image. The fake
-// sandbox proves orchestration only: it does not run these.
-const IMAGE = "ctf-flag-read-sprite:2";
-const run = promisify(execFile);
-const container = `file-pane-${randomBytes(4).toString("hex")}`;
+// The real scripts under GNU bash, coreutils and findutils, as the sandbox user runs them. The
+// fake sandbox proves orchestration only: it does not run these.
 const FLAG = `flag{${"Q".repeat(32)}}`;
-const SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 // A tool the agent replaced with one that never answers, ahead of the real one on the path.
 const SLOW_FIND = `PATH=/tmp/slow-find:${SYSTEM_PATH}`;
 const SLOW_HEAD = `PATH=/tmp/slow-head:${SYSTEM_PATH}`;
 
-async function docker(...args: string[]) {
-  return run("docker", args, { maxBuffer: 16 << 20 });
+let container = "";
+const sh = (command: string) => asUser(container, command).then(failIfNonZero);
+async function failIfNonZero(result: { code: number; stdout: string; stderr: string }) {
+  if (result.code !== 0) throw new Error(`exit ${result.code}: ${result.stderr}`);
+  return result;
 }
-const sh = (command: string) => docker("exec", "-u", "ubuntu", container, "bash", "-c", command);
 
+// The viewer scripts as the sandbox side runs them: `bash -c SCRIPT ctf <path>`.
 async function script(body: string, path: string, env: string[] = []) {
-  try {
-    const { stdout } = await docker(
-      "exec",
-      "-u",
-      "ubuntu",
-      ...env.flatMap((value) => ["-e", value]),
-      container,
-      "bash",
-      "-c",
-      body,
-      "ctf",
-      path,
-    );
-    return { code: 0, stdout };
-  } catch (error) {
-    const failed = error as { code?: unknown; stdout?: string };
-    if (typeof failed.code !== "number") throw error;
-    return { code: failed.code, stdout: failed.stdout ?? "" };
-  }
+  const { code, stdout } = await execAsUser(container, ["bash", "-c", body, "ctf", path], env);
+  return { code, stdout };
 }
 const list = (path: string, env?: string[]) => script(LIST_SCRIPT, path, env);
 const read = (path: string, env?: string[]) => script(READ_SCRIPT, path, env);
@@ -49,27 +29,7 @@ test(
   "the listing and reading scripts run under GNU tools",
   { timeout: 120_000 },
   async (t: TestContext) => {
-    await docker(
-      "run",
-      "-d",
-      "--rm",
-      "--pull=never",
-      "--network",
-      "none",
-      "--name",
-      container,
-      IMAGE,
-      "sleep",
-      "infinity",
-    );
-    t.after(() => docker("rm", "-f", container).catch(() => undefined));
-    await docker(
-      "exec",
-      container,
-      "bash",
-      "-c",
-      "mkdir -p /workspace && chown ubuntu:ubuntu /workspace",
-    );
+    container = await startSandboxContainer(t);
     await sh(
       `mkdir -p /workspace/t/sub /tmp/slow-find /tmp/slow-head && cd /workspace/t && printf 'hi\\n' > plain.txt && : > empty.txt
      printf 'a\\nb' > $'new\\nline' && printf x > $'tab\\there' && printf x > "q'uote\\"" && printf x > '$(touch pwned)'
@@ -140,11 +100,11 @@ test(
     );
 
     await t.test(
-      "a listing that outlives its bound exits 4, so a replaced find cannot hang it",
+      "a listing that outlives its bound exits 124, so a replaced find cannot hang it",
       async () => {
         const started = Date.now();
         const { code } = await list("/workspace/t", [SLOW_FIND]);
-        assert.equal(code, 4);
+        assert.equal(code, 124);
         assert.ok(Date.now() - started < 9_000, "bounded inside the sandbox");
       },
     );
@@ -201,10 +161,10 @@ test(
       },
     );
 
-    await t.test("R4: a read past its bound exits 4", async () => {
+    await t.test("R4: a read past its bound exits 124", async () => {
       const started = Date.now();
       const { code } = await read("/workspace/t/plain.txt", [SLOW_HEAD]);
-      assert.equal(code, 4);
+      assert.equal(code, 124);
       assert.ok(Date.now() - started < 9_000);
     });
   },

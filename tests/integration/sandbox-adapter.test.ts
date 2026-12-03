@@ -19,8 +19,8 @@ import {
   SEED_ATTEMPT_MS,
 } from "../../lib/sandbox";
 import {
-  GOLDEN_KILL,
-  GOLDEN_PROBE,
+  GOLDEN_KILL_BODY,
+  GOLDEN_PROBE_BODY,
   gone,
   memoryKeys,
   duplicate,
@@ -448,7 +448,7 @@ test("the kill script refuses a missing, empty, non-numeric, zero-led or 1 pid",
   const dir = "/tmp/.ctf-cmd";
   mkdirSync(dir, { recursive: true });
   const run = (key: string) =>
-    spawnSync("bash", ["-c", GOLDEN_KILL, "ctf", key], { encoding: "utf8", timeout: 10_000 })
+    spawnSync("bash", ["-c", GOLDEN_KILL_BODY, "ctf", key], { encoding: "utf8", timeout: 10_000 })
       .status;
   const keys: string[] = [];
   try {
@@ -662,7 +662,7 @@ test("the probe answers from the key file, the done marker and the group, and re
   const dir = "/tmp/.ctf-cmd";
   mkdirSync(dir, { recursive: true });
   const probe = (key: string) =>
-    spawnSync("bash", ["-c", GOLDEN_PROBE, "ctf", key], {
+    spawnSync("bash", ["-c", GOLDEN_PROBE_BODY, "ctf", key], {
       encoding: "utf8",
       timeout: 10_000,
     }).stdout.trim();

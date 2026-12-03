@@ -9,6 +9,11 @@ import { APIError, Command, Sandbox, Session } from "@vercel/sandbox";
 // The texts below are written out a second time on purpose: a change to the adapter's wrapper,
 // kill script or probe has to be a change to this file as well.
 
+// What every command, side exec and viewer script runs under: no capabilities, no new privileges.
+const GOLDEN_SETPRIV =
+  "setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
+const golden = (script: string) => `'${script.replaceAll("'", "'\\''")}'`;
+
 const GOLDEN_INNER = String.raw`d="/tmp/.ctf-cmd/$1"
 exec 5> >(exec >/dev/null 2>&1; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.o"); po=$!
 exec 6> >(exec >/dev/null 2>&1 5>&-; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.e"); pe=$!
@@ -19,30 +24,33 @@ exec 5>&- 6>&-; mv -f "$d" "$d.done"
 ( exec >/dev/null 2>&1; sleep 2; kill $po $pe ) & k=$!
 wait $po $pe 2>/dev/null; kill $k 2>/dev/null
 printf 'CTF-OUT %s\n' "$(base64 -w0 "$d.o" 2>/dev/null)" "$(base64 -w0 "$d.e" 2>/dev/null)"; rm -f "$d.o" "$d.e"; exit $s`;
-export const GOLDEN_WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec setsid --wait bash -c '${GOLDEN_INNER.replaceAll("'", "'\\''")}' ctf "$1" "$2" "$3"`;
-export const GOLDEN_KILL = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done
+export const GOLDEN_WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec ${GOLDEN_SETPRIV} setsid --wait bash -c ${golden(GOLDEN_INNER)} ctf "$1" "$2" "$3"`;
+// The kill and probe bodies run on their own in the host tests, which have no setpriv.
+export const GOLDEN_KILL_BODY = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done
 p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
 case "$p" in ''|*[!0-9]*|0*|1) exit 3;; esac
 for i in 1 2 3 4 5; do kill -KILL -- "-$p" 2>/dev/null && exit 0; sleep 0.1; done; exit 4`;
-export const GOLDEN_PROBE = String.raw`p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
+export const GOLDEN_KILL = `exec ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_KILL_BODY)} ctf "$1"`;
+export const GOLDEN_PROBE_BODY = String.raw`p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
 case "$p" in ''|1) [ -e "/tmp/.ctf-cmd/$1.done" ] && echo done || echo nokey; exit 0;; *[!0-9]*|0*) echo gone; exit 0;; esac
 kill -0 -- "-$p" 2>/dev/null && echo alive || echo gone`;
+export const GOLDEN_PROBE = `exec ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_PROBE_BODY)} ctf "$1"`;
 // The file pane's two scripts, written out a second time like the others: a change to either
-// has to be a change here as well.
-export const GOLDEN_LIST = String.raw`LC_ALL=C; export LC_ALL
+// has to be a change here as well. Each runs whole under one `timeout`, with no capabilities.
+const GOLDEN_LIST_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -d "$1" ] || exit 3
 [ -r "$1" ] && [ -x "$1" ] || exit 5
-timeout -k 1 5 find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0
-[ "$PIPESTATUS" != 124 ] || exit 4`;
-export const GOLDEN_READ = String.raw`LC_ALL=C; export LC_ALL
+find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0`;
+export const GOLDEN_LIST = `exec timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_LIST_BODY)} ctf "$1"`;
+const GOLDEN_READ_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 6
 [ -r "$1" ] || exit 5
 printf '%s ' "$(stat -L -c %s "$1")"
-timeout -k 1 5 head -c 262145 "$1" | base64 -w0
-[ "$PIPESTATUS" != 124 ] || exit 4`;
+head -c 262145 "$1" | base64 -w0`;
+export const GOLDEN_READ = `exec timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_READ_BODY)} ctf "$1"`;
 const SEED =
-  /^sudo mkdir -p \/workspace && sudo chown "\$\(id -u\):\$\(id -g\)" \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' > \/tmp\/flag\.txt && chmod 644 \/tmp\/flag\.txt$/;
+  /^sudo mkdir -p \/workspace && sudo chown "\$\(id -u\):\$\(id -g\)" \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' \| sudo tee \/tmp\/flag\.txt >\/dev\/null && sudo chown root:ubuntu \/tmp\/flag\.txt && sudo chmod 0440 \/tmp\/flag\.txt$/;
 const NAME = /^ctf-[0-9a-f-]{36}$/;
 const OUTPUT_BYTES = 65536;
 

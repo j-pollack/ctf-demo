@@ -482,7 +482,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     const run = await newRun();
     const secretName = "private-name-for-log-check";
     const failures: [string, Files][] = [
-      ["a script that timed out", () => ({ exitCode: 4, output: "" })],
+      ["a script that timed out", () => ({ exitCode: 124, output: "" })],
       ["output that is not a listing", () => ({ exitCode: 0, output: `${secretName} !!` })],
       ["an unexpected exit", () => ({ exitCode: 1, output: secretName })],
       ["a failed call", () => Promise.reject(new TypeError(`fetch failed for ${secretName}`))],
@@ -539,7 +539,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
         [200, 200, 200, 200, 200],
       );
       // A call that failed also frees its place.
-      files = () => ({ exitCode: 4, output: "" });
+      files = () => ({ exitCode: 124, output: "" });
       for (let call = 0; call < 6; call++) assert.equal((await list(run.id)).status, 503);
       files = () => listing();
       assert.equal((await list(run.id)).status, 200);

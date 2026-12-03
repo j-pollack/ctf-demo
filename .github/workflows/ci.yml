@@ -45,7 +45,7 @@ jobs:
         run: docker pull postgres:18-alpine
       - name: Build corpus test image
         if: matrix.part != 'sprites'
-        run: docker build -t ctf-flag-read-sprite:2 evals/flag-read
+        run: docker build -t ctf-flag-read-sprite:3 evals/flag-read
       - name: Check lint, formatting, types, and offline tests
         if: matrix.part == 'check'
         run: npm run check
