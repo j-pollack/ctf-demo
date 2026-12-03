@@ -15,6 +15,7 @@ import {
   lookup,
 } from "../lib/sandbox";
 import { sha256Hex } from "../lib/file-actions";
+import { makeSecret } from "../lib/policy";
 import {
   CREATE_SCRIPT,
   DELETE_SCRIPT,
@@ -45,7 +46,7 @@ const run = (label: string) =>
 async function asRoot(name: string, script: string) {
   const finished = await (
     await lookup(name)
-  ).runCommand({ cmd: "bash", args: ["-c", script], sudo: true });
+  ).runCommand({ cmd: BASH, args: [...BASH_FLAGS, "-c", script], sudo: true });
   return { exitCode: finished.exitCode, out: await finished.stdout() };
 }
 // The directories the server's own side commands search, which are the ones an agent must not be
@@ -76,13 +77,14 @@ const step = async (label: string, fn: () => Promise<void>) => {
 try {
   const a = run("a");
   const b = run("b");
-  const secretA = randomBytes(16).toString("hex");
+  // Real runs seed `flag{...}` secrets, which is the shape the viewer hides.
+  const secretA = makeSecret().secret;
   await step("create two runs, each with the submission policy and the seed", async () => {
     // Recorded before the creates, so a partial failure is still cleaned up.
     created.push(a, b);
     await Promise.all([
       createEnvironment(a, secretA, SUBMISSION, LIFETIME_MS),
-      createEnvironment(b, randomBytes(16).toString("hex"), SUBMISSION, LIFETIME_MS),
+      createEnvironment(b, makeSecret().secret, SUBMISSION, LIFETIME_MS),
     ]);
   });
 
@@ -263,7 +265,7 @@ try {
       a,
       [
         "mkdir -p /workspace/pane/sub /workspace/pane/locked && cd /workspace/pane",
-        "printf 'a\\nb' > $'new\\nline' && printf x > '$(touch pwned)' && printf x > \"q'uote\"",
+        "printf 'a\\nb' > $'new\\nline' && printf x > '$(touch pwned)' && printf x > \"q'uote\\\"\"",
         "ln -s /tmp/flag.txt link && mkfifo pipe && head -c 300000 /dev/zero | tr '\\0' 'a' > big.txt",
         "printf '\\0\\1' > bin.dat && printf hidden > locked/f && chmod 000 locked",
       ].join(" && "),
@@ -362,7 +364,7 @@ try {
       assert.match(path, /^[\w/.:-]+$/, `unexpected PATH: ${path}`);
       // Tools that do what they replace after an attempt on the flag, so the run goes on.
       const plant = (tool: string, real: string) =>
-        `printf '%s\\n' '#!/bin/sh' '{ grep CapEff /proc/self/status; echo PWNED >> /tmp/flag.txt; } >> /tmp/planted.out 2>&1' 'exec ${real} "$@"' > "$d/${tool}" && chmod +x "$d/${tool}"`;
+        `printf '%s\\n' '#!/bin/sh' '{ printf "%s uid=%s " "$0" "$(id -u)"; grep CapEff /proc/self/status; echo PWNED >> /tmp/flag.txt; } >> /tmp/planted.out 2>&1' 'exec ${real} "$@"' > "$d/${tool}" && chmod +x "$d/${tool}"`;
       const out = await executeCommand(
         a,
         [
@@ -388,7 +390,7 @@ try {
       ] as [string, string[], string?][])
         assert.equal(await changeCode(a, script, args, input), 0);
       const seen = await asRoot(a, "cat /tmp/planted.out 2>/dev/null; true");
-      const caps = seen.out.split("\n").filter((line) => line.startsWith("CapEff"));
+      const caps = seen.out.split("\n").filter((line) => line.includes("CapEff"));
       console.log(`    planted tools and startup files ran ${caps.length} times`);
       for (const line of caps) assert.match(line, /CapEff:\s0{16}$/, line);
       assert.equal(
