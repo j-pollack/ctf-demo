@@ -1083,6 +1083,37 @@ dialog::backdrop {
 .account-form button {
   width: 100%;
 }
+.account-form .button-row {
+  display: flex;
+  gap: 8px;
+}
+.account .button-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+}
+.agent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.info .agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.info .agent-row strong {
+  overflow-wrap: anywhere;
+}
 .account .saved {
   margin-top: 12px;
   color: #426f30;

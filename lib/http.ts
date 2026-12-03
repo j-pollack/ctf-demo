@@ -1,12 +1,29 @@
 import { auth } from "./auth";
 import { GameError } from "./policy";
+// A member's agent sends the token from device login as `Authorization: Bearer <token>`. Only the
+// game routes, through player(), accept it: every other session read, admin checks included, sees
+// cookies alone, so a leaked agent token can play but cannot manage the account.
+const bearerToken = (headers: Headers) => {
+  const header = headers.get("authorization");
+  return header?.slice(0, 7).toLowerCase() === "bearer " ? header.slice(7).trim() : undefined;
+};
+async function sessionOf(request: Request) {
+  const token = bearerToken(request.headers);
+  if (token === undefined) return auth.api.getSession({ headers: request.headers });
+  const found = token ? await (await auth.$context).internalAdapter.findSession(token) : null;
+  return found && found.session.expiresAt > new Date() ? found : null;
+}
 export async function player(request: Request) {
-  const session = await auth.api.getSession({ headers: request.headers });
+  const session = await sessionOf(request);
   // Members only: guest sessions from before sign-in became required can't play.
   if (!session || session.user.isAnonymous) throw new GameError("Sign in to play.", 401);
   return { id: session.user.id, displayName: session.user.displayName ?? null };
 }
+// The Origin check stops another site's page from riding the session cookie. A page cannot attach
+// an Authorization header cross-site without a CORS preflight, which the app never answers, so a
+// bearer request needs no Origin. player() refuses an invalid token.
 export function checkOrigin(request: Request) {
+  if (bearerToken(request.headers) !== undefined) return;
   const origin = request.headers.get("origin");
   const expected = new URL(request.url).origin;
   if (
