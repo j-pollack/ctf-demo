@@ -692,8 +692,16 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
           () => runFrames(stream.frames).length > 0 && lastContext() > minimum,
           what,
         );
+        // A runner saves an exchange in steps, so the newest frame can trail what the reader
+        // already shows. Wait for the stream to reach the reader's value, then require them to agree.
+        let read = await contexts();
+        while (lastContext() !== read[0]) {
+          const reached = read[0] ?? 0;
+          await stream.waitFor(() => lastContext() >= reached, `${what} on the stream`);
+          read = await contexts();
+        }
         const tokens = lastContext();
-        assert.deepEqual(await contexts(), [tokens, 0]);
+        assert.deepEqual(read, [tokens, 0]);
         assert.equal(sessionIn(runFrames(stream.frames).at(-1)!, other.id).contextTokens, 0);
         return tokens;
       };
