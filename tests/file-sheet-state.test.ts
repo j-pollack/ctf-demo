@@ -9,6 +9,7 @@ import {
   openRequested,
   readArrived,
   readOnlyReason,
+  reloaded,
   reloadStarted,
   removalRequested,
   removed,
@@ -103,15 +104,21 @@ test("editing again after a save or a conflict clears the status", () => {
   assert.deepEqual(editedTo(saveFinished(saving, ok(true)), "x").save, { status: "idle" });
 });
 
-test("a reload drops the draft and its status and reads the file again", () => {
+test("a reload drops the draft and reads the file again, and a conflict stays until it is read", () => {
   const conflict = saveFinished(
     saveStarted(editedTo(editStarted(ready()), "new")),
     failed(409, "x"),
   );
   const reloading = reloadStarted(conflict);
   assert.equal(reloading.draft, null);
-  assert.deepEqual(reloading.save, { status: "idle" });
+  assert.deepEqual(reloading.save, { status: "conflict" });
   assert.equal(reloading.read.status, "loading");
+  assert.deepEqual(reloaded(reloading).save, { status: "idle" });
+  const failedSave = saveFinished(
+    saveStarted(editedTo(editStarted(ready()), "new")),
+    failed(500, "Could not save."),
+  );
+  assert.deepEqual(reloadStarted(failedSave).save, { status: "idle" });
 });
 
 test("closing or opening another file with unsaved changes warns once, then goes ahead", () => {

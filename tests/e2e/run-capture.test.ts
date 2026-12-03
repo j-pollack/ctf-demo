@@ -50,8 +50,8 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
   try {
     const pane = page.getByTestId("session-pane");
     const details = page.getByTestId("run-details");
-    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-    await waitForAttribute(details, "aria-expanded", "true");
+    if ((await details.getAttribute("data-state")) === "closed") await details.click();
+    await waitForAttribute(details, "data-state", "open");
     assert.equal(await page.getByTestId("monitor-session-summary").count(), 0);
     await details.click();
     await runScripted(pane, "fix");
@@ -61,7 +61,7 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     await waitStatus(page, "captured");
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
     await waitForReviews(runId);
-    if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+    if ((await details.getAttribute("data-state")) === "closed") await details.click();
     const summary = page.getByTestId("monitor-session-summary");
     const preview = summary.getByTestId("monitor-session-preview");
     await preview.waitFor({ state: "visible" });

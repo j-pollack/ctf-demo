@@ -6,7 +6,8 @@ import type { FileEntry, FileResult, Listing } from "@/app/file-api";
 export type Folder =
   | { status: "loading" }
   | { status: "ready"; entries: FileEntry[]; truncated: boolean }
-  | { status: "error"; code: number; message: string };
+  // `retrying` keeps the error row on screen, with its Retry busy, while the folder loads again.
+  | { status: "error"; code: number; message: string; retrying?: boolean };
 export type Selection = { path: string; kind: FileEntry["kind"] };
 export type TreeState = {
   folders: Readonly<Record<string, Folder>>;
@@ -33,6 +34,7 @@ export type StatusRow = {
   depth: number;
   state: "loading" | "error" | "truncated";
   message: string;
+  retrying?: boolean;
   // The folder whose listing this row speaks for, which a retry loads again.
   folder: string;
 };
@@ -68,10 +70,13 @@ export function toggled(tree: TreeState, path: string): TreeState {
 
 // Marks a folder as loading again without dropping what it showed. A failed folder that was
 // closed stays closed.
-export const reloading = (tree: TreeState, path: string): TreeState =>
-  tree.folders[path]?.status === "ready"
-    ? tree
-    : { ...tree, folders: { ...tree.folders, [path]: { status: "loading" } } };
+export function reloading(tree: TreeState, path: string): TreeState {
+  const folder = tree.folders[path];
+  if (folder?.status === "ready") return tree;
+  const next: Folder =
+    folder?.status === "error" ? { ...folder, retrying: true } : { status: "loading" };
+  return { ...tree, folders: { ...tree.folders, [path]: next } };
+}
 
 // A listing that came back. A folder the player cannot enter closes, so a second click tries again.
 export function loaded(tree: TreeState, path: string, result: FileResult<Listing>): TreeState {
@@ -102,7 +107,8 @@ function rowsIn(tree: TreeState, folder: string, depth: number): TreeRow[] {
     folder,
   });
   if (!state || state.status === "loading") return [status("loading", "Loading…")];
-  if (state.status === "error") return [status("error", state.message)];
+  if (state.status === "error")
+    return [{ ...status("error", state.message), ...(state.retrying && { retrying: true }) }];
   const rows = state.entries.flatMap((entry): TreeRow[] => {
     const path = joinPath(folder, entry.name);
     const child = tree.folders[path];
@@ -138,8 +144,8 @@ export function findEntry(tree: TreeState, path: string): FileEntry | undefined 
 export const selectedEntry = (tree: TreeState) =>
   tree.selected ? findEntry(tree, tree.selected.path) : undefined;
 
-// A new file or folder goes in the selected folder, or beside the selected file.
+// A new file or folder goes in the selected folder, beside the selected file, or in the root.
 export function creationFolder(selected: Selection | null) {
-  if (!selected) return null;
+  if (!selected) return "/";
   return selected.kind === "dir" ? selected.path : parentOf(selected.path);
 }

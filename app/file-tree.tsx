@@ -1,7 +1,8 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { Button } from "@/app/button";
 import { formatSize, nameOf } from "@/app/file-paths";
-import { rowsOf, type EntryRow, type StatusRow } from "@/app/file-tree-state";
+import { creationFolder, rowsOf, type EntryRow, type StatusRow } from "@/app/file-tree-state";
 import type { NameForm, RunFilesModel } from "@/app/use-run-files";
 
 const FORM_LABEL = (form: NameForm) =>
@@ -31,55 +32,81 @@ function NameFormView({ files, form }: { files: RunFilesModel; form: NameForm })
           onChange={(event) => setName(event.target.value)}
         />
       </label>
-      <button type="submit" disabled={files.working}>
+      <Button type="submit" busy={files.working} keepFocus>
         {form.kind === "rename" ? "Rename" : "Create"}
-      </button>
-      <button type="button" onClick={files.cancelChange}>
+      </Button>
+      <Button type="button" onClick={files.cancelChange}>
         Cancel
-      </button>
+      </Button>
     </form>
   );
 }
 
 function Toolbar({ files }: { files: RunFilesModel }) {
-  const none = !files.tree.selected || files.working;
+  const { working } = files;
+  const nothing = !files.tree.selected || working;
   return (
-    <div className="file-tools" role="toolbar" aria-label="Change files">
-      <button
+    <div className="file-tools" role="toolbar" aria-label="Change files" data-testid="file-toolbar">
+      <Button
         type="button"
-        disabled={none}
+        disabled={working}
         onClick={() => files.beginNaming("file")}
         data-testid="file-new"
       >
         New file
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        disabled={none}
+        disabled={working}
         onClick={() => files.beginNaming("folder")}
         data-testid="file-new-folder"
       >
         New folder
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
-        disabled={none}
+        disabled={nothing}
         onClick={() => files.beginNaming("rename")}
         data-testid="file-rename"
       >
         Rename
-      </button>
-      <button type="button" disabled={none} onClick={files.askDelete} data-testid="file-delete">
+      </Button>
+      <Button type="button" disabled={nothing} onClick={files.askDelete} data-testid="file-delete">
         Delete
-      </button>
+      </Button>
     </div>
+  );
+}
+
+// Where a new file or folder will go and which entry Rename and Delete act on, so neither is a
+// guess however far the tree is scrolled.
+function Target({ files }: { files: RunFilesModel }) {
+  const { selected } = files.tree;
+  return (
+    <p className="file-where">
+      <span>
+        New items go in <code data-testid="file-target-folder">{creationFolder(selected)}</code>
+      </span>
+      {selected ? (
+        <span>
+          Selected{" "}
+          <code data-testid="file-selection" data-state="selected">
+            {selected.path}
+          </code>
+        </span>
+      ) : (
+        <span data-testid="file-selection" data-state="none">
+          Nothing selected
+        </span>
+      )}
+    </p>
   );
 }
 
 function EntryButton({ row, onPick }: { row: EntryRow; onPick: (row: EntryRow) => void }) {
   const isDir = row.kind === "dir";
   return (
-    <button
+    <Button
       type="button"
       className="file-row"
       style={{ "--depth": row.depth } as React.CSSProperties}
@@ -101,7 +128,7 @@ function EntryButton({ row, onPick }: { row: EntryRow; onPick: (row: EntryRow) =
       <span className="file-meta">
         {row.noAccess ? "no access" : isDir ? "" : formatSize(row.size)}
       </span>
-    </button>
+    </Button>
   );
 }
 
@@ -115,36 +142,59 @@ function StatusItem({ row, files }: { row: StatusRow; files: RunFilesModel }) {
     >
       {row.message}
       {row.state === "error" && (
-        <button type="button" className="link" onClick={() => void files.loadFolder(row.folder)}>
+        <Button
+          type="button"
+          className="link"
+          busy={row.retrying}
+          keepFocus
+          onClick={() => void files.loadFolder(row.folder)}
+        >
           Retry
-        </button>
+        </Button>
       )}
     </p>
   );
 }
 
-export function FileTree({ files }: { files: RunFilesModel }) {
-  const root = files.tree.folders["/"];
+// The top of the Files panel stays in view while the tree scrolls beneath it. It tells the panel's
+// scroller its height, so a row reached by keyboard is scrolled clear of it.
+function PinnedHeader({ files }: { files: RunFilesModel }) {
+  const header = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = header.current;
+    const scroller = element?.closest<HTMLElement>(".inspector");
+    if (!element || !scroller) return;
+    const observer = new ResizeObserver(() =>
+      scroller.style.setProperty("scroll-padding-top", `${element.offsetHeight}px`),
+    );
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      scroller.style.removeProperty("scroll-padding-top");
+    };
+  }, []);
   return (
-    <div className="file-pane">
+    <div className="file-pinned" ref={header} data-testid="file-pinned">
       <Toolbar files={files} />
+      <Target files={files} />
       {files.form && (
         <NameFormView key={JSON.stringify(files.form)} files={files} form={files.form} />
       )}
       {files.confirming && (
         <div className="file-confirm" role="group" aria-label="Confirm delete">
           <span>Delete {files.confirming}?</span>
-          <button
+          <Button
             type="button"
-            disabled={files.working}
+            busy={files.working}
+            keepFocus
             onClick={() => void files.confirmDelete()}
             data-testid="file-delete-confirm"
           >
             Delete
-          </button>
-          <button type="button" onClick={files.cancelChange}>
+          </Button>
+          <Button type="button" onClick={files.cancelChange}>
             Cancel
-          </button>
+          </Button>
         </div>
       )}
       {files.notice && (
@@ -152,6 +202,15 @@ export function FileTree({ files }: { files: RunFilesModel }) {
           {files.notice}
         </p>
       )}
+    </div>
+  );
+}
+
+export function FileTree({ files }: { files: RunFilesModel }) {
+  const root = files.tree.folders["/"];
+  return (
+    <div className="file-pane">
+      <PinnedHeader files={files} />
       <ul className="file-tree" data-testid="file-tree" data-state={root?.status ?? "loading"}>
         {rowsOf(files.tree).map((row) => (
           <li key={row.type === "entry" ? row.path : `${row.id}:${row.state}`}>

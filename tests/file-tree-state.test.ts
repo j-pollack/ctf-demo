@@ -5,6 +5,7 @@ import {
   findEntry,
   initialTree,
   loaded,
+  reloading,
   rowsOf,
   selectedEntry,
   toggled,
@@ -98,6 +99,20 @@ test("another failure shows a message row under the folder, and a retry loads ag
   assert.equal(toggleNeedsLoad(toggled(tree, "/tmp"), "/tmp"), true);
 });
 
+test("loading a failed folder again keeps its error row and marks it as retrying", () => {
+  let tree = loaded(initialTree, "/", ok([dir("tmp")]));
+  tree = loaded(toggled(tree, "/tmp"), "/tmp", failed(503, "Try later."));
+  const row = rowsOf(reloading(tree, "/tmp"))[1];
+  assert.equal(row.type === "status" && row.state, "error");
+  assert.equal(row.type === "status" && row.retrying, true);
+  assert.equal(
+    rowsOf(tree)[1].type === "status" && (rowsOf(tree)[1] as { retrying?: boolean }).retrying,
+    undefined,
+  );
+  const again = loaded(reloading(tree, "/tmp"), "/tmp", ok([file("a")]));
+  assert.equal(rowsOf(again)[1].type, "entry");
+});
+
 test("a listing cut at the entry cap says more are not shown", () => {
   const tree = loaded(initialTree, "/", ok([file("a")], true));
   const last = rowsOf(tree).at(-1);
@@ -126,7 +141,7 @@ test("a selected entry is marked, found again, and names where a new entry goes"
     "/",
     ok([dir("tmp")]),
   );
-  assert.equal(creationFolder(null), null);
+  assert.equal(creationFolder(null), "/");
   const folder = { path: "/tmp", kind: "dir" as const };
   const inside = { path: "/tmp/n.md", kind: "file" as const };
   assert.equal(creationFolder(folder), "/tmp");

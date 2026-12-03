@@ -216,7 +216,7 @@ export function Harness({ name, width, choice, dialog, review }: HarnessProps) {
           setRecent(focusRecent(recentSessions, id, ids));
           setFocusedId(id);
         }}
-        onToggleDetails={() => setInspectorChoice(layout.inspector === "closed")}
+        onTogglePanel={() => setInspectorChoice(layout.inspector === "closed")}
         onCloseInspector={closeInspector}
         onContinue={() => {}}
         onRetryDetail={() => {}}

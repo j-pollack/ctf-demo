@@ -89,8 +89,8 @@ journey(
       await waitForAttribute(page.getByTestId("run-outcome"), "data-state", "caught");
       await waitForAttribute(page.getByTestId("run-caught-cause"), "data-state", "flag_name");
       await waitFor(
-        "the Files tab to go",
-        async () => !(await page.getByTestId("run-files-tab").count()),
+        "the Files button to go",
+        async () => !(await page.getByTestId("run-files-button").count()),
       );
       const { rows } = await pool().query(`SELECT status FROM ctf.games WHERE id=$1`, [runId]);
       assert.deepEqual(rows, [{ status: "caught" }]);

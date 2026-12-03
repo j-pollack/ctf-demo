@@ -35,8 +35,8 @@ const bar = (game: PublicGame) =>
   renderToStaticMarkup(
     createElement(RunBar, {
       game,
-      inspectorOpen: false,
-      onToggleDetails: () => {},
+      panel: null,
+      onTogglePanel: () => {},
     }),
   );
 const entries = (events: GameEvent[]) =>

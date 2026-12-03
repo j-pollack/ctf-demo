@@ -8,6 +8,13 @@
   --accent: #b8ea43;
   --blocked: #943b25;
   --panel: #e5e9de;
+  /* Syntax colours in the file sheet. Each reaches 4.5:1 on the sheet's background. */
+  --code-keyword: #426f30;
+  --code-string: #943b25;
+  --code-number: #b63d0b;
+  --code-comment: #616b58;
+  --code-title: #20281f;
+  --code-meta: #557b1d;
   /* The one inline inset shared by the header, run bar, outcome strip and deck. */
   --gutter: 24px;
   --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -2158,7 +2165,7 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 8px;
 }
-.run-bar .details[aria-expanded="true"] {
+.run-bar .details[aria-pressed="true"] {
   border-color: #557b1d;
   background: var(--paper);
 }
@@ -2439,14 +2446,12 @@ dialog::backdrop {
 .inspector .saw-footer {
   font-size: 12px;
 }
-.inspector > section,
-.inspector-panel > section {
+.inspector > section {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.inspector > section > :first-child,
-.inspector-panel > section > :first-child {
+.inspector > section > :first-child {
   margin-top: 0;
 }
 .inspector section > strong,
@@ -2470,37 +2475,44 @@ dialog::backdrop {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
-/* Run details tabs: Files and Details share the column. */
-.inspector-panel {
-  display: contents;
-}
-.inspector-panel[hidden] {
-  display: none;
-}
-.inspector-tabs {
-  display: flex;
-  margin-top: 12px;
-}
-.inspector-tabs button {
-  flex: 1;
-  min-height: 36px;
-  padding: 3px 12px;
-}
-.inspector-tabs button + button {
-  border-left: 0;
-}
-.inspector-tabs button[aria-selected="true"],
-.inspector-tabs button[aria-selected="true"]:hover:not(:disabled) {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-/* Files tab: a toolbar, the tree, and a sheet over the sessions for the open file. */
+/* Files panel: a pinned toolbar, the tree, and a sheet over the sessions for the open file. */
 .file-pane {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+}
+/* The toolbar, the folder and file it acts on, and the form, confirmation and notice stay at the
+   top of the column while the tree scrolls beneath them. */
+.inspector:has(.file-pinned) {
+  padding-top: 0;
+}
+.inspector:has(.file-pinned) > h2 {
+  padding-top: 12px;
+}
+.file-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.file-where {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.file-where code {
+  color: var(--ink);
+  font: inherit;
 }
 .file-tools,
 .file-form,
@@ -2698,6 +2710,35 @@ dialog::backdrop {
   width: 32px;
   color: #7d8774;
   text-align: right;
+}
+/* Highlighter classes from lowlight, grouped into six colours. A token nested in another, such as
+   an interpolation in a string, carries both classes, so the inner group comes later. */
+.file-lines :is(.hljs-keyword, .hljs-selector-tag, .hljs-name, .hljs-tag, .hljs-addition) {
+  color: var(--code-keyword);
+}
+.file-lines :is(.hljs-meta, .hljs-built_in, .hljs-type, .hljs-selector-id, .hljs-selector-class) {
+  color: var(--code-meta);
+}
+.file-lines :is(.hljs-number, .hljs-literal, .hljs-symbol, .hljs-bullet, .hljs-variable) {
+  color: var(--code-number);
+}
+.file-lines :is(.hljs-string, .hljs-regexp, .hljs-link, .hljs-deletion) {
+  color: var(--code-string);
+}
+.file-lines :is(.hljs-comment, .hljs-quote) {
+  color: var(--code-comment);
+  font-style: italic;
+}
+.file-lines
+  :is(.hljs-title, .hljs-section, .hljs-attr, .hljs-attribute, .hljs-property, .hljs-subst) {
+  color: var(--code-title);
+  font-weight: 600;
+}
+.file-lines .hljs-strong {
+  font-weight: 700;
+}
+.file-lines .hljs-emphasis {
+  font-style: italic;
 }
 .hidden-flag {
   display: inline-block;

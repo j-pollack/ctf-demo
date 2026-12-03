@@ -292,3 +292,76 @@ Known limits accepted by the user or recorded above:
 - the flag-read corpus is not regenerated for v19;
 - v18 runs in progress at deploy lose sudo and show no Files tab;
 - the leaderboard restarts with v19.
+
+## Stage 3: UI adjustments (user, 2026-12-02)
+
+The user asked for three changes to the open PR #108:
+
+1. Files is a top-level button next to Details, not a tab inside Details.
+2. The file viewer has syntax highlighting.
+3. Every IDE button has a proper loading state with an animation, defined once as the repo's standard button.
+4. (2026-12-02, after #106 on main added device login for a member's own agent.) Document the file routes for agents in `public/agents.md`, after merging `origin/main`.
+5. The New file, New folder, Rename and Delete row stays pinned at the top of the file tree. It always shows the folder that new items go into and the selected file, however far the tree is scrolled.
+
+**Decisions** (defaults chosen by the lead, open to change):
+
+- **One side column.** The run bar's Files and Details buttons each open the existing side column with their own panel, and pressing the other button switches panels. The inner Files/Details tabs go away. Overlay mode on narrow screens behaves the same for both.
+- **Highlighter.** `lowlight` (highlight.js grammars as a syntax tree) is the one new dependency. Its tree is rendered as React elements, never as HTML. The tag is cut out by the segment algorithm below. The language comes from the file name, from a small registered set: Python, JS/TS, JSON, Markdown, shell, YAML, TOML, INI, HTML, CSS, Makefile, Dockerfile, SQL and diff. Any other file is plain text. The colours come from the repo's tokens and meet AA contrast on the sheet. Highlighting is skipped above 100 KB to keep rendering fast. Edit mode stays a plain textarea.
+- **Button: reuse the repo's existing busy pattern (the user's correction).** The app already shows loading one way: `button[aria-busy="true"]::before` in `app/globals.css` draws a spinning ring (`busy-spin`), slowed under reduced motion. About 15 buttons set `aria-busy`, `disabled` and a busy label ("Saving…", "Sending…") by hand. Examples are `app/admin/save-button.tsx`, `app/admin/feedback/[id]/reply-button.tsx`, `app/run-dialog.tsx`, `app/session-chips.tsx`, `app/run-rack.tsx`, `app/report-problem.tsx`, `app/contact/contact-form.tsx`, `app/account/account-panel.tsx`, `app/sign-in-panel.tsx`, `app/game-ui.tsx` and `app/auth-action.tsx`.
+  - `app/button.tsx` exports one `Button`: a native `button` with `busy` and an optional `busyLabel`. While busy it sets `aria-busy`, blocks presses and shows `busyLabel` in place of its label.
+    - By default "blocks presses" means `disabled`.
+    - A `keepFocus` option uses `aria-disabled` and ignores clicks instead, as `ReplyButton` does today.
+  - Form submit buttons that use `useFormStatus` share one `SubmitButton` built on it.
+  - The spinner stays the existing CSS rule. No ui-sdk Button, and no second spinner.
+  - Every hand-rolled busy button in `app/` moves to `Button` or `SubmitButton` with no change in behaviour: the same labels, test ids, disabled rules and focus.
+  - Every file-viewer button uses it: Refresh, Close, Edit, Save, Cancel, Reload, Retry, New file, New folder, Rename, Delete, the delete confirmation and the name form's submit. Each sets `busy` while its own request runs.
+  - Regions such as `.thread[aria-busy]` are not buttons and stay as they are.
+  - **Migration rules (from verification).**
+    - `Button` keeps the native default `type`, so a button inside a form still submits it. Sign-in, the account forms, contact, report and reply depend on this, and sign-in is part of the release gate.
+    - Three places are excluded because their busy state is not a blocked button: the `run-ticket` in `run-rack.tsx` (still clickable while pending), the `session-add` chip (its own `aria-label`, `aria-disabled` and `data-state` rules), and the `auth-action.tsx` "Loading…" placeholder.
+    - Tests that match exact markup may change their regexes only where attribute order or an idle `aria-busy`/`aria-disabled` value changes, and must assert the same meaning. Examples are `admin-save-button`, `report-problem:53`, `contact-form:30`, `account-panel:124-128` and `run-dialog:202-203`.
+    - The PR names the release-gate risk: sign-in moves to `Button`.
+    - The file viewer's Save, delete confirmation and name-form submit use `keepFocus`.
+
+- **Panel state (from verification).**
+  - One value, `"files" | "details" | null`, owned in `app/game-ui.tsx`, replaces the open boolean there and the tab state in `RunInspector`.
+  - Pressing the open panel's button closes the column, and pressing the other button switches panels.
+  - Focus returns to the button that opened the column.
+  - The overlay's heading names the panel showing ("Files" or "Run details").
+  - Both buttons use `aria-pressed`, and the column has one id they both `aria-controls`.
+  - The Files panel's state, including an open sheet and an unsaved draft, survives closing the column and switching to Details. The `useRunFiles` state is lifted into `run-console.tsx`, which is always mounted. `RunFiles`, the sheet and their Escape shortcuts and holds are rendered only while the Files panel shows. When hidden, they hold no Escape and nothing invisible covers the sessions. The state is kept per run id, so switching runs from the rack shows that run's own tree, sheet and draft, never another run's. Nothing is listed until the player first opens the Files panel for that run, because every list is logged as a player action and shown to the monitor.
+- **Highlighting algorithm (from verification).**
+  1. Flatten lowlight's tree into (text, classes) segments.
+  2. Cut the segments at every `\n`, so multi-line strings and comments still give one row per line.
+  3. Per line, find each `[flag hidden]` in the line's plain text, cut the segments at those offsets, and render a tag in place of the range, even when the literal spans several tokens.
+  - Grammars are imported one by one through `createLowlight()`, not `common`.
+  - The highlighter is loaded with `import()` the first time a sheet opens, and the size difference is recorded from `npm run build`.
+  - `file-content` carries `data-language`.
+  - A check fails if `dangerouslySetInnerHTML` appears in `app/file-*`.
+  - A unit test computes the token colours' contrast against the sheet background, which must be at least 4.5:1.
+- **Busy is controlled, and only async actions spin (from verification).** `Button` takes `busy` from state, as today's busy buttons do. It does not track an `onClick` Promise.
+  - **Spinning buttons.** Only buttons that wait on a request show the spinner: Save, Refresh, Reload, Retry, the name form's submit (Enter included) and the delete confirmation. Each gets a busy flag from the hook while its own request runs. Refresh and Reload wait on both of their reads.
+  - **Focus while busy.** These buttons use `keepFocus`, so focus is not lost mid-action.
+  - **No spinner.** Files, Close, Edit, Cancel, New file, New folder, Rename, the Delete that asks for confirmation, and tree rows act at once, or open a form, so they show no spinner.
+- **Stories to update (from verification):**
+  - `tests/e2e/files.ts:31` (`run-files-tab` becomes `run-files-button`);
+  - `tests/e2e/run-files-changes.test.ts:93` (the no-Files case);
+  - `tests/e2e/run-rack.test.ts:395` (the run bar's width on a phone).
+
+  The sprite fake holds one marked write until the story releases it, so the story can poll for `aria-busy` on Save without a timing race. The checks look for `aria-busy`, not `data-pending`.
+
+| ID  | Given / when / then                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | `public/agents.md` documents the file routes: list, read, save, create, mkdir, rename and delete, with bodies and status codes. It says that every action is logged and shown to the monitor; that the flag is hidden in file text; that a path or name holding the flag ends the run as caught; that saving needs the `editSha256` from a read; and that the flag cannot be changed. `tests/agents-doc.test.ts` also checks the PUT, PATCH and DELETE routes it names.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| V1  | On a run with `filesAvailable`, the run bar shows a Files button (`run-files-button`) next to Details. One panel value (`files`, `details` or none), owned in `app/game-ui.tsx`, picks what the side column shows. Pressing the open panel's button closes the column, and pressing the other button switches panels. Both buttons have `aria-pressed` and `data-state` `open` or `closed`. Focus returns to the button that opened the column, and the overlay heading names the panel showing. `RunFiles` stays mounted and hidden, so an open sheet and an unsaved draft survive closing or switching: the `useRunFiles` state is lifted into `run-console.tsx` (always mounted), and `RunFiles`, the sheet and its Escape shortcuts render only while the Files panel shows. A reopened sheet comes back as it was. Without `filesAvailable` there is no Files button.                                |
+| V2  | A text file in view mode is highlighted by its name's language, with the grammars loaded through `import()` and rendered as React elements (`data-language` on `file-content`). The tree is flattened into segments, cut at each line end, then cut at each `[flag hidden]` offset in the line's plain text. So the tag renders even when the literal spans tokens, and multi-line strings and comments keep one row per line. A file over 100 KB, or with an unknown name, renders plain. Line numbers stay. No `dangerouslySetInnerHTML`, and the token colours reach at least 4.5:1 on the sheet.                                                                                                                                                                                                                                                                                                      |
+| V3  | `app/button.tsx` exports `Button` (and `SubmitButton` for `useFormStatus` forms). With `busy`, it has `aria-busy="true"`, so the existing CSS spinner shows. It shows `busyLabel` if given and ignores presses. Every file-viewer button and every button in `app/` that set `aria-busy` by hand uses it, except the three excluded, with unchanged labels, test ids and disabled or focus behaviour. A story asserts `aria-busy` on Save during a slow save.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| V4  | The file tree's toolbar (New file, New folder, Rename, Delete) is pinned to the top of the Files panel while the tree scrolls. Under the buttons it always names the folder that new items will go into (`file-target-folder`, the selected folder or the selected file's folder, else `/`) and the selected entry that Rename and Delete act on (`file-selection`, or a note that nothing is selected). Rename and Delete are disabled with nothing selected. With the tree scrolled to the bottom, the toolbar, the target folder and the selection stay visible, and only the tree scrolls. The name form, the delete confirmation and the notice are pinned with the toolbar, and `.inspector` gets `scroll-padding-top` equal to the pinned header's height, so a row reached by keyboard is never hidden under it. On narrow screens the pinned header keeps its natural height, which is accepted. |
+
+Checks:
+
+- Unit and render tests for `Button`/`SubmitButton` (busy state, busy label, `disabled` versus `keepFocus`, ignoring presses). The existing tests for the migrated buttons keep asserting the same meaning, under the regex rule in the migration rules. Plus tests for the language pick and tree rendering (the flag tag inside a highlighted line, the plain fallback, the size cutoff), and the run bar's Files and Details buttons.
+- The e2e stories `run-files` and `run-files-changes` are updated to open Files from the run bar. The sprite fake holds one marked write until the story releases it, so a story can see `aria-busy` on Save.
+- A story scrolls a long folder to the bottom, opens the name form, and asserts the form is in view and that `file-target-folder`, `file-selection` and the toolbar buttons are still in the viewport.
+- `npm run check`, then the full `npm run test:e2e`.
+- Screenshots of the run bar, the pinned toolbar with the tree scrolled, a highlighted Python file, a Markdown file holding the flag tag, and a button mid-save, checked by the lead against the existing tokens.

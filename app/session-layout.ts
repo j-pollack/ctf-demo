@@ -6,6 +6,26 @@ export type InspectorMode = "closed" | "column" | "overlay";
 
 const fits = (width: number) => Math.floor(width / PANE_MIN);
 
+export type InspectorPanel = "files" | "details";
+
+// The panel the open column shows: the player's choice, or Details when no choice was made or the
+// run has no files. A closed column shows none.
+export function shownPanel(
+  inspector: InspectorMode,
+  choice: InspectorPanel | null | undefined,
+  filesAvailable: boolean,
+): InspectorPanel | null {
+  if (inspector === "closed") return null;
+  return choice === "files" && filesAvailable ? "files" : "details";
+}
+
+// What the column shows after a panel's button is pressed: the open panel's button closes it, and
+// the other button switches panels.
+export const pressedPanel = (
+  shown: InspectorPanel | null,
+  pressed: InspectorPanel,
+): InspectorPanel | null => (shown === pressed ? null : pressed);
+
 // Before the first measurement the width is null: one pane, inspector closed.
 export function paneCapacity(width: number | null) {
   return width === null ? 1 : Math.max(1, fits(width));

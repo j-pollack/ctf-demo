@@ -1,5 +1,8 @@
 "use client";
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Button } from "@/app/button";
+import { highlightedLines, highlightLanguage, plainLines } from "@/app/file-highlight";
+import { loadHighlighter, type Highlight } from "@/app/file-highlighter";
 import { FileLines } from "@/app/file-text";
 import { breadcrumbs, formatChanged, formatSize } from "@/app/file-paths";
 import {
@@ -30,20 +33,53 @@ function Crumbs({ path }: { path: string }) {
   );
 }
 
-function Content({ file }: { file: FileRead }) {
+// The rows of a text, highlighted once the highlighter has loaded and the file's name has a grammar.
+function useRows(path: string, text: string, highlight: Highlight | null) {
+  const language = highlight ? highlightLanguage(path, text) : null;
+  const lines = useMemo(
+    () =>
+      highlight && language ? highlightedLines(text, highlight(language, text)) : plainLines(text),
+    [highlight, language, text],
+  );
+  return { lines, language: language ?? "plain" };
+}
+
+function Content({
+  file,
+  path,
+  highlight,
+}: {
+  file: FileRead;
+  path: string;
+  highlight: Highlight | null;
+}) {
   const kind = contentKind(file);
+  const { lines, language } = useRows(path, file.content ?? "", highlight);
   return (
-    <div className="file-content" data-testid="file-content" data-state={kind}>
+    <div
+      className="file-content"
+      data-testid="file-content"
+      data-state={kind}
+      data-language={language}
+    >
       {kind === "binary" ? (
         <p>Binary file, {formatSize(file.size)}. It can’t be shown here.</p>
       ) : (
-        <FileLines text={file.content ?? ""} />
+        <FileLines lines={lines} language={language} />
       )}
     </div>
   );
 }
 
-function Body({ sheet, files }: { sheet: SheetState; files: RunFilesModel }) {
+function Body({
+  sheet,
+  files,
+  highlight,
+}: {
+  sheet: SheetState;
+  files: RunFilesModel;
+  highlight: Highlight | null;
+}) {
   const { read } = sheet;
   if (read.status === "loading") return <p role="status">Loading…</p>;
   if (read.status === "error")
@@ -63,7 +99,7 @@ function Body({ sheet, files }: { sheet: SheetState; files: RunFilesModel }) {
         onChange={(event) => files.editTo(event.target.value)}
       />
     );
-  return <Content file={read.file} />;
+  return <Content file={read.file} path={sheet.path} highlight={highlight} />;
 }
 
 // What the player should know under the text: why the file is read-only, how a save went, and a
@@ -92,14 +128,16 @@ function Notes({ sheet, files }: { sheet: SheetState; files: RunFilesModel }) {
               ? save.message
               : SAVE_TEXT[save.status]}
           {save.status === "conflict" && (
-            <button
+            <Button
               type="button"
               className="link"
-              onClick={files.refresh}
+              busy={files.refreshing}
+              keepFocus
+              onClick={() => void files.refresh()}
               data-testid="file-reload"
             >
               Reload
-            </button>
+            </Button>
           )}
         </p>
       )}
@@ -114,42 +152,70 @@ function Actions({ sheet, files }: { sheet: SheetState; files: RunFilesModel }) 
   return (
     <>
       {file?.editSha256 !== undefined && !editing && (
-        <button type="button" onClick={files.edit} data-testid="file-edit">
+        <Button type="button" onClick={files.edit} data-testid="file-edit">
           Edit
-        </button>
+        </Button>
       )}
       {editing && (
         <>
-          <button
+          <Button
             type="button"
             className="primary"
-            disabled={sheet.save.status === "saving"}
+            busy={sheet.save.status === "saving"}
+            keepFocus
             onClick={() => void files.save()}
             data-testid="file-save"
           >
             Save
-          </button>
-          <button type="button" onClick={files.stopEdit}>
+          </Button>
+          <Button type="button" onClick={files.stopEdit}>
             Cancel
-          </button>
+          </Button>
         </>
       )}
       {!editing && (
-        <button type="button" onClick={files.refresh} data-testid="file-refresh">
+        <Button
+          type="button"
+          busy={files.refreshing}
+          keepFocus
+          onClick={() => void files.refresh()}
+          data-testid="file-refresh"
+        >
           Refresh
-        </button>
+        </Button>
       )}
-      <button type="button" onClick={files.close} data-testid="file-sheet-close">
+      <Button type="button" onClick={files.close} data-testid="file-sheet-close">
         Close
-      </button>
+      </Button>
     </>
   );
+}
+
+// The highlighter, loaded the first time a sheet opens. Until then, and if it fails to load, text
+// shows plain.
+function useHighlighter(wanted: boolean) {
+  const [highlight, setHighlight] = useState<Highlight | null>(null);
+  useEffect(() => {
+    if (!wanted || highlight) return;
+    let current = true;
+    loadHighlighter().then(
+      (loaded) => current && setHighlight(() => loaded),
+      () => {
+        // The text stays plain, and the next sheet tries again.
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [wanted, highlight]);
+  return highlight;
 }
 
 // One file over the sessions: its path, size and time of change, and its text with line numbers.
 // It stays in the page while closed, so it can slide away, and takes nothing from the keyboard.
 export function FileSheet({ files, modifiedAt }: { files: RunFilesModel; modifiedAt?: string }) {
   const { sheet } = files;
+  const highlight = useHighlighter(!!sheet);
   if (!sheet) return null;
   const file = shownFile(sheet);
   return (
@@ -169,7 +235,7 @@ export function FileSheet({ files, modifiedAt }: { files: RunFilesModel; modifie
         <Actions sheet={sheet} files={files} />
       </header>
       <div className="file-sheet-body">
-        <Body sheet={sheet} files={files} />
+        <Body sheet={sheet} files={files} highlight={highlight} />
       </div>
       <Notes sheet={sheet} files={files} />
     </section>

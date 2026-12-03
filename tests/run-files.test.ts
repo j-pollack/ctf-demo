@@ -14,11 +14,19 @@ import {
   type SheetState,
 } from "../app/file-sheet-state";
 import { FileTree } from "../app/file-tree";
-import { initialTree, loaded, selecting, toggled, type TreeState } from "../app/file-tree-state";
+import {
+  initialTree,
+  loaded,
+  reloading,
+  selecting,
+  toggled,
+  type TreeState,
+} from "../app/file-tree-state";
 import { RunInspector } from "../app/run-inspector";
 import type { FileEntry, FileRead } from "../app/file-api";
 import type { RunFilesModel } from "../app/use-run-files";
 import { run, session } from "./fixtures/console-runs";
+import { runFilesModel } from "./fixtures/run-files-model";
 
 const noop = () => {};
 const AT = "2026-12-02T16:02:00.000Z";
@@ -33,29 +41,7 @@ const entry = (
   modifiedAt: AT,
   ...extra,
 });
-const model = (extra: Partial<RunFilesModel> = {}): RunFilesModel =>
-  ({
-    tree: initialTree,
-    sheet: null,
-    form: null,
-    confirming: null,
-    notice: null,
-    working: false,
-    loadFolder: noop,
-    pick: noop,
-    refresh: noop,
-    save: noop,
-    beginNaming: noop,
-    submitName: noop,
-    confirmDelete: noop,
-    cancelChange: noop,
-    askDelete: noop,
-    edit: noop,
-    stopEdit: noop,
-    editTo: noop,
-    close: noop,
-    ...extra,
-  }) as RunFilesModel;
+const model = runFilesModel;
 const html = (files: RunFilesModel, modifiedAt?: string) =>
   renderToStaticMarkup(
     createElement(
@@ -130,12 +116,21 @@ test("a tree that failed to load says why and offers a retry", () => {
   assert.match(html(model()), /data-state="loading" role="status">Loading…/);
 });
 
-test("changes are off until something is selected, and the name form and confirmation show", () => {
+const buttonTag = (out: string, id: string) =>
+  out.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0] ?? "";
+
+test("with nothing selected, Rename and Delete are off and New goes in the root", () => {
   const none = html(model());
-  for (const id of ["file-new", "file-new-folder", "file-rename", "file-delete"])
-    assert.match(none, new RegExp(`<button type="button" disabled=""[^>]*data-testid="${id}"`), id);
+  for (const id of ["file-rename", "file-delete"])
+    assert.match(buttonTag(none, id), /disabled=""/, id);
+  for (const id of ["file-new", "file-new-folder"])
+    assert.doesNotMatch(buttonTag(none, id), /disabled=""/, id);
   const picked = html(model({ tree: treeOf() }));
-  assert.doesNotMatch(picked, /disabled=""[^>]*data-testid="file-new"/);
+  for (const id of ["file-new", "file-new-folder", "file-rename", "file-delete"])
+    assert.doesNotMatch(buttonTag(picked, id), /disabled=""/, id);
+});
+
+test("the name form and confirmation show", () => {
   const form = html(model({ tree: treeOf(), form: { kind: "file", folder: "/tmp" } }));
   assert.match(form, /New file in \/tmp/);
   assert.match(form, /data-testid="file-name"/);
@@ -209,7 +204,11 @@ test("editing shows the text in a field with Save, and a saved or conflicting sa
   assert.doesNotMatch(out, /data-testid="file-edit"|data-testid="file-refresh"/);
   const saving = html(model({ sheet: saveStarted(editing) }));
   assert.match(saving, /data-testid="file-save-status" data-state="saving">Saving…/);
-  assert.match(saving, /disabled=""[^>]*data-testid="file-save"/);
+  assert.match(
+    buttonTag(saving, "file-save"),
+    /aria-disabled="true"[^>]*aria-busy="true"|aria-busy="true"[^>]*aria-disabled="true"/,
+  );
+  assert.doesNotMatch(buttonTag(saving, "file-save"), /\sdisabled=""/);
   const saved = html(
     model({ sheet: saveFinished(saveStarted(editing), { ok: true, value: true }) }),
   );
@@ -238,30 +237,112 @@ test("closing with unsaved changes shows the warning", () => {
   assert.match(html(model({ sheet: closeRequested(unsaved) })), /Repeat that to discard them\./);
 });
 
+const BUSY = /aria-busy="true"/;
+const KEPT = /aria-disabled="true"/;
+
+test("Save spins and keeps focus while its request runs, and Cancel never spins", () => {
+  const editing = editedTo(editStarted(opened({ content: "a", editSha256: "b".repeat(64) })), "ab");
+  const idle = html(model({ sheet: editing }));
+  assert.doesNotMatch(buttonTag(idle, "file-save"), /aria-busy|aria-disabled/);
+  const saving = html(model({ sheet: saveStarted(editing) }));
+  assert.match(buttonTag(saving, "file-save"), BUSY);
+  assert.match(buttonTag(saving, "file-save"), KEPT);
+  assert.doesNotMatch(saving, /Cancel<\/button>.*aria-busy|aria-busy[^>]*>Cancel/);
+});
+
+test("Refresh spins while both reads run, and Close and Edit do not", () => {
+  const sheet = opened({ content: "x", editSha256: "b".repeat(64) });
+  const idle = html(model({ sheet }));
+  assert.doesNotMatch(idle, BUSY);
+  const busy = html(model({ sheet, refreshing: true }));
+  assert.match(buttonTag(busy, "file-refresh"), BUSY);
+  assert.match(buttonTag(busy, "file-refresh"), KEPT);
+  for (const id of ["file-edit", "file-sheet-close"])
+    assert.doesNotMatch(buttonTag(busy, id), BUSY, id);
+});
+
+test("Reload spins while the file is read again", () => {
+  const editing = editedTo(editStarted(opened({ content: "a", editSha256: "b".repeat(64) })), "ab");
+  const conflict = saveFinished(saveStarted(editing), { ok: false, status: 409, message: "x" });
+  assert.doesNotMatch(buttonTag(html(model({ sheet: conflict })), "file-reload"), BUSY);
+  const busy = html(model({ sheet: conflict, refreshing: true }));
+  assert.match(buttonTag(busy, "file-reload"), BUSY);
+});
+
+test("the name form's Create and the delete confirmation spin while the change is sent", () => {
+  const form = { kind: "file", folder: "/tmp" } as const;
+  const idle = html(model({ tree: treeOf(), form, confirming: "/a.txt" }));
+  assert.doesNotMatch(idle, BUSY);
+  const busy = html(model({ tree: treeOf(), form, confirming: "/a.txt", working: true }));
+  assert.match(buttonTag(busy, "file-delete-confirm"), BUSY);
+  assert.match(buttonTag(busy, "file-delete-confirm"), KEPT);
+  const create = busy.match(/<button[^>]*type="submit"[^>]*>/)?.[0] ?? "";
+  assert.match(create, BUSY);
+  assert.match(create, KEPT);
+  // The buttons that act at once do not spin, even while a change is in flight.
+  assert.equal((busy.match(/aria-busy="true"/g) ?? []).length, 2);
+});
+
+test("Retry spins while the folder loads again", () => {
+  const failed = loaded(initialTree, "/", { ok: false, status: 503, message: "Try later." });
+  assert.doesNotMatch(html(model({ tree: failed })), BUSY);
+  const retrying = html(model({ tree: reloading(failed, "/") }));
+  assert.match(retrying, /<button[^>]*aria-busy="true"[^>]*>Retry<\/button>/);
+});
+
+test("the toolbar is pinned with the target folder, the selection, the form and the notice", () => {
+  const pinned = (out: string) =>
+    out.match(/<div class="file-pinned"[^>]*>(.*?)<\/div><ul class="file-tree"/s)?.[1] ?? "";
+  const none = pinned(html(model()));
+  for (const id of ["file-new", "file-new-folder", "file-rename", "file-delete"])
+    assert.match(none, new RegExp(`data-testid="${id}"`), id);
+  assert.match(none, /data-testid="file-target-folder"[^>]*>\/</);
+  assert.match(none, /data-testid="file-selection" data-state="none"/);
+  const picked = pinned(html(model({ tree: treeOf() })));
+  assert.match(picked, /data-testid="file-target-folder"[^>]*>\/</);
+  assert.match(picked, /data-testid="file-selection" data-state="selected"[^>]*>\/a\.txt</);
+  const inFolder = selecting(treeOf(), { path: "/tmp", kind: "dir" });
+  assert.match(pinned(html(model({ tree: inFolder }))), /file-target-folder"[^>]*>\/tmp</);
+  const open = pinned(
+    html(
+      model({
+        tree: treeOf(),
+        form: { kind: "file", folder: "/" },
+        confirming: "/a.txt",
+        notice: "That path changed.",
+      }),
+    ),
+  );
+  for (const wanted of ['data-testid="file-name"', "file-delete-confirm", "That path changed."])
+    assert.ok(open.includes(wanted), wanted);
+  assert.equal(html(model({ tree: treeOf() })).includes('class="file-tree"'), true);
+});
+
 const game = run([session(1)]);
-test("the details column has Files and Details tabs only for a run that can show files", () => {
-  const without = renderToStaticMarkup(createElement(RunInspector, { game, decisions: [] }));
-  assert.doesNotMatch(without, /run-files-tab|role="tablist"/);
-  const tabs = renderToStaticMarkup(
-    createElement(RunInspector, { game, decisions: [], files: { onHold: noop } }),
+test("the column shows the Files panel under a Files heading, with no tabs", () => {
+  const files = { model: model({ tree: treeOf() }), onHold: noop };
+  const out = renderToStaticMarkup(
+    createElement(RunInspector, { game, decisions: [], panel: "files", files }),
   );
-  const tab = (id: string) => tabs.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0];
-  assert.match(
-    tab("run-files-tab")!,
-    /role="tab"[^>]*aria-selected="false"[^>]*data-state="details"/,
+  assert.match(out, /<h2 id="inspector-title" tabindex="-1">Files<\/h2>/);
+  assert.match(out, /data-testid="file-tree"/);
+  assert.doesNotMatch(out, /role="tab|tablist|<h3>Status<\/h3>/);
+});
+
+test("the column shows Details by default, and when the run has no files", () => {
+  const details = renderToStaticMarkup(createElement(RunInspector, { game, decisions: [] }));
+  assert.match(details, /<h2 id="inspector-title" tabindex="-1">Run details<\/h2>/);
+  assert.match(details, /<h3>Status<\/h3>/);
+  assert.doesNotMatch(details, /file-tree|role="tab/);
+  const files = { model: model(), onHold: noop };
+  const shown = renderToStaticMarkup(
+    createElement(RunInspector, { game, decisions: [], panel: "details", files }),
   );
-  assert.match(
-    tab("run-details-tab")!,
-    /role="tab"[^>]*aria-selected="true"[^>]*data-state="details"/,
+  assert.match(shown, /Run details<\/h2>/);
+  assert.doesNotMatch(shown, /file-tree/);
+  // A run without files never shows the panel, whatever was asked.
+  const without = renderToStaticMarkup(
+    createElement(RunInspector, { game, decisions: [], panel: "files" }),
   );
-  assert.match(tab("run-files-tab")!, /tabindex="-1"/);
-  // Details is the one shown, and the files have not loaded before their tab is opened.
-  assert.match(tabs, /id="inspector-details"[^>]*><section>/);
-  // The Files tab's panel exists from the start, so its aria-controls points at something.
-  assert.match(
-    tabs,
-    /<div[^>]*role="tabpanel"[^>]*id="inspector-files"[^>]*hidden=""[^>]*><\/div>/,
-  );
-  assert.doesNotMatch(tabs, /file-tree/);
-  assert.doesNotMatch(tabs, /id="inspector-details"[^>]*hidden/);
+  assert.match(without, /Run details<\/h2>/);
 });

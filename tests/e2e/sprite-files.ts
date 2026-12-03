@@ -21,6 +21,9 @@ import type { FileAnswer, FileCall } from "../sandbox-fake";
 // fake never parses the shell: the sandbox fake has already matched each script against its golden
 // copy, so this only does what the script does and exits with the code the script exits with.
 //   3 missing, 4 changed or exists, 5 no permission, 6 not allowed for that path, 7 not empty.
+// A save of this file is held by the fake until a story releases it, so a story can watch the Save
+// button while its request is still running.
+export const HELD_SAVE_PATH = "/workspace/held.txt";
 export const FLAG_PATH = "/tmp/flag.txt";
 // A folder the agent's user cannot enter, which the real listing answers with exit 5.
 export const LOCKED_PATH = "/workspace/secret-stash";

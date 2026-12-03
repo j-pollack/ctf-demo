@@ -15,6 +15,7 @@ import { HowToWin } from "@/app/flag-instructions";
 import { isIncorrectFlagEnd } from "@/app/run-end";
 import { systemPromptChange } from "@/app/session-pane";
 import { RunConsole, type PaneHandlers } from "@/app/run-console";
+import { useRunFiles } from "@/app/use-run-files";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
@@ -40,8 +41,11 @@ import {
   nextSeenTurns,
   nextShownLoads,
   PENDING_SESSION,
+  pressedPanel,
   sessionTurns,
+  shownPanel,
   deckSessions,
+  type InspectorPanel,
 } from "@/app/session-layout";
 import type { LiveDelta } from "@/app/transcript";
 import {
@@ -91,6 +95,7 @@ import {
 } from "@/app/session-ui-state";
 import { isLiveStatus, runIsOver, useRunStreams } from "@/app/run-streams";
 import { SIGN_OUT_FAILED, SIGNING_OUT } from "@/app/sign-out-events";
+import { Button } from "@/app/button";
 
 // How often the open runs are read again while a run is polled or several are open.
 const OPEN_RUNS_READ_MS = 10_000;
@@ -404,8 +409,9 @@ export default function GameUI({
     [workbenchWidth, setWorkbenchWidth] = useState<number | null>(null),
     // Most recently focused sessions first; decides which sessions keep a pane.
     [recent, setRecent] = useState<string[]>([]),
-    // The player's Details toggle; null until they use it.
-    [inspectorChoice, setInspectorChoice] = useState<boolean | null>(null);
+    // The side column's panel the player chose, or null once they closed it; undefined until they
+    // use a button.
+    [panelChoice, setPanelChoice] = useState<InspectorPanel | null | undefined>(undefined);
   // Per session, the turn count the player last saw in a pane; drives the unseen chip marker.
   const [seen, setSeen] = useState<Record<string, number>>({});
   const shownLoads = useRef(new Set<string>());
@@ -1134,7 +1140,7 @@ export default function GameUI({
   const layout = deckLayout(
     workbenchWidth,
     deckCandidates.length + (pendingOrdinal === null ? 0 : 1),
-    inspectorChoice,
+    panelChoice === undefined ? null : panelChoice !== null,
   );
   const deckIds = deckSessions(
     deckCandidates,
@@ -1865,7 +1871,10 @@ export default function GameUI({
     onDismissError: (id) => updateSession(id, (current) => ({ ...current, error: "" })),
     onCopy: (event) => void copyEvent(event),
   };
-  const closeInspector = useCallback(() => setInspectorChoice(false), []);
+  const closeInspector = useCallback(() => setPanelChoice(null), []);
+  // The files of every run the player has opened, kept by run id above the console, which is gone
+  // while a run is being started.
+  const runFiles = useRunFiles(displayGame?.id ?? "");
   async function login(event: React.FormEvent) {
     event.preventDefault();
     const epoch = accountEpoch.current;
@@ -2008,6 +2017,8 @@ export default function GameUI({
               }
               shownIds={deckIds}
               inspector={layout.inspector}
+              panel={panelChoice}
+              files={runFiles}
               workbenchRef={setWorkbench}
               seen={seen}
               editable={
@@ -2043,7 +2054,14 @@ export default function GameUI({
                 }
               }}
               onFocusSession={focusSession}
-              onToggleDetails={() => setInspectorChoice(layout.inspector === "closed")}
+              onTogglePanel={(pressed) =>
+                setPanelChoice(
+                  pressedPanel(
+                    shownPanel(layout.inspector, panelChoice, !!displayGame.filesAvailable),
+                    pressed,
+                  ),
+                )
+              }
               onCloseInspector={closeInspector}
               onContinue={() => void continueHistoryRun()}
               onRetryDetail={() => setDetailReload((value) => value + 1)}
@@ -2107,15 +2125,16 @@ export default function GameUI({
               openRunCap={blocked?.kind === "cap" ? blocked.text : null}
               limits={limits}
             />
-            <button
+            <Button
               className="primary"
-              disabled={busy || !canStartNewRun || runsLeft === 0}
-              aria-busy={busy || undefined}
+              busy={busy}
+              busyLabel="Starting run…"
+              disabled={!canStartNewRun || runsLeft === 0}
               onClick={() => void start()}
               data-testid="run-start-confirm"
             >
-              {busy ? "Starting run…" : "Start run"}
-            </button>
+              Start run
+            </Button>
           </>
         ) : modal === "end" && endTarget ? (
           <EndRunConfirm

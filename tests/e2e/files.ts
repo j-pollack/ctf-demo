@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { waitForAttribute } from "./browser";
 import { waitFor } from "./run";
+import { HELD_SAVE_RELEASE } from "./sprite-fake";
 import { pool, required } from "./stack";
 
 // The sandbox's disk as the file viewer sees it, which the Sprite fake keeps in a folder.
@@ -24,12 +25,16 @@ export const fileRow = (page: Page, start: string) =>
     hasText: new RegExp(`^\\s*[▸▾]?\\s*${start.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
   });
 
-// Opens the run details column if it is closed, and the Files tab in it, and waits for the root.
+// Opens the Files panel from the run bar, unless it is showing, and waits for the root.
 export async function openFiles(page: Page) {
-  const details = page.getByTestId("run-details");
-  if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
-  await page.getByTestId("run-files-tab").click();
+  const files = page.getByTestId("run-files-button");
+  if ((await files.getAttribute("data-state")) === "closed") await files.click();
   await waitForAttribute(page.getByTestId("file-tree"), "data-state", "ready");
+}
+
+// Lets the held save of /workspace/held.txt through, so a story can watch Save while it runs.
+export function releaseHeldSave(runId: string) {
+  writeFileSync(join(required("E2E_SPRITE_DIR"), `ctf-${runId}`, HELD_SAVE_RELEASE), "");
 }
 
 export async function closeSheet(page: Page) {

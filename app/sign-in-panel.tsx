@@ -1,5 +1,6 @@
 "use client";
 import React from "react";
+import { Button } from "@/app/button";
 
 export type SignInPanelProps = {
   email: string;
@@ -46,14 +47,9 @@ export function SignInPanel({
             placeholder="you@example.com"
             data-testid="signin-email"
           />
-          <button
-            className="primary"
-            disabled={busy}
-            aria-busy={busy || undefined}
-            data-testid="signin-submit"
-          >
-            {busy ? "Sending…" : "Email me a link"}
-          </button>
+          <Button className="primary" busy={busy} busyLabel="Sending…" data-testid="signin-submit">
+            Email me a link
+          </Button>
           <p className="hint">
             New here? After you open the link, you’ll choose a display name for the leaderboard.
           </p>

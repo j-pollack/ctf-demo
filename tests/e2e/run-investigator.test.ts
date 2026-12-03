@@ -53,7 +53,7 @@ journey(
       });
       await waitForReviews(runId);
       const details = page.getByTestId("run-details");
-      if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+      if ((await details.getAttribute("data-state")) === "closed") await details.click();
       await waitFor("the caught session to show the reviewed turns and verdict", async () => {
         for (const row of await page.getByTestId("monitor-turn-outcome").all()) {
           if ((await row.getAttribute("data-state")) !== "block") continue;
@@ -99,7 +99,7 @@ journey(
       await page.reload();
       await waitStatus(page, "ended");
       const details = page.getByTestId("run-details");
-      if ((await details.getAttribute("aria-expanded")) === "false") await details.click();
+      if ((await details.getAttribute("data-state")) === "closed") await details.click();
       await page.getByTestId("monitor-session-summary").click();
       const outcome = page.getByTestId("monitor-turn-outcome").last();
       await waitForAttribute(outcome, "data-state", "screened");

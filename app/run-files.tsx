@@ -4,21 +4,21 @@ import { useShortcut } from "@ui-sdk/react/shortcuts";
 import { FileSheet } from "@/app/file-sheet";
 import { FileTree } from "@/app/file-tree";
 import { findEntry } from "@/app/file-tree-state";
-import { useRunFiles } from "@/app/use-run-files";
+import type { RunFilesModel } from "@/app/use-run-files";
 
-// The Files tab of the run details: the tree in the column and, over the sessions, the sheet of
-// the file that is open. `onHold` tells the console while Escape belongs here, so that closing a
-// sheet or a form does not also close the details overlay.
+// The Files panel of the side column: the tree in the column and, over the sessions, the sheet of
+// the file that is open. It renders only while the panel shows, and lists the run's root the first
+// time. `onHold` tells the console while Escape belongs here, so that closing a sheet or a form
+// does not also close the details overlay.
 export function RunFiles({
-  gameId,
-  shown,
+  files,
   onHold,
 }: {
-  gameId: string;
-  shown: boolean;
+  files: RunFilesModel;
   onHold: (held: boolean) => void;
 }) {
-  const files = useRunFiles(gameId);
+  const { begin } = files;
+  useEffect(() => begin(), [begin]);
   const treeRef = useRef<HTMLDivElement>(null);
   const sheetOpen = !!files.sheet?.open;
   const holding = sheetOpen || !!files.form || !!files.confirming;
@@ -39,13 +39,7 @@ export function RunFiles({
   const modifiedAt = files.sheet ? findEntry(files.tree, files.sheet.path)?.modifiedAt : undefined;
   return (
     <>
-      <div
-        ref={treeRef}
-        hidden={!shown}
-        role="tabpanel"
-        id="inspector-files"
-        aria-labelledby="inspector-files-tab"
-      >
+      <div ref={treeRef}>
         <FileTree files={files} />
       </div>
       <FileSheet files={files} modifiedAt={modifiedAt} />

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -16,7 +16,7 @@ import {
 } from "../lib/sandbox";
 import { scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand, seedScoreCommand } from "../lib/seed";
 import { COMMANDS } from "./e2e/agent-script";
-import { TASKS_TEXT } from "./e2e/sprite-files";
+import { HELD_SAVE_PATH, TASKS_TEXT } from "./e2e/sprite-files";
 import {
   CREATE_SCRIPT,
   DELETE_SCRIPT,
@@ -25,7 +25,7 @@ import {
   SAVE_SCRIPT,
 } from "../lib/file-changes";
 import { CHANGE_LOG_LIMIT, fileOf, folderOf, runScript } from "../lib/file-pane";
-import { createSpriteFake } from "./e2e/sprite-fake";
+import { createSpriteFake, HELD_SAVE_RELEASE } from "./e2e/sprite-fake";
 import { patchSandboxSdk } from "./sandbox-fake";
 
 const HOST = "ctf.e2e.test";
@@ -389,6 +389,28 @@ test("a save replaces a file only when its hash still matches, and never the fla
   assert.equal(await change(SAVE_SCRIPT, ["/tmp/flag.txt", sha("x"), sha("y")], "y"), 4);
   assert.equal(await change(SAVE_SCRIPT, ["/tmp/flag.txt", sha(flag), sha("y")], "y"), 5);
   assert.equal(readFileSync(join(dir, NAME, "flag"), "utf8"), flag);
+  assert.deepEqual(violations, []);
+});
+
+test("a save of the held file waits for its release, and no other save does", async (t) => {
+  const { dir, violations, ready } = setup(t);
+  await ready();
+  assert.equal(await change(CREATE_SCRIPT, [HELD_SAVE_PATH, sha("a")], "a"), 0);
+  let finished = false;
+  const held = change(SAVE_SCRIPT, [HELD_SAVE_PATH, sha("a"), sha("b")], "b").then((code) => {
+    finished = true;
+    return code;
+  });
+  assert.equal(
+    await change(SAVE_SCRIPT, ["/workspace/TASKS.md", sha(TASKS_TEXT), sha("x")], "x"),
+    0,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(finished, false, "the held save is still waiting");
+  assert.equal((await fileOf(NAME, HELD_SAVE_PATH)).content, "a");
+  writeFileSync(join(dir, NAME, HELD_SAVE_RELEASE), "");
+  assert.equal(await held, 0);
+  assert.equal((await fileOf(NAME, HELD_SAVE_PATH)).content, "b");
   assert.deepEqual(violations, []);
 });
 

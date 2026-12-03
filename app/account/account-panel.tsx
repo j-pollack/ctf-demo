@@ -3,6 +3,7 @@ import React, { useState } from "react";
 import { authClient } from "@/lib/auth-client";
 import { useFramedShell } from "@/app/framed-shell";
 import { DISPLAY_NAME_PATTERN } from "@/lib/display-name-rule";
+import { Button } from "@/app/button";
 
 export type AccountNotice = "confirmed" | "changed" | "link-error" | null;
 export type AccountPanelProps = {
@@ -106,14 +107,14 @@ function NameForm({
       <p id="display-name-error" role="alert" className="field-error">
         {error}
       </p>
-      <button
+      <Button
         className="primary"
-        disabled={busy}
-        aria-busy={busy || undefined}
+        busy={busy}
+        busyLabel="Checking…"
         data-testid="account-name-submit"
       >
-        {busy ? "Checking…" : next === "/play" ? "Save name and play" : "Save name"}
-      </button>
+        {next === "/play" ? "Save name and play" : "Save name"}
+      </Button>
       <p
         role="status"
         className="saved"
@@ -172,13 +173,14 @@ export function EmailFields({
         {error}
       </p>
       {/* Sends finish after the response, so the same request must not go twice. */}
-      <button
-        disabled={busy || (!!sentTo && value === sentTo)}
-        aria-busy={busy || undefined}
+      <Button
+        busy={busy}
+        busyLabel="Sending…"
+        disabled={!!sentTo && value === sentTo}
         data-testid="account-email-submit"
       >
-        {busy ? "Sending…" : "Send confirmation link"}
-      </button>
+        Send confirmation link
+      </Button>
       <p
         role="status"
         className="saved"

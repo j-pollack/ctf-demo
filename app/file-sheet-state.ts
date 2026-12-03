@@ -66,11 +66,16 @@ export function readArrived(
   };
 }
 
-// Reading the same file again drops the draft. A save that just went through stays on screen.
+// Reading the same file again drops the draft. A save that just went through, or the conflict that
+// asked for this reload, stays on screen until the reads are done.
 export const reloadStarted = (state: SheetState): SheetState => ({
   ...sheetFor(state.path),
-  save: state.save.status === "saved" ? state.save : { status: "idle" },
+  save: ["saved", "conflict"].includes(state.save.status) ? state.save : { status: "idle" },
 });
+
+// The reads of a reload are done: the conflict it was for is settled.
+export const reloaded = (state: SheetState): SheetState =>
+  state.save.status === "conflict" ? { ...state, save: { status: "idle" } } : state;
 
 export const shownFile = (state: SheetState) =>
   state.read.status === "ready" ? state.read.file : null;

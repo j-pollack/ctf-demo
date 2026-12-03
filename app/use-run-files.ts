@@ -9,6 +9,7 @@ import {
   editStarted,
   openRequested,
   readArrived,
+  reloaded,
   reloadStarted,
   removalRequested,
   removed,
@@ -27,6 +28,7 @@ import {
   toggled,
   toggleNeedsLoad,
   type EntryRow,
+  type TreeState,
 } from "@/app/file-tree-state";
 
 // What the name form is for: a new file or folder in a folder, or a new name for an entry.
@@ -34,16 +36,51 @@ export type NameForm =
   | { kind: "file" | "folder"; folder: string }
   | { kind: "rename"; path: string };
 
-// The files of one run: the tree, the sheet, and every call to the run's file routes. The caller
-// keys it by run, so a run's state never carries over to another.
+// Everything the player has open in one run's files.
+export type Slice = {
+  tree: TreeState;
+  sheet: SheetState | null;
+  form: NameForm | null;
+  confirming: string | null;
+  notice: string | null;
+  // A name form or a delete confirmation is being sent.
+  working: boolean;
+  // The path whose reads are running again after Refresh or Reload.
+  refreshing: string | null;
+};
+const BLANK: Slice = {
+  tree: initialTree,
+  sheet: null,
+  form: null,
+  confirming: null,
+  notice: null,
+  working: false,
+  refreshing: null,
+};
+type Update<T> = T | ((current: T) => T);
+
+// The slices after one field of one run's slice changed. Other runs' slices are untouched.
+export function patched<K extends keyof Slice>(
+  all: Readonly<Record<string, Slice>>,
+  id: string,
+  key: K,
+  value: Update<Slice[K]>,
+): Readonly<Record<string, Slice>> {
+  const current = all[id] ?? BLANK;
+  const next =
+    typeof value === "function" ? (value as (c: Slice[K]) => Slice[K])(current[key]) : value;
+  return { ...all, [id]: { ...current, [key]: next } };
+}
+
+// The files of the runs the player has opened, and every call to a run's file routes. A run's
+// state is kept under its id, so switching runs shows that run's own tree, sheet and draft, and
+// a reply that arrives late lands in the run it was asked for. Nothing is listed until `begin`,
+// because every listing is logged as a player action and shown to the monitor.
 export function useRunFiles(gameId: string) {
-  const [tree, setTree] = useState(initialTree);
-  const [sheet, setSheet] = useState<SheetState | null>(null);
-  const [form, setForm] = useState<NameForm | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [working, setWorking] = useState(false);
+  const [slices, setSlices] = useState<Readonly<Record<string, Slice>>>({});
+  const { tree, sheet, form, confirming, notice, working, refreshing } = slices[gameId] ?? BLANK;
   const live = useRef(false);
+  const begun = useRef(new Set<string>());
   useEffect(() => {
     live.current = true;
     return () => {
@@ -51,22 +88,40 @@ export function useRunFiles(gameId: string) {
     };
   }, []);
 
+  const patch = useCallback(
+    <K extends keyof Slice>(id: string, key: K, value: Update<Slice[K]>) =>
+      setSlices((all) => patched(all, id, key, value)),
+    [],
+  );
+  const setTree = (value: Update<TreeState>) => patch(gameId, "tree", value);
+  const setSheet = (value: Update<SheetState | null>) => patch(gameId, "sheet", value);
+  const setForm = (value: NameForm | null) => patch(gameId, "form", value);
+  const setConfirming = (value: string | null) => patch(gameId, "confirming", value);
+  const setNotice = (value: string | null) => patch(gameId, "notice", value);
+  const setWorking = (value: boolean) => patch(gameId, "working", value);
+
   const loadFolder = useCallback(
     async (path: string) => {
-      setTree((current) => reloading(current, path));
+      patch(gameId, "tree", (current) => reloading(current, path));
       const result = await api.listFolder(gameId, path);
-      if (live.current) setTree((current) => loaded(current, path, result));
+      if (live.current) patch(gameId, "tree", (current) => loaded(current, path, result));
     },
-    [gameId],
+    [gameId, patch],
   );
-  useEffect(() => void loadFolder("/"), [loadFolder]);
+  // Lists the root the first time the Files panel shows for this run.
+  const begin = useCallback(() => {
+    if (begun.current.has(gameId)) return;
+    begun.current.add(gameId);
+    void loadFolder("/");
+  }, [gameId, loadFolder]);
 
   const readInto = useCallback(
     async (path: string) => {
       const result = await api.readFile(gameId, path);
-      if (live.current) setSheet((current) => current && readArrived(current, path, result));
+      if (live.current)
+        patch(gameId, "sheet", (current) => current && readArrived(current, path, result));
     },
-    [gameId],
+    [gameId, patch],
   );
 
   const openFile = (path: string) => {
@@ -95,11 +150,16 @@ export function useRunFiles(gameId: string) {
     else openFile(row.path);
   };
 
-  const refresh = () => {
+  // Reads the file and its folder again. It is busy until both reads are back.
+  const refresh = async () => {
     if (!sheet) return;
+    const { path } = sheet;
     setSheet(reloadStarted(sheet));
-    void readInto(sheet.path);
-    void loadFolder(parentOf(sheet.path));
+    patch(gameId, "refreshing", path);
+    await Promise.all([readInto(path), loadFolder(parentOf(path))]);
+    if (!live.current) return;
+    patch(gameId, "refreshing", (current) => (current === path ? null : current));
+    setSheet((current) => (current && current.path === path ? reloaded(current) : current));
   };
 
   const save = async () => {
@@ -130,12 +190,15 @@ export function useRunFiles(gameId: string) {
   };
 
   const beginNaming = (kind: "file" | "folder" | "rename") => {
-    const selected = tree.selected;
-    const folder = creationFolder(selected);
-    if (!selected || !folder) return;
+    const { selected } = tree;
+    const next: NameForm | null =
+      kind === "rename"
+        ? selected && { kind, path: selected.path }
+        : { kind, folder: creationFolder(selected) };
+    if (!next) return;
     setNotice(null);
     setConfirming(null);
-    setForm(kind === "rename" ? { kind, path: selected.path } : { kind, folder });
+    setForm(next);
   };
 
   const submitName = async (name: string) => {
@@ -192,6 +255,8 @@ export function useRunFiles(gameId: string) {
     confirming,
     notice,
     working,
+    refreshing: !!sheet && refreshing === sheet.path,
+    begin,
     loadFolder,
     pick,
     refresh,

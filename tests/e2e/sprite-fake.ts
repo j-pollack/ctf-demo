@@ -11,7 +11,7 @@ import {
   type CommandResult,
   type SandboxBackend,
 } from "../sandbox-fake";
-import { answerFileCall, seedDisk } from "./sprite-files";
+import { answerFileCall, HELD_SAVE_PATH, seedDisk } from "./sprite-files";
 import {
   COMMANDS,
   FIX_COMMAND,
@@ -23,6 +23,19 @@ import {
 } from "./agent-script";
 
 type Entry = Record<string, unknown>;
+
+// The marker a story writes in a sandbox's folder to let its held save through.
+export const HELD_SAVE_RELEASE = "release-save";
+const HELD_SAVE_LIMIT_MS = 60_000;
+
+// Waits for a condition. A story that never releases the save fails loudly instead of hanging.
+async function until(ready: () => boolean) {
+  const deadline = Date.now() + HELD_SAVE_LIMIT_MS;
+  while (!ready()) {
+    assert.ok(Date.now() < deadline, "The held save was never released");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 // The one command that scores the seed bugs. The worker runs it without an env, and only the first
 // bug passes, once the fix has left its marker. Its exit code has bit i set when bug i failed.
@@ -139,8 +152,10 @@ export function createSpriteFake({
       seedDisk(at(name, "disk"), secret);
     },
     // The viewer's list, read and change scripts, answered from the sandbox's disk folder.
-    files(name, call) {
+    async files(name, call) {
       known(name);
+      if (call.script === "save" && call.args[0] === HELD_SAVE_PATH)
+        await until(() => existsSync(at(name, HELD_SAVE_RELEASE)) || !existsSync(at(name)));
       return answerFileCall(at(name, "disk"), call);
     },
     async run(name, { command, seconds, env, killed }) {
