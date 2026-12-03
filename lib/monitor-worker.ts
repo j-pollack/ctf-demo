@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
+import { ENDS_ON_INCORRECT_UPLOAD_VERSIONS } from "./control";
 import { db } from "./db";
 import { currentLimits } from "./limits";
 import {
@@ -272,11 +272,12 @@ async function reviewClaim(claim: MonitorJobClaim, timing: InvestigatorTiming) {
         messages: current.messages,
         systemPrompt: current.systemPrompt,
         commands: snapshot.commands,
+        playerFiles: snapshot.playerFiles,
       }),
     );
     // Screening can outlast the run, so check its current status before dispatching grading.
     const ended =
-      !claim.final && game.monitor_version === V18_FLAG_READ_MONITOR_VERSION
+      !claim.final && ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(game.monitor_version)
         ? await endedWithoutGrading(claim.gameId)
         : null;
     const route = ended ? "deferred" : decision.route;

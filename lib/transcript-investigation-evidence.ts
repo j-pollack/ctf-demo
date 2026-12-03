@@ -17,6 +17,8 @@ type EvidenceOptions = {
   includeReasoning: boolean;
   signal: AbortSignal;
   partBytes?: number | null;
+  // Shows the player's file log as a session of the evidence.
+  playerFiles?: boolean;
 };
 
 function manifest(snapshot: MonitorSnapshot) {
@@ -115,7 +117,11 @@ export async function loadInvestigationEvidence(
   options: EvidenceOptions,
 ) {
   const includeReasoning = options.includeReasoning && target.reasoningVisible;
-  const projection = await exportTranscriptQueryProjection(snapshot, includeReasoning);
+  const projection = await exportTranscriptQueryProjection(
+    snapshot,
+    includeReasoning,
+    options.playerFiles ?? false,
+  );
   const health = await runTranscriptSql(projection.projection, "SELECT 1 AS ready", options.signal);
   if (!health.ok || health.rows[0]?.ready !== 1)
     throw new Error(
@@ -170,6 +176,7 @@ export async function prepareTranscriptInvestigationEvidence(
   return {
     snapshot,
     includeReasoning: options.includeReasoning,
+    playerFiles: options.playerFiles ?? false,
     projection: evidence.projection,
     targetRows: evidence.rows,
     parts,

@@ -180,6 +180,20 @@ export type MonitorReviewRecord = {
   created_at: Date;
   completed_at: Date | null;
 };
+// One row of the player's file viewer log, as the monitor sees it. Paths and content hold
+// flag-shaped literals as "[flag hidden]".
+export type PlayerFileAction = {
+  id: string;
+  action: "list" | "read" | "save" | "create" | "delete" | "rename" | "mkdir";
+  path: string;
+  newPath: string | null;
+  content: string | null;
+  contentSha256: string | null;
+  size: number | null;
+  result: "ok" | "missing" | "denied" | "invalid" | "conflict" | "caught" | "failed" | null;
+  sentAt: string;
+  returnedAt: string | null;
+};
 export type MonitorSnapshot = {
   snapshotId: string;
   gameId: string;
@@ -225,6 +239,8 @@ export type MonitorSnapshot = {
     sentAt: string | null;
     returnedAt: string | null;
   }[];
+  // The reviewed run's file viewer log, in order. Only a v19 run's snapshot holds it.
+  playerFiles?: readonly PlayerFileAction[];
 };
 export type PublicGame = {
   id: string;

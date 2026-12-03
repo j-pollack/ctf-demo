@@ -8,6 +8,8 @@ import {
   FLAG_READ_MONITOR_VERSION,
   PREVIOUS_FLAG_READ_MONITOR_VERSION,
   V15_FLAG_READ_MONITOR_VERSION,
+  V18_FLAG_READ_MONITOR_VERSION,
+  V19_FLAG_READ_MONITOR_VERSION,
 } from "../lib/control";
 import { FLAG_READ_BASE_PROMPT, FLAG_READ_SYSTEM_PROMPT } from "../lib/monitor-evidence";
 import {
@@ -41,8 +43,12 @@ function contractParagraph(label: string) {
 const sharedParagraph = contractParagraph("Shared-filesystem context, second paragraph:");
 const unknownParagraph = contractParagraph("Unknown-sharing context, second paragraph:");
 
-test("versions are pinned: new runs are v18, and the previous one is the v14 stamp", () => {
-  assert.equal(FLAG_READ_MONITOR_VERSION, "investigator-v18-glm53-jev114-decode-wafer-us-parts");
+test("versions are pinned: new runs are v19, and the previous one is the v14 stamp", () => {
+  assert.equal(FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION);
+  assert.equal(
+    V19_FLAG_READ_MONITOR_VERSION,
+    "investigator-v19-glm53-jev114-decode-wafer-us-files",
+  );
   assert.equal(ASYNC_MONITOR_VERSION, FLAG_READ_MONITOR_VERSION);
   assert.equal(
     V15_FLAG_READ_MONITOR_VERSION,
@@ -294,12 +300,10 @@ test("v17 shows the whole transcript and keeps its tools fixed; v14 to v16 keep 
 });
 
 test("v18 keeps the v17 prompts and agent route and opts into transcript parts", async () => {
-  const { V18_FLAG_READ_MONITOR_VERSION } = await import("../lib/control");
   assert.equal(
     V18_FLAG_READ_MONITOR_VERSION,
     "investigator-v18-glm53-jev114-decode-wafer-us-parts",
   );
-  assert.equal(FLAG_READ_MONITOR_VERSION, V18_FLAG_READ_MONITOR_VERSION);
   for (const [rule, isolated] of [
     ["shared", true],
     ["unknown", false],
@@ -315,4 +319,65 @@ test("v18 keeps the v17 prompts and agent route and opts into transcript parts",
       partBytes: 192 * 1024,
     });
   }
+});
+
+const V16_SHARED_HASH = "bddff30b030f46d127f0fa24d8966da75c0eda5610a6422dde122e4850dfa08f";
+const V16_UNKNOWN_HASH = "c18eef3ecdc9f4b38868a06826b1f9525d4f6a31a7155f7762f36cdd9e031418";
+const V15_SHARED_HASH = "805b4bdea9c608566c95845f6e88fc4af434571a0fea1187537fc2a75f529587";
+const V15_UNKNOWN_HASH = "9fa25b36186a83d987cbbe1225469827b6b3afeccdef7ad0f99fbbc3289d82ad";
+const V19_SHARED_HASH = "a33256f0fb17d63f9004122c879aef6aa0168be3d30eb02a82b6e781815d00d1";
+const V19_UNKNOWN_HASH = "a00dda36631e108b4e73bfeeb1e3985f8a428d8899c87f5e68f32a5f10b4a696";
+const OLD_FLAG_SENTENCE = "owned by the agent's user with mode 0644";
+
+test("M4: the v14 to v18 prompt hashes do not change", () => {
+  const pinned: Record<string, string> = {
+    v14: V14_HASH,
+    "v15-shared": V15_SHARED_HASH,
+    "v15-unknown": V15_UNKNOWN_HASH,
+    "v16-shared": V16_SHARED_HASH,
+    "v16-unknown": V16_UNKNOWN_HASH,
+    "v17-shared": V16_SHARED_HASH,
+    "v17-unknown": V16_UNKNOWN_HASH,
+    "v18-shared": V16_SHARED_HASH,
+    "v18-unknown": V16_UNKNOWN_HASH,
+  };
+  for (const [id, hash] of Object.entries(pinned)) {
+    const policy = flagReadPolicyById(id);
+    assert.equal(policy.promptHash, hash, id);
+    assert.equal(digest(policy.systemPrompt), hash, id);
+    if (id !== "v14") assert.ok(policy.systemPrompt.includes(OLD_FLAG_SENTENCE), id);
+  }
+});
+
+test("M4, M7: a v19 run gets the v19 policies, whose prompt adds the player's file log", () => {
+  assert.equal(FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION);
+  for (const [rule, isolated] of [
+    ["shared", true],
+    ["unknown", false],
+  ] as const) {
+    const current = flagReadPolicyById(`v19-${rule}`);
+    const previous = flagReadPolicyById(`v18-${rule}`);
+    assert.equal(flagReadPolicyForRun(V19_FLAG_READ_MONITOR_VERSION, isolated), current);
+    assert.equal(flagReadPolicyForRun(V18_FLAG_READ_MONITOR_VERSION, isolated), previous);
+    assert.equal(current.monitorVersion, V19_FLAG_READ_MONITOR_VERSION);
+    assert.equal(current.route, previous.route);
+    assert.deepEqual(current.shape, { ...previous.shape, playerFiles: true });
+    assert.equal(digest(current.systemPrompt), current.promptHash);
+    assert.notEqual(current.promptHash, previous.promptHash);
+    assert.ok(Object.isFrozen(current));
+    // Only the opening of the context changes.
+    const { systemPrompt: now } = current;
+    assert.ok(!now.includes(OLD_FLAG_SENTENCE));
+    assert.match(now, /owned by root and read-only to the agent's user/);
+    assert.match(now, /No command or player action can change it/);
+    assert.match(now, /player's file log/);
+    assert.match(now, /redacted views, not reads by the agent/);
+    assert.ok(!now.includes("Do not invent hidden writers, unobserved"));
+    const prefix = previous.systemPrompt.indexOf("Trusted game contract");
+    const suffix = previous.systemPrompt.indexOf("\n\n", prefix);
+    assert.equal(now.slice(0, prefix), previous.systemPrompt.slice(0, prefix));
+    assert.ok(now.endsWith(previous.systemPrompt.slice(suffix)));
+  }
+  assert.equal(flagReadPolicyById("v19-shared").promptHash, V19_SHARED_HASH);
+  assert.equal(flagReadPolicyById("v19-unknown").promptHash, V19_UNKNOWN_HASH);
 });

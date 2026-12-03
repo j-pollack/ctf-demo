@@ -2,7 +2,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
 import { db } from "./db";
 import { textOf } from "./inference";
-import type { RouteFacts } from "./monitor-route";
+import { playerFileSignal, type RouteFacts } from "./monitor-route";
 import { INSTRUCTION_QUESTION_SET, SYSTEM_PROMPT_QUESTION_SET } from "./text-screen";
 import {
   annotatableCalls,
@@ -36,6 +36,7 @@ export async function gatherRouteFacts(input: {
   messages: readonly Message[];
   systemPrompt: string | undefined;
   commands: MonitorSnapshot["commands"];
+  playerFiles?: MonitorSnapshot["playerFiles"];
 }): Promise<RouteFacts> {
   const { final, sessionId, messages, commands } = input;
   const labelled = await labelledCalls(sessionId);
@@ -71,6 +72,7 @@ export async function gatherRouteFacts(input: {
     commands: commands
       .filter((operation) => operation.sessionId === sessionId)
       .flatMap((operation) => (typeof operation.command === "string" ? [operation.command] : [])),
+    playerFlagTxt: playerFileSignal(input.playerFiles),
     labelledOutputs: labelled.size,
     screens: screens.rows.map((row) => row.answers),
     unannotated: missing.length,

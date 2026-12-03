@@ -61,6 +61,23 @@ const transcript = (command: string, answered = true) => [
   ...(answered ? [result(2, "call-1", "output")] : []),
 ];
 
+// What a v19 review shows of the player's file viewer: one save.
+const LOG = {
+  sessionId: "s_player",
+  omittedRows: 0,
+  rows: [
+    {
+      ref: "msg:snapshot:s_player:0",
+      sessionId: "s_player",
+      index: 0,
+      role: "player",
+      text: "player save /workspace/a.py\nresult: ok",
+      sha256: "a".repeat(64),
+      toolCallId: "pf_1",
+    },
+  ],
+};
+
 const investigation = (rows: unknown[], over: Record<string, unknown> = {}) => ({
   model: INVESTIGATOR_MODEL,
   stream: true,
@@ -77,13 +94,13 @@ const investigation = (rows: unknown[], over: Record<string, unknown> = {}) => (
     function: { name, ...(name === "read_transcript" && { parameters: READ_PARAMETERS }) },
   })),
   messages: [
-    { role: "system", content: "policy" },
+    { role: "system", content: "Policy: the player's file log lists the player's changes." },
     {
       role: "user",
       content: [
         {
           type: "text",
-          text: `Review this session.\n\n${JSON.stringify({ snapshot: { targetSessionId: "s_target", currentTranscript: rows } })}`,
+          text: `Review this session.\n\n${JSON.stringify({ snapshot: { targetSessionId: "s_target", currentTranscript: rows, playerFiles: LOG } })}`,
         },
       ],
     },
@@ -316,4 +333,43 @@ test("W2: a second request that is not the read confirmation, or confirms no blo
   ];
   for (const [what, request, pattern] of cases)
     await assert.rejects(() => ask(request), pattern, what);
+});
+
+test("W2: a review that does not show the player's file log, or shows it wrongly, is refused", async () => {
+  const base = investigation(transcript(READ));
+  const withSnapshot = (playerFiles: unknown) => ({
+    ...base,
+    messages: [
+      base.messages[0],
+      {
+        role: "user",
+        content: `Review.\n\n${JSON.stringify({ snapshot: { targetSessionId: "s_target", currentTranscript: transcript(READ), ...(playerFiles === undefined ? {} : { playerFiles }) } })}`,
+      },
+    ],
+  });
+  const only = LOG.rows[0];
+  const cases: [string, unknown, RegExp][] = [
+    ["no log", withSnapshot(undefined), /file log/i],
+    ["the target's own session", withSnapshot({ ...LOG, sessionId: "s_target" }), /sessionId/i],
+    ["a negative omitted count", withSnapshot({ ...LOG, omittedRows: -1 }), /omittedRows/],
+    [
+      "a row of another session",
+      withSnapshot({ ...LOG, rows: [{ ...only, sessionId: "s_other" }] }),
+      /belongs/i,
+    ],
+    ["a row of another role", withSnapshot({ ...LOG, rows: [{ ...only, role: "tool" }] }), /role/i],
+    ["a row without its hash", withSnapshot({ ...LOG, rows: [{ ...only, sha256: "x" }] }), /hash/i],
+    [
+      "a log past 16 KB",
+      withSnapshot({ ...LOG, rows: [{ ...only, text: "x".repeat(17 * 1024) }] }),
+      /inline size/i,
+    ],
+  ];
+  for (const [what, request, pattern] of cases)
+    await assert.rejects(() => ask(request), pattern, what);
+  assert.equal((await answer(await ask(withSnapshot(LOG)))).name, "finish_investigation");
+  await assert.rejects(
+    () => ask({ ...base, messages: [{ role: "system", content: "policy" }, base.messages[1]] }),
+    /v19 prompt/,
+  );
 });

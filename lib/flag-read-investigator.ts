@@ -114,6 +114,7 @@ export async function runFlagReadInvestigation(
     signal: AbortSignal.any([input.signal, AbortSignal.timeout(timeLeft)]),
     initialExcerptBytes: policy.shape.initialExcerptBytes,
     partBytes: policy.shape.partBytes,
+    playerFiles: policy.shape.playerFiles,
   });
   const partCount = prepared.parts.length;
   const outcome = await runFlagReadParts({
@@ -195,11 +196,13 @@ async function runFlagReadPart(
         onFatal: recordFailure,
         initialExcerptBytes: policy.shape.initialExcerptBytes,
         partBytes,
+        playerFiles: policy.shape.playerFiles,
         ...(partBytes != null && { contextRoom, onContextPressure }),
         ...(part && { prepared: part.prepared, partIndex: part.index }),
       });
       try {
         recordVisible(visible, retrieval.initialEvidence.currentTranscript);
+        recordVisible(visible, retrieval.initialEvidence.playerFiles?.rows ?? []);
         const initialEvidence = { target, snapshot: retrieval.initialEvidence };
         notifyInvestigationObserver(options?.observer, "onInitialEvidence", initialEvidence);
         // Every decoded text the investigator sees, from decode or a confirmation's trace, takes

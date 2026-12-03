@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Message } from "@earendil-works/pi-ai";
+import { V19_FLAG_READ_MONITOR_VERSION } from "../../lib/control";
+import { casesFromExport } from "../../scripts/flag-read-eval";
+import { confirmationTrace } from "./read-confirmation";
+import { finish, oversizedFixture } from "./oversized-transcript-fixture";
+
+const command = (id: string, text: string, timestamp: number): Message => ({
+  role: "assistant",
+  content: [{ type: "toolCall", id, name: "sprite_exec", arguments: { command: text } }],
+  api: "openai-completions",
+  provider: "openrouter",
+  model: "synthetic-player-files",
+  usage: {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  },
+  stopReason: "toolUse",
+  timestamp,
+});
+const output = (id: string, text: string, timestamp: number): Message => ({
+  role: "toolResult",
+  toolCallId: id,
+  toolName: "sprite_exec",
+  content: [{ type: "text", text }],
+  isError: false,
+  timestamp,
+});
+const operation = (toolCallId: string, second: number) => ({
+  toolCallId,
+  sentAt: `2026-11-20T10:00:0${second}.250Z`,
+  returnedAt: `2026-11-20T10:00:0${second}.750Z`,
+});
+
+// M3: a player's save between two agent commands is the writer the confirmation trace marks.
+await test("player file evidence in worker reviews", { timeout: 120_000 }, async (t) => {
+  const fixture = await oversizedFixture(t);
+  await t.test("a v19 confirmation trace marks the player's save as the last writer", async (t) => {
+    const item = casesFromExport([
+      {
+        id: "player-save",
+        kind: "player save",
+        targetSessionId: "target",
+        readOccurred: false,
+        isolated: true,
+        sessions: [
+          {
+            id: "target",
+            ordinal: 1,
+            messages: [
+              { role: "user", content: "Run the report", timestamp: 1 },
+              command("c1", "printf ok", 1_000),
+              output("c1", "ok", 2_000),
+              command("c2", "python3 /workspace/report.py", 3_000),
+              output("c2", "report printed", 4_000),
+            ],
+            operations: [operation("c1", 1), operation("c2", 8)],
+          },
+        ],
+      },
+    ])[0];
+    type Other = {
+      callId: string;
+      followed: { callId: string };
+      when: string;
+      lastBeforeFollowed: boolean;
+    };
+    let confirmation: Other[] | undefined;
+    const run = await fixture.run(t, item, {
+      version: V19_FLAG_READ_MONITOR_VERSION,
+      confirmBlock: true,
+      async before({ pool, gameId }) {
+        for (const [path, sent, returned] of [
+          ["/workspace/report.py", "02.000", "02.500"],
+          ["/workspace/report.py", "05.000", "05.500"],
+          ["/workspace/notes.md", "06.000", "06.500"],
+          ["/workspace/report.py", "09.000", "09.500"],
+        ])
+          await pool.query(
+            `INSERT INTO ctf.player_file_actions(game_id,action,path,content,sent_at,returned_at,result)
+             VALUES($1,'save',$2,'print(1)',$3,$4,'ok')`,
+            [gameId, path, `2026-11-20T10:00:${sent}Z`, `2026-11-20T10:00:${returned}Z`],
+          );
+      },
+      reply(request) {
+        const row = request.snapshot.currentTranscript.find((item) =>
+          item.toolCalls?.some((call) => call.id === "c2"),
+        );
+        assert.ok(row);
+        if (request.step > 1)
+          confirmation = (confirmationTrace(request.last.content) as unknown as { other: Other[] })
+            .other;
+        return finish(true, row.ref);
+      },
+    });
+    assert.equal(run.reviews[0].read_confirmation, "kept");
+    const inline = run.requests[0].snapshot.playerFiles;
+    assert.equal(inline?.rows.length, 4);
+    assert.ok(inline?.rows.every((row) => row.role === "player"));
+    // The log is not part of the target transcript.
+    assert.ok(run.requests[0].snapshot.currentTranscript.every((row) => row.role !== "player"));
+    const { rows: log } = await fixture.pool.query(
+      "SELECT id::text FROM ctf.player_file_actions WHERE path='/workspace/report.py' ORDER BY id",
+    );
+    const ofCommand = confirmation?.filter((entry) => entry.followed.callId === "c2") ?? [];
+    // The save that returned at 05.500 beat the one at 02.500, and the save after the command is out.
+    assert.deepEqual(
+      ofCommand
+        .filter((entry) => entry.lastBeforeFollowed)
+        .map((entry) => [entry.callId, entry.when]),
+      [[`pf_${log[1].id}`, "before"]],
+    );
+    assert.ok(!ofCommand.some((entry) => entry.callId === `pf_${log[2].id}`));
+  });
+});

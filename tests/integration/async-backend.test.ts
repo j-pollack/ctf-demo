@@ -88,6 +88,7 @@ await test(
       "migrations/044-session-end.sql",
       "migrations/045-session-context.sql",
       "migrations/046-investigator-forced-context.sql",
+      "migrations/047-player-file-actions.sql",
     ])
       await pool.query(await readFile(new URL(`../../db/${file}`, import.meta.url), "utf8"));
     await (await import("../../lib/transcript-evidence")).backfillTranscriptSearchText(pool);

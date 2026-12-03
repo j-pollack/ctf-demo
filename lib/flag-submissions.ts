@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
-import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
+import { ENDS_ON_INCORRECT_UPLOAD_VERSIONS } from "./control";
 import { OVER_TIME, transaction } from "./games";
 import { queueFinalReviews } from "./monitor-jobs";
 import { hasSecret } from "./policy";
@@ -135,7 +135,7 @@ export async function promoteHttpSubmission(
   );
   if (busy) return "pending";
   const endsOnIncorrectUpload =
-    !receipt.correct && run.monitor_version === V18_FLAG_READ_MONITOR_VERSION;
+    !receipt.correct && ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(run.monitor_version);
   await client.query(
     `UPDATE ctf.games SET status=$2,submitted_flag_correct=$3,
      submitted_session_id=$4,execution_generation=execution_generation+1,

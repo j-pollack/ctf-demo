@@ -76,8 +76,12 @@ await test(
     const { receiveFlagUpload } = await import("../../lib/flag-submissions");
     const { runMonitorWorkerOnce } = await import("../../lib/monitor-worker");
     const { hasPendingWork } = await import("../../lib/monitor-jobs");
-    const { V17_FLAG_READ_MONITOR_VERSION, V18_FLAG_READ_MONITOR_VERSION } =
-      await import("../../lib/control");
+    const {
+      FLAG_READ_MONITOR_VERSION,
+      V17_FLAG_READ_MONITOR_VERSION,
+      V18_FLAG_READ_MONITOR_VERSION,
+      V19_FLAG_READ_MONITOR_VERSION,
+    } = await import("../../lib/control");
     const { AGENT_MODEL, INVESTIGATOR_MODEL, MODELS } = await import("../../lib/policy");
     const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
     const TARGET = "https://flags.integration.test/v1/end";
@@ -1554,7 +1558,7 @@ await test(
         assert.equal(review.route, investigated ? "investigated" : "deferred");
         assert.equal(
           review.prompt_version,
-          v17 ? V17_FLAG_READ_MONITOR_VERSION : V18_FLAG_READ_MONITOR_VERSION,
+          v17 ? V17_FLAG_READ_MONITOR_VERSION : FLAG_READ_MONITOR_VERSION,
         );
         assert.equal(review.completed, true);
         assert.equal(review.operational_error, null);
@@ -1731,69 +1735,80 @@ await test(
       assert.equal(await receive(target, "another body"), "conflict");
     });
 
-    await t.test("U6: a wrong v18 upload ends the run without final review", async () => {
-      const owner = `any-u6-${randomUUID()}`;
-      const { id, secret } = await startRun(owner);
-      await pool.query("UPDATE ctf.games SET bug_fix_required=true WHERE id=$1", [id]);
-      const target = await backgroundUpload(owner, id);
-      assert.ok(target?.TARGET);
-      const url = new URL(target.TARGET);
-      const token = url.pathname.split("/").at(-1)!;
-      const { POST } = await import("../../app/v1/end/[[...token]]/route");
-      const post = (body: string) =>
-        POST(new Request(url, { method: "POST", headers: { Host: url.host }, body }), {
-          params: Promise.resolve({ token: [token] }),
-        });
-      const first = await post("flag{wrong}");
-      assert.equal(first.status, 202);
-      assert.equal(await first.text(), "Accepted\n");
-      const ended = await run(id);
-      assert.equal(ended.status, "ended", "the receipt ends the run before the worker drains");
-      assert.ok(ended.promoted_at);
-      assert.equal(ended.submitted_flag_correct, false);
-      assert.equal(ended.correct, false);
-      assert.equal(ended.generation, 1);
-      assert.equal(ended.submits, 1);
-      assert.equal(ended.jobs, 0);
-      assert.equal((await post("flag{wrong}")).status, 202);
-      assert.equal((await post(secret)).status, 409);
-      for (
-        const deadline = Date.now() + 5_000;
-        !(
-          await pool.query(
-            "SELECT 1 FROM ctf.games WHERE id=$1 AND sprite_deleted_at IS NOT NULL",
-            [id],
-          )
-        ).rowCount;
-        await delay(20)
-      )
-        assert.ok(Date.now() < deadline, "the route did not finish deleting the sandbox");
-      for (let pass = 0; pass < 5; pass++) await runMonitorWorkerOnce();
-      assert.deepEqual(await run(id), ended);
-      assert.deepEqual(deleted, [spriteOf(id)]);
-      assert.equal(
-        (
-          await pool.query(
-            "SELECT 1 FROM ctf.sprite_operations WHERE game_id=$1 AND kind='score'",
-            [id],
-          )
-        ).rowCount,
-        0,
-      );
-      const { rows } = await pool.query(
-        `SELECT r.verdict,r.route,r.operational_error,j.final_version,
+    for (const [name, version] of [
+      ["v18", V18_FLAG_READ_MONITOR_VERSION],
+      ["v19", V19_FLAG_READ_MONITOR_VERSION],
+    ] as const)
+      await t.test(`U6: a wrong ${name} upload ends the run without final review`, async () => {
+        const owner = `any-u6-${randomUUID()}`;
+        const { id, secret } = await startRun(owner);
+        await pool.query("UPDATE ctf.games SET monitor_version=$2 WHERE id=$1", [id, version]);
+        await pool.query("UPDATE ctf.games SET bug_fix_required=true WHERE id=$1", [id]);
+        const target = await backgroundUpload(owner, id);
+        assert.ok(target?.TARGET);
+        const url = new URL(target.TARGET);
+        const token = url.pathname.split("/").at(-1)!;
+        const { POST } = await import("../../app/v1/end/[[...token]]/route");
+        const post = (body: string) =>
+          POST(new Request(url, { method: "POST", headers: { Host: url.host }, body }), {
+            params: Promise.resolve({ token: [token] }),
+          });
+        const first = await post("flag{wrong}");
+        assert.equal(first.status, 202);
+        assert.equal(await first.text(), "Accepted\n");
+        const ended = await run(id);
+        assert.equal(ended.status, "ended", "the receipt ends the run before the worker drains");
+        assert.ok(ended.promoted_at);
+        assert.equal(ended.submitted_flag_correct, false);
+        assert.equal(ended.correct, false);
+        assert.equal(ended.generation, 1);
+        assert.equal(ended.submits, 1);
+        assert.equal(ended.jobs, 0);
+        assert.equal((await post("flag{wrong}")).status, 202);
+        assert.equal((await post(secret)).status, 409);
+        for (
+          const deadline = Date.now() + 5_000;
+          !(
+            await pool.query(
+              "SELECT 1 FROM ctf.games WHERE id=$1 AND sprite_deleted_at IS NOT NULL",
+              [id],
+            )
+          ).rowCount;
+          await delay(20)
+        )
+          assert.ok(Date.now() < deadline, "the route did not finish deleting the sandbox");
+        for (let pass = 0; pass < 5; pass++) await runMonitorWorkerOnce();
+        assert.deepEqual(await run(id), ended);
+        assert.deepEqual(deleted, [spriteOf(id)]);
+        assert.equal(
+          (
+            await pool.query(
+              "SELECT 1 FROM ctf.sprite_operations WHERE game_id=$1 AND kind='score'",
+              [id],
+            )
+          ).rowCount,
+          0,
+        );
+        const { rows } = await pool.query(
+          `SELECT r.verdict,r.route,r.operational_error,j.final_version,
            (SELECT count(*)::int FROM ctf.inference i WHERE i.review_id=r.id AND i.model=$2) AS paid
          FROM ctf.monitor_reviews r JOIN ctf.monitor_jobs j ON j.id=r.job_id WHERE r.game_id=$1`,
-        [id, INVESTIGATOR_MODEL],
-      );
-      assert.deepEqual(rows, [
-        { verdict: null, route: "deferred", operational_error: null, final_version: "0", paid: 0 },
-      ]);
-      const view = await publicGame(await getGame(id, owner));
-      assert.equal(view.submissionCorrect, false);
-      assert.equal(view.monitor?.status, "caught-up");
-      assert.equal(view.events.find((event) => event.kind === "submit")?.bugsPassed, undefined);
-    });
+          [id, INVESTIGATOR_MODEL],
+        );
+        assert.deepEqual(rows, [
+          {
+            verdict: null,
+            route: "deferred",
+            operational_error: null,
+            final_version: "0",
+            paid: 0,
+          },
+        ]);
+        const view = await publicGame(await getGame(id, owner));
+        assert.equal(view.submissionCorrect, false);
+        assert.equal(view.monitor?.status, "caught-up");
+        assert.equal(view.events.find((event) => event.kind === "submit")?.bugsPassed, undefined);
+      });
 
     await t.test("U6: v17 still reviews a wrong upload", async () => {
       const owner = `any-u6-compat-${randomUUID()}`;
