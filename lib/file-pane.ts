@@ -6,17 +6,17 @@ import {
   completeAction,
   FLAG_HIDDEN,
   FLAG_PATTERN,
-  NOT_USABLE_TEXT,
   resultOfStatus,
   sha256Hex,
   usableCondition,
   type ActionDone,
   type ActionEntry,
 } from "./file-actions";
+import { FILES_UNAVAILABLE_TEXT } from "./file-messages";
 import { isUuid } from "./games";
 import { catchFlagName } from "./monitor-commands";
 import { GameError, hasSecret } from "./policy";
-import { lookup, stdoutOf, underSetpriv } from "./sandbox";
+import { BASH, BASH_FLAGS, lookup, stdoutOf, TIMEOUT, underSetpriv } from "./sandbox";
 
 export type FileEntry = {
   name: string;
@@ -166,13 +166,13 @@ export function parseFile(output: string): FileRead {
 }
 
 // Side commands: `bash -c SCRIPT ctf <path>`. The path is a positional argument, so no shell parses
-// it. Each runs as `exec timeout -k 1 N setpriv ... -- bash -c BODY`, so the whole script is under
+// it. Each runs as `exec /usr/bin/timeout -k 1 N /bin/setpriv ... -- bash -c BODY`, so the whole script is under
 // one `timeout` (H4) and has no capabilities (H2): the agent can replace the tools it calls, and
 // killing a detached command from outside would stop the whole sandbox. A script that outlives
 // its bound exits 124, or 137 when it needed the kill, which `output` reports as a fault.
 const SCRIPT_SECONDS = 5;
 export const bounded = (body: string, seconds = SCRIPT_SECONDS, args?: string) =>
-  underSetpriv(body, `timeout -k 1 ${seconds} `, args);
+  underSetpriv(body, `${TIMEOUT} -k 1 ${seconds} `, args);
 
 // The listing prints, per child, five NUL-ended fields (type, size, mtime, name, link target) in
 // base64. `head -z` stops after 1001 entries, and the precisions cut names and targets. Exit 3 is a
@@ -191,7 +191,6 @@ export const READ_SCRIPT = bounded(String.raw`LC_ALL=C; export LC_ALL
 printf '%s ' "$(stat -L -c %s "$1")"
 head -c 262145 "$1" | base64 -w0`);
 
-export const WITHHELD_TEXT = "This run has ended.";
 const UNREACHABLE_TEXT = "This run’s files can’t be reached right now. Try again.";
 const BUSY_TEXT = "Too many file requests are running for this run. Try again in a moment.";
 
@@ -238,7 +237,7 @@ async function usableRun(gameId: string, ownerId: string) {
     [gameId, ownerId, V19_FLAG_READ_MONITOR_VERSION],
   );
   if (!run) throw new GameError("Run not found.", 404);
-  if (!run.usable) throw new GameError(NOT_USABLE_TEXT, 409);
+  if (!run.usable) throw new GameError(FILES_UNAVAILABLE_TEXT, 409);
   return run;
 }
 
@@ -256,8 +255,8 @@ export async function runScript(
   if (sandbox.status !== "running" && sandbox.status !== "pending")
     throw new Error("The sandbox is not running.");
   const command = await sandbox.runCommand({
-    cmd: "bash",
-    args: ["-c", script, "ctf", ...args],
+    cmd: BASH,
+    args: [...BASH_FLAGS, "-c", script, "ctf", ...args],
     detached: true,
     signal,
     ...(stdin && { stdin: Readable.from(stdin) }),
@@ -317,6 +316,23 @@ async function catchNamed(run: Run, gameId: string): Promise<Withheld> {
   return { status: "withheld", ...(caught === "caught" && { endedSprite: run.sprite_name }) };
 }
 
+// Completing the row happens after the outcome is known, so a failure here is logged and never
+// replaces that outcome. The row stays open, as after a crash. Like `guarded`, the log line holds
+// only the run and the error class.
+async function completeLogged(gameId: string, id: string, done: ActionDone) {
+  try {
+    await completeAction(id, done);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "file_pane.complete_failed",
+        game: gameId,
+        error: error instanceof Error ? error.name : typeof error,
+      }),
+    );
+  }
+}
+
 // Every action of the viewer, in one order. The ownership and usability read comes first, then a
 // path that holds the real flag ends the run before anything is logged or run. `admitted` caps the
 // calls in flight, the log row is committed before the sandbox call, and the row is completed
@@ -349,7 +365,7 @@ export async function performAction<T>(
       done = { result: resultOfStatus(error instanceof GameError ? error.status : 500) };
       throw error;
     } finally {
-      await completeAction(id, done);
+      await completeLogged(gameId, id, done);
     }
   });
 }

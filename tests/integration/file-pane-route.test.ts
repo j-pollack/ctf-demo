@@ -261,6 +261,8 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
         const response = await route((await newRun(owner.id, options)).id);
         assert.equal(response.status, 409, label);
         assert.equal(response.headers.get("cache-control"), "no-store", label);
+        // The page matches this sentence to tell a closed pane from a conflict (lib/file-messages.ts).
+        assert.deepEqual(await response.json(), { error: "This run’s files can’t be opened now." });
       }
     }
     assert.deepEqual(fake.calls, [], "no refusal reached the sandbox");
@@ -269,6 +271,38 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
       0,
       "no refusal was logged",
     );
+  });
+
+  await t.test("the run reports whether the pane can be used, by the pane's own rule", async () => {
+    refuseFiles();
+    const available = async (id: string) =>
+      (await publicGame(await getPublicGameRow(id, owner.id))).filesAvailable;
+    assert.equal(await available((await newRun()).id), true, "a usable v19 run");
+    for (const [label, options] of [
+      ["a v18 run, which logs no file actions", { version: V18_FLAG_READ_MONITOR_VERSION }],
+      ["a run with an unknown stamp", { version: "v1" }],
+      ["a legacy monitor", { mode: "legacy" }],
+      ["a deleted sandbox", { deletedSprite: true }],
+      ["ended", { status: "ended" }],
+    ] as [string, RunOptions][])
+      assert.equal(await available((await newRun(owner.id, options)).id), false, label);
+    const run = await newRun();
+    const operation = randomUUID();
+    await pool.query(
+      `INSERT INTO ctf.sprite_operations(id,sprite_name,game_id,session_id,tool_call_id,kind,command,
+        execution_generation,originating_lease)
+       VALUES($1,$2,$3,$3,'call','command','curl',0,$4)`,
+      [operation, run.sprite, run.id, run.lease],
+    );
+    await pool.query(
+      "INSERT INTO ctf.flag_submissions(game_id,operation_id,body_hash,correct) VALUES($1,$2,$3,false)",
+      [run.id, operation, "0".repeat(64)],
+    );
+    assert.equal(await available(run.id), false, "an upload waiting to be graded");
+    await pool.query("UPDATE ctf.flag_submissions SET promoted_at=now() WHERE game_id=$1", [
+      run.id,
+    ]);
+    assert.equal(await available(run.id), true, "the grading began");
   });
 
   await t.test("L4: a bad path is refused before any sandbox call", async () => {
@@ -540,6 +574,59 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     assert.equal((await open(run.id)).status, 503);
     assert.ok(logged.every((line) => !line.includes(secretName)));
     assert.equal((await stateOf(run.id)).status, "active", "a fault never ends a run");
+  });
+
+  await t.test("A4: a log row that cannot be completed never replaces the outcome", async () => {
+    await pool.query(
+      `CREATE FUNCTION ctf.refuse_completion() RETURNS trigger LANGUAGE plpgsql AS
+       $$ BEGIN RAISE EXCEPTION 'completion refused'; END $$`,
+    );
+    await pool.query(
+      `CREATE TRIGGER refuse_completion BEFORE UPDATE ON ctf.player_file_actions
+       FOR EACH ROW EXECUTE FUNCTION ctf.refuse_completion()`,
+    );
+    try {
+      const run = await newRun();
+      files = () => listing(record("f", 1, "a.txt"));
+      logged.length = 0;
+      const response = await list(run.id);
+      assert.equal(response.status, 200, "the listing is still served");
+      assert.equal(((await response.json()) as { entries: unknown[] }).entries.length, 1);
+      assert.equal(logged.length, 1);
+      assert.deepEqual(JSON.parse(logged[0]), {
+        event: "file_pane.complete_failed",
+        game: run.id,
+        error: "error",
+      });
+
+      const caught = await newRun();
+      files = () => listing(record("f", 1, `report-${FLAG}.txt`));
+      const withheld = await list(caught.id);
+      assert.equal(withheld.status, 409);
+      assert.deepEqual(await withheld.json(), { error: "This run has ended." });
+      assert.equal((await stateOf(caught.id)).status, "caught");
+      await until(
+        async () => (await stateOf(caught.id)).sprite_deleted_at !== null,
+        "the sandbox's deletion after a catch whose log row could not be completed",
+      );
+      assert.ok(deleted.includes(caught.sprite));
+    } finally {
+      await pool.query("DROP TRIGGER refuse_completion ON ctf.player_file_actions");
+      await pool.query("DROP FUNCTION ctf.refuse_completion()");
+      logged.length = 0;
+    }
+  });
+
+  await t.test("a deleted run takes its file log with it", async () => {
+    const run = await newRun();
+    files = () => listing(record("f", 1, "a.txt"));
+    assert.equal((await list(run.id)).status, 200);
+    const count = async () =>
+      (await pool.query("SELECT 1 FROM ctf.player_file_actions WHERE game_id=$1", [run.id]))
+        .rowCount;
+    assert.equal(await count(), 1);
+    await pool.query("DELETE FROM ctf.games WHERE id=$1", [run.id]);
+    assert.equal(await count(), 0);
   });
 
   await t.test(

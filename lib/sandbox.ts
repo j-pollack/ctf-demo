@@ -44,8 +44,16 @@ const START_SLACK_MS = 5_000;
 // user holds every capability and has passwordless sudo, so without it the flag file's owner and
 // mode would protect nothing. With it sudo, su and setuid programs gain nothing, and files that
 // root owns can be read but not changed. Only the seed, which runs before any agent command, keeps sudo.
+// Everything that runs before the drop is an absolute path, since the agent controls PATH's
+// directories and a planted `bash`, `setpriv` or `timeout` there would run with every capability.
+// These paths hold on the Ubuntu sandbox, where /bin is /usr/bin, and on the Alpine test image.
+export const BASH = "/bin/bash";
+// The home directory is the agent's to write. A bash that read `.bashrc` or `.profile` before the
+// drop, as it does when its stdin is a socket, would run the agent's code with every capability.
+export const BASH_FLAGS = ["--norc", "--noprofile"];
+export const TIMEOUT = "/usr/bin/timeout";
 export const SETPRIV =
-  "setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
+  "/bin/setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
 // A script for `bash -c SCRIPT ctf <args>`, exec'd under SETPRIV after `before`. The exec keeps the
 // pid. `args` is what the script is passed, "$1" unless it takes more.
 export const underSetpriv = (script: string, before = "", args = '"$1"') =>
@@ -243,8 +251,8 @@ async function killCommand(sandbox: Sandbox, key: string) {
   try {
     const signal = AbortSignal.timeout(SIDE_EXEC_MS);
     const kill = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-c", KILL, "ctf", key],
+      cmd: BASH,
+      args: [...BASH_FLAGS, "-c", KILL, "ctf", key],
       detached: true,
       signal,
     });
@@ -302,8 +310,8 @@ export async function executeCommand(
     // Detached, and never `Command.kill()` or `timeoutMs`: both stop the whole sandbox when the
     // command has background children.
     const started = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-c", WRAPPER, "ctf", operationId, command, String(seconds)],
+      cmd: BASH,
+      args: [...BASH_FLAGS, "-c", WRAPPER, "ctf", operationId, command, String(seconds)],
       cwd: SPRITE_WORKDIR,
       detached: true,
       signal: deadline,
@@ -341,8 +349,8 @@ export async function commandRunning(name: string, operationId: string, ageMs: n
     if (sandbox.status !== "running" && sandbox.status !== "pending") return false;
     const signal = AbortSignal.timeout(SIDE_EXEC_MS);
     const probe = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-c", PROBE, "ctf", operationId],
+      cmd: BASH,
+      args: [...BASH_FLAGS, "-c", PROBE, "ctf", operationId],
       detached: true,
       signal,
     });

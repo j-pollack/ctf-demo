@@ -386,11 +386,7 @@ export function RunConsole(props: RunConsoleProps) {
             decisions={decisions}
             titleRef={titleRef}
             onClose={inspector === "overlay" ? props.onCloseInspector : undefined}
-            files={
-              game.status === "active" && game.monitorMode === "async"
-                ? { onHold: setFilesHeld }
-                : undefined
-            }
+            files={game.filesAvailable ? { onHold: setFilesHeld } : undefined}
           />
         )}
       </div>

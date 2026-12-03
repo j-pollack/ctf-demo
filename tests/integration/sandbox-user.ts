@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
+import { BASH } from "../../lib/sandbox";
 
 // The Docker image that stands in for a Vercel Sandbox: GNU bash, coreutils and findutils, and
 // util-linux's setpriv and setsid. A change to the Dockerfile moves the tag.
@@ -17,7 +18,7 @@ export async function docker(...args: string[]) {
 // Vercel Sandbox. Docker's default bounding set refuses the capabilities, so the container is
 // given all of them.
 const AS_SANDBOX_USER = [
-  "setpriv",
+  "/bin/setpriv",
   "--reuid=1000",
   "--regid=1000",
   "--init-groups",
@@ -89,4 +90,4 @@ export async function execAsUser(
 }
 
 export const asUser = (container: string, script: string, env?: string[]) =>
-  execAsUser(container, ["bash", "-c", script], env);
+  execAsUser(container, [BASH, "-c", script], env);

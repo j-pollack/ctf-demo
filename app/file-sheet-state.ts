@@ -1,9 +1,6 @@
-import {
-  FILES_UNAVAILABLE_TEXT,
-  RUN_ENDED_TEXT,
-  type FileRead,
-  type FileResult,
-} from "@/app/file-api";
+import { type FileRead, type FileResult } from "@/app/file-api";
+import { isWithin } from "@/app/file-paths";
+import { FILES_UNAVAILABLE_TEXT, RUN_ENDED_TEXT } from "@/lib/file-messages";
 
 // The sheet over the sessions: one file, its text, a draft while it is edited, and the progress of
 // a save. Every step returns a new state.
@@ -118,6 +115,20 @@ export function saveFinished(state: SheetState, result: FileResult<true>): Sheet
 function leaving(state: SheetState, go: () => SheetState): SheetState {
   return dirty(state) && !state.warned ? { ...state, warned: true } : go();
 }
+// A rename or delete of `path` takes the open file away when it is that path or below it. With
+// unsaved changes it needs the same request twice, like closing.
+export function removalRequested(
+  state: SheetState | null,
+  path: string,
+): { state: SheetState | null; proceed: boolean } {
+  const blocked = state && isWithin(state.path, path) && dirty(state) && !state.warned;
+  return blocked ? { state: { ...state, warned: true }, proceed: false } : { state, proceed: true };
+}
+// The sheet after `path` was renamed or deleted: closed, with no draft, if it held that file.
+export const removed = (state: SheetState | null, path: string) =>
+  state && isWithin(state.path, path)
+    ? { ...state, open: false, draft: null, warned: false }
+    : state;
 export const closeRequested = (state: SheetState): SheetState =>
   leaving(state, () => ({ ...state, open: false, draft: null, warned: false }));
 export const openRequested = (state: SheetState, path: string): SheetState =>

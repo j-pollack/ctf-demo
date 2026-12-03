@@ -5,7 +5,7 @@
 -- bytes sent for a save or create, and of the text shown for a read.
 CREATE TABLE IF NOT EXISTS ctf.player_file_actions (
   id bigserial PRIMARY KEY,
-  game_id uuid NOT NULL REFERENCES ctf.games(id),
+  game_id uuid NOT NULL REFERENCES ctf.games(id) ON DELETE CASCADE,
   action text NOT NULL CHECK (action IN ('list','read','save','create','delete','rename','mkdir')),
   path text NOT NULL,
   new_path text,

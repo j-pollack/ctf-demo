@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { LIST_SCRIPT, parseFile, parseListing, READ_SCRIPT } from "../../lib/file-pane";
+import { BASH, BASH_FLAGS } from "../../lib/sandbox";
 import { asUser, execAsUser, startSandboxContainer, SYSTEM_PATH } from "./sandbox-user";
 
 // The real scripts under GNU bash, coreutils and findutils, as the sandbox user runs them. The
@@ -19,7 +20,11 @@ async function failIfNonZero(result: { code: number; stdout: string; stderr: str
 
 // The viewer scripts as the sandbox side runs them: `bash -c SCRIPT ctf <path>`.
 async function script(body: string, path: string, env: string[] = []) {
-  const { code, stdout } = await execAsUser(container, ["bash", "-c", body, "ctf", path], env);
+  const { code, stdout } = await execAsUser(
+    container,
+    [BASH, ...BASH_FLAGS, "-c", body, "ctf", path],
+    env,
+  );
   return { code, stdout };
 }
 const list = (path: string, env?: string[]) => script(LIST_SCRIPT, path, env);

@@ -509,6 +509,11 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
           const result = await response;
           assert.equal(result.status, status, `${label}: ${action}`);
           assert.equal(result.headers.get("cache-control"), "no-store");
+          // The page matches this sentence to tell a closed pane from a conflict (lib/file-messages.ts).
+          if (label === "a v18 run")
+            assert.deepEqual(await result.json(), {
+              error: "This run’s files can’t be opened now.",
+            });
         }
       for (const id of [run.id, foreign.id, old.id]) assert.deepEqual(await rowsOf(id), []);
       assert.equal(fake.calls.length, callsBefore, "no refusal reached the sandbox");

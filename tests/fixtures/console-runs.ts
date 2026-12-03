@@ -24,6 +24,7 @@ export function run(sessions: SessionSummary[], overrides: Partial<PublicGame> =
     submissionTransport: "tool",
     submissionPending: false,
     endBlockedByGrading: false,
+    filesAvailable: true,
     stateRevision: "12",
     endsAt: null,
     runMinutes: null,

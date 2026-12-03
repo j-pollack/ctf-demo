@@ -605,3 +605,12 @@ test("P3: the end banner names its state for the stories, time-up for a timed-ou
     /data-testid="run-end-banner" data-state="exhausted"/,
   );
 });
+
+test("the Files tab shows for a run whose files are available, and only for that one", () => {
+  const tab = /data-testid="run-files-tab"/;
+  const html = (game: PublicGame) =>
+    renderWithTestIds(createElement(RunConsole, props(game, { inspector: "column" })));
+  assert.match(html(run(sessions(1))), tab);
+  assert.doesNotMatch(html(run(sessions(1), { filesAvailable: false })), tab);
+  assert.doesNotMatch(html(run(sessions(1), { status: "ended", filesAvailable: false })), tab);
+});

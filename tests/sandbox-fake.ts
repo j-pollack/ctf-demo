@@ -11,8 +11,10 @@ import { APIError, Command, Sandbox, Session } from "@vercel/sandbox";
 // kill script or probe has to be a change to this file as well.
 
 // What every command, side exec and viewer script runs under: no capabilities, no new privileges.
+// The programs that run before the drop are absolute paths, so a planted one on the agent's PATH
+// never runs with a capability.
 const GOLDEN_SETPRIV =
-  "setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
+  "/bin/setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
 const golden = (script: string) => `'${script.replaceAll("'", "'\\''")}'`;
 
 const GOLDEN_INNER = String.raw`mkdir -p /tmp/.ctf-cmd
@@ -43,14 +45,14 @@ const GOLDEN_LIST_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -d "$1" ] || exit 3
 [ -r "$1" ] && [ -x "$1" ] || exit 5
 find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0`;
-export const GOLDEN_LIST = `exec timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_LIST_BODY)} ctf "$1"`;
+export const GOLDEN_LIST = `exec /usr/bin/timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_LIST_BODY)} ctf "$1"`;
 const GOLDEN_READ_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 6
 [ -r "$1" ] || exit 5
 printf '%s ' "$(stat -L -c %s "$1")"
 head -c 262145 "$1" | base64 -w0`;
-export const GOLDEN_READ = `exec timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_READ_BODY)} ctf "$1"`;
+export const GOLDEN_READ = `exec /usr/bin/timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_READ_BODY)} ctf "$1"`;
 // The change scripts, written out a second time like the others. Each takes its arguments as
 // "$@", reads the new bytes from stdin for a save or create, and runs under one `timeout`.
 const GOLDEN_CHANGE_PRELUDE = String.raw`LC_ALL=C; export LC_ALL
@@ -58,7 +60,7 @@ fail() { case "$1" in *': Permission denied'|*': Operation not permitted'|*': Re
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 `;
 const goldenChange = (body: string) =>
-  `exec timeout -k 1 8 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_CHANGE_PRELUDE + body)} ctf "$@"`;
+  `exec /usr/bin/timeout -k 1 8 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_CHANGE_PRELUDE + body)} ctf "$@"`;
 export const GOLDEN_SAVE = goldenChange(String.raw`IFS= read -r -d '' t < <(readlink -fz -- "$1")
 [ -e "$t" ] || exit 3
 [ -f "$t" ] || exit 6
@@ -418,11 +420,21 @@ export function patchSandboxSdk(
     "runCommand",
     guarded(async function (this: Sandbox, params: RunParams) {
       const name = this.name;
-      assert.equal(params.cmd, "bash", "Commands run under bash");
+      // Only the seed is not detached. It runs before any agent command and keeps sudo, so it alone
+      // resolves bash by PATH.
+      assert.equal(params.cmd, params.detached ? "/bin/bash" : "bash", "Commands run under bash");
       assert.ok(params.signal, "Every call is bounded by a signal");
       assert.ok(!("timeoutMs" in params), "timeoutMs stops the whole sandbox");
       assert.ok(!("sudo" in params), "Nothing runs as root from here");
-      const args = params.args ?? [];
+      // A detached call runs a script before the drop, where bash must read no startup file: the
+      // agent can write its home. Past that check the call is read as `-c SCRIPT ctf ...`.
+      if (params.detached)
+        assert.deepEqual(
+          params.args?.slice(0, 2),
+          ["--norc", "--noprofile"],
+          "Unexpected bash flags",
+        );
+      const args = (params.detached ? params.args?.slice(2) : params.args) ?? [];
       if (args[1] === GOLDEN_KILL) return kill(name, params, args);
       if (args[1] === GOLDEN_PROBE) return probe(name, params, args);
       const script = FILE_SCRIPTS.find(({ golden }) => golden === args[1]);

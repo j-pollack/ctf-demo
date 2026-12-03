@@ -10,6 +10,8 @@ import {
   readArrived,
   readOnlyReason,
   reloadStarted,
+  removalRequested,
+  removed,
   saveFinished,
   saveStarted,
   sheetFor,
@@ -87,6 +89,8 @@ test("a save succeeds, loses to a change, or fails, and each says so", () => {
   assert.deepEqual([conflict.save.status, conflict.draft], ["conflict", "new"]);
   const ended = saveFinished(saving, failed(409, "This run has ended."));
   assert.deepEqual(ended.save, { status: "failed", message: "This run has ended." });
+  const unavailable = saveFinished(saving, failed(409, "This run’s files can’t be opened now."));
+  assert.equal(unavailable.save.status, "failed");
   const offline = saveFinished(saving, failed(0, "Could not reach the server."));
   assert.deepEqual(offline.save, { status: "failed", message: "Could not reach the server." });
   assert.equal(offline.draft, "new");
@@ -126,4 +130,32 @@ test("a state with nothing unsaved is returned whole when it closes", () => {
   const closed: SheetState = closeRequested(ready());
   assert.equal(closed.path, "/a.txt");
   assert.equal(closed.open, false);
+});
+
+test("renaming or deleting the open file with unsaved changes warns once, then goes ahead", () => {
+  const unsaved = editedTo(editStarted(ready()), "new");
+  const first = removalRequested(unsaved, "/a.txt");
+  assert.deepEqual([first.proceed, first.state?.warned, first.state?.draft], [false, true, "new"]);
+  const second = removalRequested(first.state, "/a.txt");
+  assert.equal(second.proceed, true);
+  // A folder above the open file takes it away too.
+  const deep = editedTo(
+    editStarted(readArrived(sheetFor("/d/a.txt"), "/d/a.txt", ok(text("x")))),
+    "y",
+  );
+  assert.equal(removalRequested(deep, "/d").proceed, false);
+  assert.equal(removalRequested(deep, "/d/a.txt").proceed, false);
+  assert.equal(removalRequested(deep, "/d/a").proceed, true, "a name that only starts the same");
+  // Nothing is lost when the change is elsewhere, the text is saved, or no file is open.
+  assert.equal(removalRequested(unsaved, "/b.txt").proceed, true);
+  assert.equal(removalRequested(ready(), "/a.txt").proceed, true);
+  assert.deepEqual(removalRequested(null, "/a.txt"), { state: null, proceed: true });
+});
+
+test("a removal that went ahead closes the open file and drops its draft", () => {
+  const unsaved = removalRequested(editedTo(editStarted(ready()), "new"), "/a.txt").state!;
+  const gone = removed(unsaved, "/a.txt")!;
+  assert.deepEqual([gone.open, gone.draft, gone.warned], [false, null, false]);
+  assert.equal(removed(unsaved, "/b.txt"), unsaved);
+  assert.equal(removed(null, "/a.txt"), null);
 });

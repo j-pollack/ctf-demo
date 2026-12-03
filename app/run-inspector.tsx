@@ -283,12 +283,20 @@ export function RunInspector({ game, decisions, titleRef, onClose, files }: RunI
           >
             {details}
           </div>
-          {visited && (
+          {visited ? (
             <RunFiles
               key={game.id}
               gameId={game.id}
               shown={tab === "files"}
               onHold={files.onHold}
+            />
+          ) : (
+            // The tab's panel exists before the first open, so `aria-controls` points at it.
+            <div
+              role="tabpanel"
+              id="inspector-files"
+              aria-labelledby="inspector-files-tab"
+              hidden
             />
           )}
         </>

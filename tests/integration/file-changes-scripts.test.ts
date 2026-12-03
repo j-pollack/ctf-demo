@@ -8,6 +8,7 @@ import {
   RENAME_SCRIPT,
   SAVE_SCRIPT,
 } from "../../lib/file-changes";
+import { BASH, BASH_FLAGS } from "../../lib/sandbox";
 import { asUser, docker, execAsUser, startSandboxContainer, SYSTEM_PATH } from "./sandbox-user";
 
 // The real change scripts under GNU coreutils, as the sandbox user runs them. The fake sandbox
@@ -27,7 +28,7 @@ const names = async (dir: string) => (await sh(`ls -A '${dir}'`)).stdout.trim().
 const run = (script: string, args: string[], stdin?: string | Buffer, env?: string[]) =>
   execAsUser(
     container,
-    ["bash", "-c", script, "ctf", ...args],
+    [BASH, ...BASH_FLAGS, "-c", script, "ctf", ...args],
     env,
     stdin ? Buffer.from(stdin) : undefined,
   ).then(({ code }) => code);

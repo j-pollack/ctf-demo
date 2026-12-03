@@ -5,10 +5,6 @@ export type FileFailure = { ok: false; status: number; message: string };
 export type FileResult<T> = { ok: true; value: T } | FileFailure;
 export type Listing = { entries: FileEntry[]; truncated: boolean };
 
-// The sentences the routes send for a run that cannot be acted on, which the page tells apart from
-// a 409 that means a file changed or a path exists.
-export const RUN_ENDED_TEXT = "This run has ended.";
-export const FILES_UNAVAILABLE_TEXT = "This run’s files can’t be opened now.";
 const UNREACHABLE_TEXT = "Could not reach the server. Check your connection and try again.";
 const BAD_ANSWER_TEXT = "The server sent an answer this page can’t read. Try again.";
 const FALLBACK: Record<number, string> = {

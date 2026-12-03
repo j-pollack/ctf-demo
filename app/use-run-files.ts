@@ -4,11 +4,14 @@ import * as api from "@/app/file-api";
 import { joinPath, nameProblem, parentOf } from "@/app/file-paths";
 import {
   closeRequested,
+  DISCARD_TEXT,
   editedTo,
   editStarted,
   openRequested,
   readArrived,
   reloadStarted,
+  removalRequested,
+  removed,
   saveFinished,
   saveStarted,
   sheetFor,
@@ -30,8 +33,6 @@ import {
 export type NameForm =
   | { kind: "file" | "folder"; folder: string }
   | { kind: "rename"; path: string };
-
-const isWithin = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`);
 
 // The files of one run: the tree, the sheet, and every call to the run's file routes. The caller
 // keys it by run, so a run's state never carries over to another.
@@ -73,10 +74,15 @@ export function useRunFiles(gameId: string) {
     setSheet(next);
     if (next.path === path && next.read.status === "loading") void readInto(path);
   };
-  const closeSheetFor = (path: string) =>
-    setSheet((current) =>
-      current && isWithin(current.path, path) ? { ...current, open: false } : current,
-    );
+  // Warns, once, before a change takes away a file that has unsaved changes. True when it may go on.
+  const mayRemove = (path: string) => {
+    const { state, proceed } = removalRequested(sheet, path);
+    if (!proceed) {
+      setSheet(state);
+      setNotice(DISCARD_TEXT);
+    }
+    return proceed;
+  };
 
   const toggleFolder = (path: string) => {
     if (toggleNeedsLoad(tree, path)) void loadFolder(path);
@@ -136,12 +142,13 @@ export function useRunFiles(gameId: string) {
     const problem = nameProblem(name);
     if (!form || problem) return setNotice(problem);
     if (form.kind === "rename") {
+      if (!mayRemove(form.path)) return;
       const to = joinPath(parentOf(form.path), name);
       const kind = tree.selected?.kind ?? "file";
       return change(
         () => api.renameEntry(gameId, form.path, to),
         () => {
-          closeSheetFor(form.path);
+          setSheet((current) => removed(current, form.path));
           setTree((current) => selecting(current, { path: to, kind }));
           void loadFolder(parentOf(to));
         },
@@ -167,10 +174,11 @@ export function useRunFiles(gameId: string) {
   const confirmDelete = () => {
     if (!confirming) return;
     const path = confirming;
+    if (!mayRemove(path)) return;
     return change(
       () => api.deleteEntry(gameId, path),
       () => {
-        closeSheetFor(path);
+        setSheet((current) => removed(current, path));
         setTree((current) => ({ ...current, selected: null }));
         void loadFolder(parentOf(path));
       },

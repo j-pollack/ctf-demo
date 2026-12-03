@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
 import { db } from "./db";
 import { OVER_TIME, transaction } from "./games";
+import { FILES_UNAVAILABLE_TEXT } from "./file-messages";
 import { GameError } from "./policy";
 
 // The player's file viewer logs every action it runs for the monitor. A row is committed before
@@ -36,7 +37,6 @@ export const FLAG_HIDDEN = "[flag hidden]";
 export const FLAG_PATTERN = /flag\{[A-Za-z0-9_-]{32}\}/g;
 export const MAX_LOG_BYTES = 1024 * 1024;
 export const MAX_LOG_ROWS = 5000;
-export const NOT_USABLE_TEXT = "This run’s files can’t be opened now.";
 const LOG_FULL_TEXT = "This run’s file log is full, so no more file actions can run.";
 
 // Every literal flag, whatever its hash, so a log reveals nothing about which one is real.
@@ -97,7 +97,7 @@ export async function beginAction(gameId: string, entry: ActionEntry) {
       `SELECT ${usableCondition("$2")} AS usable FROM ctf.games g WHERE g.id=$1 FOR UPDATE`,
       [gameId, V19_FLAG_READ_MONITOR_VERSION],
     );
-    if (!run?.usable) throw new GameError(NOT_USABLE_TEXT, 409);
+    if (!run?.usable) throw new GameError(FILES_UNAVAILABLE_TEXT, 409);
     const {
       rows: [log],
     } = await client.query<{ bytes: string; rows: number }>(

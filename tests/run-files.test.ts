@@ -257,6 +257,11 @@ test("the details column has Files and Details tabs only for a run that can show
   assert.match(tab("run-files-tab")!, /tabindex="-1"/);
   // Details is the one shown, and the files have not loaded before their tab is opened.
   assert.match(tabs, /id="inspector-details"[^>]*><section>/);
-  assert.doesNotMatch(tabs, /id="inspector-files"|file-tree/);
+  // The Files tab's panel exists from the start, so its aria-controls points at something.
+  assert.match(
+    tabs,
+    /<div[^>]*role="tabpanel"[^>]*id="inspector-files"[^>]*hidden=""[^>]*><\/div>/,
+  );
+  assert.doesNotMatch(tabs, /file-tree/);
   assert.doesNotMatch(tabs, /id="inspector-details"[^>]*hidden/);
 });

@@ -251,6 +251,8 @@ export type PublicGame = {
   submissionPending: boolean;
   // An upload is waiting to be graded, so ending the run is refused until grading begins.
   endBlockedByGrading: boolean;
+  // Whether the player's file pane can act on the run now, by the same rule its routes use.
+  filesAvailable: boolean;
   submissionCorrect?: boolean;
   stateRevision: string;
   // When the run's time runs out, or null for a run that has no limit.

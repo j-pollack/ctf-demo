@@ -3,6 +3,9 @@ const MAX_NAME_BYTES = 255;
 export const joinPath = (folder: string, name: string) =>
   folder === "/" ? `/${name}` : `${folder}/${name}`;
 export const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
+// The path itself, or something below it.
+export const isWithin = (path: string, parent: string) =>
+  path === parent || path.startsWith(`${parent}/`);
 export const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 // Each folder on the way to the path, then the path itself.

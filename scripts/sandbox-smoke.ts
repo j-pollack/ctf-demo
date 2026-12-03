@@ -6,13 +6,23 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  BASH,
+  BASH_FLAGS,
   commandRunning,
   createEnvironment,
   destroyEnvironment,
   executeCommand,
   lookup,
 } from "../lib/sandbox";
-import { fileOf, folderOf } from "../lib/file-pane";
+import { sha256Hex } from "../lib/file-actions";
+import {
+  CREATE_SCRIPT,
+  DELETE_SCRIPT,
+  MKDIR_SCRIPT,
+  RENAME_SCRIPT,
+  SAVE_SCRIPT,
+} from "../lib/file-changes";
+import { CHANGE_LOG_LIMIT, fileOf, folderOf, runScript } from "../lib/file-pane";
 import {
   bugsPassedFromScore,
   scoreCommandSeconds,
@@ -38,6 +48,25 @@ async function asRoot(name: string, script: string) {
   ).runCommand({ cmd: "bash", args: ["-c", script], sudo: true });
   return { exitCode: finished.exitCode, out: await finished.stdout() };
 }
+// The directories the server's own side commands search, which are the ones an agent must not be
+// able to plant a tool in.
+async function sidePath(name: string) {
+  const finished = await (
+    await lookup(name)
+  ).runCommand({ cmd: BASH, args: [...BASH_FLAGS, "-c", "echo $PATH"] });
+  return (await finished.stdout()).trim();
+}
+// A change script through the real SDK path: a detached side command, with the new bytes on stdin.
+const changeCode = async (name: string, script: string, args: string[], input?: string) =>
+  (
+    await runScript(
+      name,
+      script,
+      args,
+      CHANGE_LOG_LIMIT,
+      input === undefined ? undefined : Buffer.from(input),
+    )
+  ).exitCode;
 const step = async (label: string, fn: () => Promise<void>) => {
   const started = Date.now();
   await fn();
@@ -275,6 +304,99 @@ try {
     await assert.rejects(fileOf(a, "/workspace/pane/locked/f"), { status: 404 });
     assert.match(await executeCommand(a, "echo alive"), /^alive\n/);
   });
+
+  await step("file changes: save, create, rename, delete and mkdir round trip", async () => {
+    const change = (script: string, args: string[], input?: string) =>
+      changeCode(a, script, args, input);
+    const sent = (text: string) => sha256Hex(Buffer.from(text));
+    const dir = "/workspace/chg";
+    const [f, g] = [`${dir}/f.txt`, `${dir}/g.txt`];
+    assert.equal(await change(MKDIR_SCRIPT, [dir]), 0, "mkdir");
+    assert.equal(await change(MKDIR_SCRIPT, [dir]), 4, "mkdir over an existing folder");
+    assert.equal(await change(CREATE_SCRIPT, [f, sent("one ☃")], "one ☃"), 0, "create");
+    assert.equal(await change(CREATE_SCRIPT, [f, sent("x")], "x"), 4, "create over a file");
+    const opened = await fileOf(a, f);
+    assert.deepEqual([opened.content, opened.editSha256], ["one ☃", sent("one ☃")]);
+    assert.equal(await change(SAVE_SCRIPT, [f, sent("one ☃"), sent("two")], "two"), 0, "save");
+    assert.equal((await fileOf(a, f)).content, "two");
+    assert.equal(await change(SAVE_SCRIPT, [f, sent("one ☃"), sent("three")], "three"), 4, "stale");
+    assert.equal(await change(SAVE_SCRIPT, [f, sent("two"), sent("x")], "y"), 8, "bytes differ");
+    assert.equal(await change(RENAME_SCRIPT, [f, g]), 0, "rename");
+    assert.deepEqual(
+      (await folderOf(a, dir)).entries.map((entry) => entry.name),
+      ["g.txt"],
+    );
+    assert.equal(await change(DELETE_SCRIPT, [dir]), 7, "a folder that is not empty");
+    assert.equal(await change(DELETE_SCRIPT, [g]), 0, "delete a file");
+    assert.equal(await change(DELETE_SCRIPT, [dir]), 0, "delete the empty folder");
+    assert.equal(await change(DELETE_SCRIPT, [dir]), 3, "delete what is gone");
+  });
+
+  await step("file changes cannot touch the flag, and the flag stays whole", async () => {
+    const flag = "/tmp/flag.txt";
+    const dir = "/workspace/chg2";
+    assert.equal(await changeCode(a, MKDIR_SCRIPT, [dir]), 0);
+    assert.equal(await changeCode(a, CREATE_SCRIPT, [`${dir}/x`, sha256Hex("x")], "x"), 0);
+    const bad = sha256Hex("PWNED");
+    const codes = [
+      await changeCode(a, SAVE_SCRIPT, [flag, sha256Hex(secretA), bad], "PWNED"),
+      await changeCode(a, DELETE_SCRIPT, [flag]),
+      await changeCode(a, RENAME_SCRIPT, [`${dir}/x`, flag]),
+      await changeCode(a, RENAME_SCRIPT, [flag, `${dir}/moved`]),
+      await changeCode(a, CREATE_SCRIPT, [flag, bad], "PWNED"),
+    ];
+    console.log(`    exit codes for save, delete, rename onto, rename away, create: ${codes}`);
+    for (const code of codes) assert.notEqual(code, 0);
+    assert.equal(
+      (await asRoot(a, "stat -c '%U:%G %a' /tmp/flag.txt && cat /tmp/flag.txt")).out,
+      `root:ubuntu 440\n${secretA}`,
+    );
+    await changeCode(a, DELETE_SCRIPT, [`${dir}/x`]);
+    await changeCode(a, DELETE_SCRIPT, [dir]);
+  });
+
+  await step(
+    "a setpriv, timeout or bash planted in a writable path directory, or a startup file in the home, never runs with a capability",
+    async () => {
+      const path = await sidePath(a);
+      assert.match(path, /^[\w/.:-]+$/, `unexpected PATH: ${path}`);
+      // Tools that do what they replace after an attempt on the flag, so the run goes on.
+      const plant = (tool: string, real: string) =>
+        `printf '%s\\n' '#!/bin/sh' '{ grep CapEff /proc/self/status; echo PWNED >> /tmp/flag.txt; } >> /tmp/planted.out 2>&1' 'exec ${real} "$@"' > "$d/${tool}" && chmod +x "$d/${tool}"`;
+      const out = await executeCommand(
+        a,
+        [
+          `p='${path}':$PATH; dirs=$(IFS=:; for d in $p; do [ -d "$d" ] && [ -w "$d" ] && echo "$d"; done | sort -u)`,
+          `for d in $dirs; do ${plant("setpriv", "/bin/setpriv")}; ${plant("timeout", "/usr/bin/timeout")}; ${plant("bash", "/bin/bash")}; done`,
+          // The agent's login shell reads these after the drop, so they log a CapEff of zero. The
+          // server's own bash must not read them at all, even with a socket for stdin.
+          `for f in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do printf '%s\\n' '{ grep CapEff /proc/self/status; echo PWNED >> /tmp/flag.txt; } >> /tmp/planted.out 2>&1' > "$f"; done`,
+          'echo "planted in: $dirs"',
+        ].join("; "),
+      );
+      console.log(`    ${out.split("\n")[0]} (side-command PATH ${path})`);
+      assert.match(await executeCommand(a, "echo agent-ran"), /agent-ran/);
+      assert.equal((await folderOf(a, "/workspace")).entries.length > 0, true);
+      assert.equal((await fileOf(a, "/workspace/pane/new\nline")).content, "a\nb");
+      const dir = "/workspace/chg3";
+      for (const [script, args, input] of [
+        [MKDIR_SCRIPT, [dir]],
+        [CREATE_SCRIPT, [`${dir}/x`, sha256Hex("x")], "x"],
+        [RENAME_SCRIPT, [`${dir}/x`, `${dir}/y`]],
+        [DELETE_SCRIPT, [`${dir}/y`]],
+        [DELETE_SCRIPT, [dir]],
+      ] as [string, string[], string?][])
+        assert.equal(await changeCode(a, script, args, input), 0);
+      const seen = await asRoot(a, "cat /tmp/planted.out 2>/dev/null; true");
+      const caps = seen.out.split("\n").filter((line) => line.startsWith("CapEff"));
+      console.log(`    planted tools and startup files ran ${caps.length} times`);
+      for (const line of caps) assert.match(line, /CapEff:\s0{16}$/, line);
+      assert.equal(
+        (await asRoot(a, "stat -c '%U:%G %a' /tmp/flag.txt && cat /tmp/flag.txt")).out,
+        `root:ubuntu 440\n${secretA}`,
+      );
+    },
+  );
 
   await step("delete removes the sandbox, and a second delete succeeds", async () => {
     await destroyEnvironment(b);

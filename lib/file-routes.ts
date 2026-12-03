@@ -1,5 +1,6 @@
 import { afterResponse } from "./auth";
-import { WITHHELD_TEXT, type Acted, type Withheld } from "./file-pane";
+import { RUN_ENDED_TEXT } from "./file-messages";
+import type { Acted, Withheld } from "./file-pane";
 import { checkOrigin, checkSameSite, errorResponse, player } from "./http";
 import { deleteSpriteAfterEnd } from "./monitor-commands";
 
@@ -29,7 +30,7 @@ export async function fileRoute(
     const result = await handler(await player(request));
     if (result instanceof Response) return result;
     if (result.endedSprite) afterResponse(deleteSpriteAfterEnd(result.endedSprite));
-    return stored({ error: WITHHELD_TEXT }, 409);
+    return stored({ error: RUN_ENDED_TEXT }, 409);
   } catch (error) {
     const response = errorResponse(error);
     response.headers.set("Cache-Control", "no-store");
