@@ -644,4 +644,92 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
       assert.equal((await rowsOf(run.id)).length, 5000);
     },
   );
+
+  await t.test(
+    "an agent's device-login token lists, reads and saves with no cookie, Origin or Sec-Fetch-Site",
+    async () => {
+      const { approveAgent } = await import("../../lib/agents");
+      let client = 0;
+      const authCall = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+        auth.handler(
+          new Request(`${SITE}/api/auth${path}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-forwarded-for": `198.51.100.${++client}`,
+              ...headers,
+            },
+            body: JSON.stringify(body),
+          }),
+        );
+      const asked = await (await authCall("/device/code", { client_id: "ctf-agent" })).json();
+      const claimed = await auth.handler(
+        new Request(`${SITE}/api/auth/device?user_code=${asked.user_code}`, {
+          headers: { cookie: owner.cookie, "x-forwarded-for": "198.51.100.200" },
+        }),
+      );
+      assert.equal(claimed.status, 200);
+      await approveAgent(new Headers({ cookie: owner.cookie }), asked.user_code, "file agent");
+      // The poll interval is five seconds, and the code is already approved.
+      await delay(5_100);
+      const issued = await authCall("/device/token", {
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: asked.device_code,
+        client_id: "ctf-agent",
+      });
+      assert.equal(issued.status, 200);
+      const bearer = { authorization: `Bearer ${(await issued.json()).access_token}` };
+
+      const run = await newRun();
+      const text = "agent edit\n";
+      const seen: string[] = [];
+      files = (_sprite, call) => {
+        seen.push(call.script);
+        if (call.script === "list") return listing(record("f", 5, "a.txt"));
+        if (call.script === "read") return content("hello");
+        return OK;
+      };
+      const listed = await api.list(run.id, "/w", bearer);
+      assert.equal(listed.status, 200);
+      assert.equal((await api.read(run.id, "/w/a.txt", bearer)).status, 200);
+      const saved = await api.save(
+        run.id,
+        { path: "/w/a.txt", content: text, editSha256: sha("hello") },
+        bearer,
+      );
+      assert.equal(saved.status, 200, await saved.clone().text());
+      assert.deepEqual(seen, ["list", "read", "save"]);
+      const actions = (await rowsOf(run.id)).map((row) => [row.action, row.path, row.result]);
+      assert.deepEqual(actions, [
+        ["list", "/w", "ok"],
+        ["read", "/w/a.txt", "ok"],
+        ["save", "/w/a.txt", "ok"],
+      ]);
+
+      // A browser cookie is still held to its Origin, and a bad token is no one.
+      noCalls();
+      assert.equal(
+        (await api.list(run.id, "/w", { ...MEMBER, "sec-fetch-site": "cross-site" })).status,
+        403,
+      );
+      assert.equal(
+        (
+          await api.save(
+            run.id,
+            { path: "/w/a.txt", content: text, editSha256: sha("x") },
+            {
+              cookie: owner.cookie,
+              "sec-fetch-site": "cross-site",
+            },
+          )
+        ).status,
+        403,
+      );
+      assert.equal(
+        (await api.list(run.id, "/w", { authorization: "Bearer not-a-session" })).status,
+        401,
+      );
+      assert.equal((await rowsOf(run.id)).length, 3, "the refusals logged nothing");
+    },
+  );
 });
