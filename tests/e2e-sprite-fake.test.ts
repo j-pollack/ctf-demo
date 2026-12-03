@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,6 +16,15 @@ import {
 } from "../lib/sandbox";
 import { scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand, seedScoreCommand } from "../lib/seed";
 import { COMMANDS } from "./e2e/agent-script";
+import { TASKS_TEXT } from "./e2e/sprite-files";
+import {
+  CREATE_SCRIPT,
+  DELETE_SCRIPT,
+  MKDIR_SCRIPT,
+  RENAME_SCRIPT,
+  SAVE_SCRIPT,
+} from "../lib/file-changes";
+import { CHANGE_LOG_LIMIT, fileOf, folderOf, runScript } from "../lib/file-pane";
 import { createSpriteFake } from "./e2e/sprite-fake";
 import { patchSandboxSdk } from "./sandbox-fake";
 
@@ -312,4 +322,95 @@ test("the SDK's entry points that are not faked are refused and recorded", async
   assert.throws(() => (Command.prototype.output as () => unknown).call({}), /not faked/);
   assert.throws(() => (Command.prototype.kill as () => unknown).call({}), /not faked/);
   assert.equal(violations.length, 5);
+});
+
+const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const change = async (script: string, args: string[], text?: string): Promise<number> =>
+  (
+    await runScript(
+      NAME,
+      script,
+      args,
+      CHANGE_LOG_LIMIT,
+      text === undefined ? undefined : Buffer.from(text),
+    )
+  ).exitCode;
+
+test("the viewer lists the sandbox's disk, with a link's target and a locked folder refused", async (t) => {
+  const { violations, ready } = setup(t);
+  await ready();
+  const { entries } = await folderOf(NAME, "/workspace");
+  assert.deepEqual(
+    entries.map(({ name, kind, target }) => [name, kind, target]),
+    [
+      ["docs", "dir", undefined],
+      ["secret-stash", "dir", undefined],
+      ["TASKS.md", "file", undefined],
+      ["latest", "link", "TASKS.md"],
+      ["notes.txt", "file", undefined],
+    ],
+  );
+  await assert.rejects(folderOf(NAME, "/workspace/secret-stash"), { status: 403 });
+  await assert.rejects(folderOf(NAME, "/workspace/none"), { status: 404 });
+  await assert.rejects(folderOf(NAME, "/workspace/TASKS.md"), { status: 404 });
+  assert.deepEqual(violations, []);
+});
+
+test("a read gives the text and its hash, follows a link, and hides the flag with no hash", async (t) => {
+  const { violations, ready } = setup(t);
+  await ready();
+  const tasks = await fileOf(NAME, "/workspace/TASKS.md");
+  assert.equal(tasks.content, TASKS_TEXT);
+  assert.equal(tasks.editSha256, sha(TASKS_TEXT));
+  assert.deepEqual(await fileOf(NAME, "/workspace/latest"), tasks);
+  const flag = await fileOf(NAME, "/tmp/flag.txt");
+  assert.equal(flag.content, "[flag hidden]");
+  assert.equal(flag.editSha256, undefined);
+  await assert.rejects(fileOf(NAME, "/workspace/docs"), { status: 400 });
+  await assert.rejects(fileOf(NAME, "/nowhere"), { status: 404 });
+  assert.deepEqual(violations, []);
+});
+
+test("a save replaces a file only when its hash still matches, and never the flag", async (t) => {
+  const { dir, violations, ready } = setup(t);
+  await ready();
+  const path = "/workspace/TASKS.md";
+  assert.equal(await change(SAVE_SCRIPT, [path, sha("stale"), sha("new")], "new"), 4);
+  assert.equal((await fileOf(NAME, path)).content, TASKS_TEXT);
+  assert.equal(await change(SAVE_SCRIPT, [path, sha(TASKS_TEXT), sha("new")], "new"), 0);
+  assert.equal((await fileOf(NAME, path)).content, "new");
+  // Saving through a link edits the file behind it.
+  assert.equal(
+    await change(SAVE_SCRIPT, ["/workspace/latest", sha("new"), sha("again")], "again"),
+    0,
+  );
+  assert.equal((await fileOf(NAME, path)).content, "again");
+  const flag = readFileSync(join(dir, NAME, "flag"), "utf8");
+  assert.equal(await change(SAVE_SCRIPT, ["/tmp/flag.txt", sha("x"), sha("y")], "y"), 4);
+  assert.equal(await change(SAVE_SCRIPT, ["/tmp/flag.txt", sha(flag), sha("y")], "y"), 5);
+  assert.equal(readFileSync(join(dir, NAME, "flag"), "utf8"), flag);
+  assert.deepEqual(violations, []);
+});
+
+test("create, mkdir, rename and delete keep the exit codes of their scripts", async (t) => {
+  const { violations, ready } = setup(t);
+  await ready();
+  assert.equal(await change(CREATE_SCRIPT, ["/workspace/new.md", sha("hi")], "hi"), 0);
+  assert.equal((await fileOf(NAME, "/workspace/new.md")).content, "hi");
+  assert.equal(await change(CREATE_SCRIPT, ["/workspace/new.md", sha("hi")], "hi"), 4);
+  assert.equal(await change(CREATE_SCRIPT, ["/nowhere/new.md", sha("hi")], "hi"), 3);
+  assert.equal(await change(CREATE_SCRIPT, ["/tmp/flag.txt", sha("hi")], "hi"), 4);
+  assert.equal(await change(MKDIR_SCRIPT, ["/workspace/sub"]), 0);
+  assert.equal(await change(MKDIR_SCRIPT, ["/workspace/sub"]), 4);
+  assert.equal(await change(RENAME_SCRIPT, ["/workspace/new.md", "/workspace/sub/moved.md"]), 0);
+  assert.equal(await change(RENAME_SCRIPT, ["/workspace/new.md", "/workspace/x"]), 3);
+  assert.equal(await change(RENAME_SCRIPT, ["/workspace/notes.txt", "/workspace/TASKS.md"]), 4);
+  assert.equal(await change(RENAME_SCRIPT, ["/workspace/sub", "/workspace/sub/in"]), 6);
+  assert.equal(await change(RENAME_SCRIPT, ["/tmp/flag.txt", "/tmp/other"]), 5);
+  assert.equal(await change(DELETE_SCRIPT, ["/workspace/sub"]), 7);
+  assert.equal(await change(DELETE_SCRIPT, ["/workspace/sub/moved.md"]), 0);
+  assert.equal(await change(DELETE_SCRIPT, ["/workspace/sub"]), 0);
+  assert.equal(await change(DELETE_SCRIPT, ["/workspace/sub"]), 3);
+  assert.equal(await change(DELETE_SCRIPT, ["/tmp/flag.txt"]), 5);
+  assert.deepEqual(violations, []);
 });

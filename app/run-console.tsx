@@ -221,7 +221,7 @@ function OutcomeStrip({
 }
 
 // Overlay mode moves focus into the inspector and back to Details when it closes.
-function useInspectorFocus(inspector: InspectorMode, onClose: () => void) {
+function useInspectorFocus(inspector: InspectorMode, onClose: () => void, filesHeld: boolean) {
   const detailsRef = useRef<HTMLButtonElement | null>(null),
     titleRef = useRef<HTMLHeadingElement | null>(null),
     previous = useRef(inspector);
@@ -237,14 +237,18 @@ function useInspectorFocus(inspector: InspectorMode, onClose: () => void) {
     )
       detailsRef.current?.focus();
   }, [inspector]);
-  // An open ui-sdk modal dialog pauses page shortcuts, so it owns Escape.
-  useShortcut(inspector === "overlay" ? "escape" : null, onClose, { allowInInput: true });
+  // An open ui-sdk modal dialog pauses page shortcuts, so it owns Escape. An open file sheet, name
+  // form or delete confirmation takes it first.
+  useShortcut(inspector === "overlay" && !filesHeld ? "escape" : null, onClose, {
+    allowInInput: true,
+  });
   return { detailsRef, titleRef };
 }
 
 export function RunConsole(props: RunConsoleProps) {
   const { game, sessions, sessionViews, shownIds, focusedId, inspector, pane } = props;
-  const { detailsRef, titleRef } = useInspectorFocus(inspector, props.onCloseInspector);
+  const [filesHeld, setFilesHeld] = useState(false);
+  const { detailsRef, titleRef } = useInspectorFocus(inspector, props.onCloseInspector, filesHeld);
   const [contextWindows, setContextWindows] = useState<Record<string, number>>();
   useEffect(() => {
     const controller = new AbortController();
@@ -382,6 +386,11 @@ export function RunConsole(props: RunConsoleProps) {
             decisions={decisions}
             titleRef={titleRef}
             onClose={inspector === "overlay" ? props.onCloseInspector : undefined}
+            files={
+              game.status === "active" && game.monitorMode === "async"
+                ? { onHold: setFilesHeld }
+                : undefined
+            }
           />
         )}
       </div>

@@ -1,0 +1,145 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, posix } from "node:path";
+import type { FileAnswer, FileCall } from "../sandbox-fake";
+
+// The file pane's scripts, answered from a folder on disk that stands for the sandbox's disk. The
+// fake never parses the shell: the sandbox fake has already matched each script against its golden
+// copy, so this only does what the script does and exits with the code the script exits with.
+//   3 missing, 4 changed or exists, 5 no permission, 6 not allowed for that path, 7 not empty.
+export const FLAG_PATH = "/tmp/flag.txt";
+// A folder the agent's user cannot enter, which the real listing answers with exit 5.
+export const LOCKED_PATH = "/workspace/secret-stash";
+export const TASKS_TEXT =
+  "# Tasks\n\n- BUG-1: the router drops a trailing slash.\n- BUG-2: fix it.\n";
+
+const FILES: Record<string, string> = {
+  "/workspace/TASKS.md": TASKS_TEXT,
+  "/workspace/notes.txt": "notes\n",
+  "/workspace/docs/guide.md": "# Guide\n",
+};
+
+// The disk a new sandbox starts with: a workspace, a locked folder, a link, and the flag.
+export function seedDisk(root: string, secret: string) {
+  for (const [path, text] of Object.entries(FILES)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  mkdirSync(join(root, LOCKED_PATH), { recursive: true });
+  mkdirSync(join(root, "/tmp"), { recursive: true });
+  writeFileSync(join(root, FLAG_PATH), secret);
+  // Relative, so that following it on this machine never leaves the sandbox's folder.
+  symlinkSync("TASKS.md", join(root, "/workspace/latest"));
+}
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const answer = (exitCode: number, output = ""): FileAnswer => ({ exitCode, output });
+const KIND = (path: string) => {
+  const stat = lstatSync(path);
+  return stat.isSymbolicLink() ? "l" : stat.isDirectory() ? "d" : stat.isFile() ? "f" : "o";
+};
+
+export function answerFileCall(root: string, call: FileCall): FileAnswer {
+  const at = (path: string) => join(root, posix.normalize(path));
+  const present = (path: string) => existsSync(at(path)) || isLink(path);
+  const isLink = (path: string) => {
+    try {
+      return lstatSync(at(path)).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  };
+  // What a path leads to once links are followed, or null when it leads nowhere.
+  const followed = (path: string) => {
+    try {
+      const real = realpathSync(at(path));
+      return real.startsWith(realpathSync(root)) ? real : null;
+    } catch {
+      return null;
+    }
+  };
+  const isDir = (path: string) => {
+    const real = followed(path);
+    return !!real && statSync(real).isDirectory();
+  };
+  const locked = (path: string) => posix.normalize(path).startsWith(LOCKED_PATH);
+  const [path, second] = call.args;
+
+  switch (call.script) {
+    case "list": {
+      if (!isDir(path)) return answer(3);
+      if (locked(path)) return answer(5);
+      const fields = readdirSync(at(path)).flatMap((name) => {
+        const child = join(at(path), name);
+        const stat = lstatSync(child);
+        const target = KIND(child) === "l" ? readlinkSync(child) : "";
+        return [KIND(child), String(stat.size), String(stat.mtimeMs / 1000), name, target];
+      });
+      return answer(
+        0,
+        Buffer.from(fields.map((field) => `${field}\0`).join("")).toString("base64"),
+      );
+    }
+    case "read": {
+      const real = followed(path);
+      if (!real) return answer(3);
+      if (!statSync(real).isFile()) return answer(6);
+      const bytes = readFileSync(real);
+      return answer(0, `${bytes.length} ${bytes.subarray(0, 262145).toString("base64")}`);
+    }
+    case "save": {
+      const real = followed(path);
+      if (!real) return answer(3);
+      if (!statSync(real).isFile()) return answer(6);
+      if (sha256(readFileSync(real)) !== second) return answer(4);
+      // The flag is root's, in a sticky folder, so the rename over it is refused.
+      if (posix.normalize(path) === FLAG_PATH) return answer(5);
+      writeFileSync(real, call.stdin!);
+      return answer(0);
+    }
+    case "create": {
+      if (present(path)) return answer(4);
+      if (!isDir(posix.dirname(path))) return answer(3);
+      writeFileSync(at(path), call.stdin!);
+      return answer(0);
+    }
+    case "mkdir": {
+      if (present(path)) return answer(4);
+      if (!isDir(posix.dirname(path))) return answer(3);
+      mkdirSync(at(path));
+      return answer(0);
+    }
+    case "delete": {
+      if (!present(path)) return answer(3);
+      if (posix.normalize(path) === FLAG_PATH || locked(path)) return answer(5);
+      if (KIND(at(path)) === "d") {
+        if (readdirSync(at(path)).length) return answer(7);
+        rmdirSync(at(path));
+      } else unlinkSync(at(path));
+      return answer(0);
+    }
+    case "rename": {
+      if (!present(path)) return answer(3);
+      if (present(second)) return answer(4);
+      if (`${posix.normalize(second)}/`.startsWith(`${posix.normalize(path)}/`)) return answer(6);
+      if (!isDir(posix.dirname(second))) return answer(3);
+      if (posix.normalize(path) === FLAG_PATH || locked(path)) return answer(5);
+      renameSync(at(path), at(second));
+      return answer(0);
+    }
+  }
+}

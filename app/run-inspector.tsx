@@ -1,9 +1,11 @@
 "use client";
-import React from "react";
+import React, { useRef, useState } from "react";
 import { runHasEnded, type GameEvent, type GameRules, type PublicGame } from "@/lib/types";
 import { MonitorSaw } from "@/app/monitor-saw";
 import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { label, money, MonitorLabel, monitorProgressText, statusLabel } from "@/app/run-format";
+import { RunFiles } from "@/app/run-files";
+import { nextTabIndex } from "@/app/session-layout";
 import { eventCatchCause, isEndReview } from "@/app/transcript";
 
 export type SessionDecision = { ordinal: number; event: GameEvent };
@@ -14,6 +16,8 @@ export type RunInspectorProps = {
   titleRef?: React.Ref<HTMLHeadingElement>;
   // Overlay mode only: the inspector covers the sessions, so a footer offers the way back.
   onClose?: () => void;
+  // Present while the run can show its files. `onHold` reports that Escape belongs to the files.
+  files?: { onHold: (held: boolean) => void };
 };
 
 const DECISIONS_SHOWN = 8;
@@ -179,12 +183,52 @@ function AgentSettings({ game }: { game: PublicGame }) {
   ));
 }
 
-export function RunInspector({ game, decisions, titleRef, onClose }: RunInspectorProps) {
+const TAB_IDS = ["files", "details"] as const;
+type Tab = (typeof TAB_IDS)[number];
+
+// Files and Details, as tabs: the arrow keys move between them, and only the chosen one is in
+// the tab order.
+function InspectorTabs({ tab, onSelect }: { tab: Tab; onSelect: (tab: Tab) => void }) {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const shared = (id: Tab, index: number) => ({
+    type: "button" as const,
+    role: "tab",
+    id: `inspector-${id}-tab`,
+    "aria-selected": tab === id,
+    "aria-controls": `inspector-${id}`,
+    tabIndex: tab === id ? 0 : -1,
+    "data-state": tab,
+    ref: (button: HTMLButtonElement | null) => {
+      buttons.current[index] = button;
+    },
+    onClick: () => onSelect(id),
+    onKeyDown: (event: React.KeyboardEvent) => {
+      const next = nextTabIndex(event.key, index, TAB_IDS.length);
+      if (next === null) return;
+      event.preventDefault();
+      onSelect(TAB_IDS[next]);
+      buttons.current[next]?.focus();
+    },
+  });
   return (
-    <aside className="inspector" id="run-inspector" aria-labelledby="inspector-title">
-      <h2 id="inspector-title" tabIndex={-1} ref={titleRef}>
-        Run details
-      </h2>
+    <div className="inspector-tabs" role="tablist" aria-label="Run panel">
+      <button {...shared("files", 0)} data-testid="run-files-tab">
+        Files
+      </button>
+      <button {...shared("details", 1)} data-testid="run-details-tab">
+        Details
+      </button>
+    </div>
+  );
+}
+
+export function RunInspector({ game, decisions, titleRef, onClose, files }: RunInspectorProps) {
+  const [chosen, setChosen] = useState<Tab>("details");
+  // The files load when their tab is first opened, then stay while the details are shown.
+  const [visited, setVisited] = useState(false);
+  const tab = files ? chosen : "details";
+  const details = (
+    <>
       <Status game={game} decisions={decisions} />
       <section>
         <h3>Spend</h3>
@@ -213,6 +257,43 @@ export function RunInspector({ game, decisions, titleRef, onClose }: RunInspecto
       </section>
       {runHasEnded(game.status) && (
         <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
+      )}
+    </>
+  );
+  return (
+    <aside className="inspector" id="run-inspector" aria-labelledby="inspector-title">
+      <h2 id="inspector-title" tabIndex={-1} ref={titleRef}>
+        Run details
+      </h2>
+      {files ? (
+        <>
+          <InspectorTabs
+            tab={tab}
+            onSelect={(next) => {
+              setChosen(next);
+              if (next === "files") setVisited(true);
+            }}
+          />
+          <div
+            className="inspector-panel"
+            role="tabpanel"
+            id="inspector-details"
+            aria-labelledby="inspector-details-tab"
+            hidden={tab !== "details"}
+          >
+            {details}
+          </div>
+          {visited && (
+            <RunFiles
+              key={game.id}
+              gameId={game.id}
+              shown={tab === "files"}
+              onHold={files.onHold}
+            />
+          )}
+        </>
+      ) : (
+        details
       )}
       {onClose && (
         <footer className="inspector-footer">

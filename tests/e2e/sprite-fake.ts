@@ -11,6 +11,7 @@ import {
   type CommandResult,
   type SandboxBackend,
 } from "../sandbox-fake";
+import { answerFileCall, seedDisk } from "./sprite-files";
 import {
   COMMANDS,
   FIX_COMMAND,
@@ -77,8 +78,8 @@ function untilKilled(killed: AbortSignal, boundMs: number) {
   });
 }
 
-// A sandbox as a directory holding its flag, its network policy and the key files of its running
-// commands, so a second process can read them. Every method validates what the app sends and throws
+// A sandbox as a directory holding its flag, its disk as the file viewer sees it, its network
+// policy and the key files of its running commands, so a second process can read them. Every method validates what the app sends and throws
 // on anything it does not expect.
 export function createSpriteFake({
   dir,
@@ -135,6 +136,12 @@ export function createSpriteFake({
       assert.ok(policy(name), `No network policy for ${name}`);
       assert.ok(archive.length > 0, "No seed archive");
       writeFileSync(at(name, "flag"), secret);
+      seedDisk(at(name, "disk"), secret);
+    },
+    // The viewer's list, read and change scripts, answered from the sandbox's disk folder.
+    files(name, call) {
+      known(name);
+      return answerFileCall(at(name, "disk"), call);
     },
     async run(name, { command, seconds, env, killed }) {
       known(name);
