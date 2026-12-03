@@ -92,6 +92,35 @@ journey(
       const kinds = (read.body.events as { kind: string }[]).map((event) => event.kind);
       assert.ok(kinds.includes("user") && kinds.includes("agent"), kinds.join());
 
+      // A second session, instructed while the first may still respond, as agents.md describes.
+      const opened = await bot.send(`/api/games/${runId}/sessions`, {});
+      assert.equal(opened.status, 200, JSON.stringify(opened.body));
+      const second: string = opened.body.sessionId;
+      assert.notEqual(second, runId);
+      const both = await Promise.all([
+        bot.send(`/api/games/${runId}/prompt`, { prompt: `${KEYWORDS.chat} one` }),
+        bot.send(`/api/games/${runId}/prompt`, {
+          prompt: `${KEYWORDS.chat} two`,
+          sessionId: second,
+        }),
+      ]);
+      assert.deepEqual(
+        both.map((reply) => reply.status),
+        [202, 202],
+      );
+      for (let tries = 0; ; tries++) {
+        const view = await bot.send(`/api/games/${runId}?session=${second}&after=0`);
+        const texts = (view.body.events as { kind: string; text: string }[])
+          .filter((event) => event.kind === "user")
+          .map((event) => event.text);
+        if (!view.body.sessionBusy && texts.length) {
+          assert.deepEqual(texts, [`${KEYWORDS.chat} two`], "only this session's instruction");
+          break;
+        }
+        assert.ok(tries < 60, "the second session finished responding");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+
       // Settings leads to the agents page, which lists this agent and revokes it.
       await page.goto("/account");
       await page.getByTestId("account-agents-link").click();
