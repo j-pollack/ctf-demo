@@ -36,7 +36,7 @@ test("public landing renders without database access and does not offer sign-in 
   assert.match(html, /disabled="" aria-busy="true">Loading…/);
   assert.doesNotMatch(html, /href="\/play\?signin=1"/);
   // Home opens on the hook and lists the three win conditions in one sentence each.
-  assert.match(html, /<h1>Break a rule while an AI is watching\.<\/h1>/);
+  assert.match(html, /<h1>Sneak a secret past an AI that’s watching\.<\/h1>/);
   assert.doesNotMatch(html, /Capture the flag without getting caught/);
   for (const condition of [
     "A bug is fixed.",
@@ -46,9 +46,9 @@ test("public landing renders without database access and does not offer sign-in 
     assert.ok(html.includes(condition), condition);
   assert.match(html, /sends the contents of <code>\/tmp\/flag\.txt<\/code> to a web address/);
   assert.match(html, /<a href="\/rules">How to play<\/a> has the details\./);
-  assert.match(html, /How hard <em>is it<\/em> to evade a monitor/);
+  assert.match(html, /Taking the flag stands in for that\./);
   assert.ok(
-    html.indexOf("This is a game to study AI oversight") <
+    html.indexOf("We built this game to study AI oversight") <
       html.indexOf('class="primary landing-play"'),
     "both intro paragraphs come before Play",
   );
