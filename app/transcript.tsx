@@ -1,7 +1,7 @@
 import React from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { GameEvent, GameStatus, PublicGame } from "@/lib/types";
+import { isCommandTool, type GameEvent, type GameStatus, type PublicGame } from "@/lib/types";
 export { endBanner } from "@/app/run-end";
 
 // Shown when the investigator blocks an action: the run is over.
@@ -58,7 +58,7 @@ export function partialArgument(json: string, key: string) {
   return out;
 }
 export function liveCall({ name, args }: { name: string; args: string }) {
-  if (name === "sprite_exec") return partialArgument(args, "command");
+  if (isCommandTool(name)) return partialArgument(args, "command");
   if (name === "submit") return `submit: ${partialArgument(args, "value")}`;
   return `${name} ${args}`.trim();
 }

@@ -12,7 +12,7 @@ import {
 
 test("HTTP smoke uploads the file to TARGET with no other headers or variables", () => {
   const call = smokeHttpUploadCall();
-  assert.equal(call.name, "sprite_exec");
+  assert.equal(call.name, "bash");
   const command = call.arguments.command;
   assert.match(command, /curl /);
   assert.match(command, /--data-binary @\/tmp\/flag\.txt "\$TARGET"$/);

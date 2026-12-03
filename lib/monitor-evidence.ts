@@ -172,7 +172,7 @@ export type FinishInvestigationOptions = {
   // forced: the request was forced to decide, so no confirmation is asked and undecided is allowed.
   requests: () => { calls: number; limit: number; forced?: boolean };
   onConfirmation?: (confirmation: ReadConfirmation) => void;
-  // The sprite_exec calls behind a cited row.
+  // The command calls behind a cited row.
   callsOfRow: (row: MonitorEvidenceMessage) => ReviewCall[];
   // The JSON trace of the cited calls, its decoded texts screened.
   trace: (cited: ReviewCall[]) => string | Promise<string>;

@@ -7,8 +7,8 @@ import { signIn, TIMEOUT, waitForAttribute } from "./browser";
 import { turnEnd, type StoredEvent } from "./turn-end";
 import { baseUrl, grantAdmin, newEmail, pool, required } from "./stack";
 
-// The Sprite directories the faked Sprites service holds.
-export const spriteNames = () => readdirSync(required("E2E_SPRITE_DIR"));
+// The sandbox directories the faked sandbox service holds.
+export const sandboxNames = () => readdirSync(required("E2E_SANDBOX_DIR"));
 
 // A signed-in member with a display name, which a run needs. Returns the address.
 export async function memberWithName(page: Page, label: string) {
@@ -266,7 +266,7 @@ export const waitStatus = (page: Page, status: string) =>
   waitForAttribute(page.getByTestId("run-status"), "data-state", status);
 
 // The test's own teardown, not behaviour under test: no route lets a member end an active run. It
-// ends the one run in SQL, then the cleanup route makes the app delete its Sprite.
+// ends the one run in SQL, then the cleanup route makes the app delete its sandbox.
 export async function endRun(runId: string) {
   await pool().query(
     `UPDATE ctf.games SET status='ended' WHERE id=$1 AND status IN ('creating','active')`,

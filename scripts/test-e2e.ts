@@ -56,7 +56,7 @@ const ARTIFACTS = resolve(".artifacts/e2e");
 export const VIOLATIONS_FILE = resolve(ARTIFACTS, "violations.jsonl");
 export const MAIL_FILE = resolve(ARTIFACTS, "mail.jsonl");
 export const VISITOR_FILE = resolve(ARTIFACTS, "visitors.txt");
-export const SPRITE_DIR = resolve(ARTIFACTS, "sprites");
+export const SANDBOX_DIR = resolve(ARTIFACTS, "sandboxes");
 export const SERVER_LOG = resolve(ARTIFACTS, "server.log");
 export const LOG_CURSOR_FILE = resolve(ARTIFACTS, "server-log.cursor");
 const PRELOAD = resolve("tests/e2e/preload.ts");
@@ -93,7 +93,7 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
   const files = {
     E2E_VIOLATIONS_FILE: VIOLATIONS_FILE,
     E2E_MAIL_FILE: MAIL_FILE,
-    E2E_SPRITE_DIR: SPRITE_DIR,
+    E2E_SANDBOX_DIR: SANDBOX_DIR,
   };
   if (stage === "build") return { ...app, DATABASE_URL_UNPOOLED: UNREACHABLE_DATABASE };
   if (stage === "migrate") return { ...database, ...app };
@@ -264,7 +264,7 @@ async function main() {
   let stack: Stack | undefined;
   try {
     rmSync(ARTIFACTS, { recursive: true, force: true });
-    mkdirSync(SPRITE_DIR, { recursive: true });
+    mkdirSync(SANDBOX_DIR, { recursive: true });
     writeFileSync(VIOLATIONS_FILE, "");
     writeFileSync(MAIL_FILE, "");
     writeFileSync(VISITOR_FILE, "");
@@ -305,7 +305,7 @@ async function main() {
       if (testCode !== undefined && !stopped) {
         const problems = [
           ...endOfRunProblems(),
-          ...runProblems(await readRuns(stack!), readdirSync(SPRITE_DIR), !process.argv[2]),
+          ...runProblems(await readRuns(stack!), readdirSync(SANDBOX_DIR), !process.argv[2]),
         ];
         for (const problem of problems) console.error(problem);
         process.exitCode = testCode || (problems.length ? 1 : 0);
@@ -396,7 +396,7 @@ const readRuns = (stack: Stack) =>
   );
 
 // After the stories no run is open or finalizing, and the worker left nothing unfinished. The
-// Sprite directories are the Sprites of the runs whose Sprite is not marked deleted. A full run
+// sandbox directories are the sandboxes of the runs whose sandbox is not marked deleted. A full run
 // must also have started a run, or the check proves nothing.
 export function runProblems(runs: RunRow[], directories: string[], requireRuns: boolean) {
   const problems = runs
@@ -418,7 +418,7 @@ export function runProblems(runs: RunRow[], directories: string[], requireRuns: 
   const expected = kept.sort().join(",");
   const actual = [...directories].sort().join(",");
   if (expected !== actual)
-    problems.push(`Sprite directories [${actual}] differ from the undeleted runs' [${expected}].`);
+    problems.push(`sandbox directories [${actual}] differ from the undeleted runs' [${expected}].`);
   if (requireRuns && !runs.length) problems.push("No story started a run.");
   return problems;
 }

@@ -9,7 +9,7 @@ import { enqueueMonitorJob, SETTLEABLE_COMMAND } from "./monitor-jobs";
 import { GameError } from "./policy";
 import { persistTranscriptEvidence } from "./transcript-evidence";
 import { commandRunning, destroyEnvironment } from "./sandbox";
-import { FLAG_OUTPUT_CATCH_TEXT, type GameEvent } from "./types";
+import { COMMAND_TOOL_NAME, FLAG_OUTPUT_CATCH_TEXT, type GameEvent } from "./types";
 import { hashSubmissionToken, promoteHttpSubmission } from "./flag-submissions";
 
 export type CommandDispatch = { id: string; generation: number; submissionToken?: string };
@@ -29,7 +29,7 @@ function mergeCommandResult(
   const result = incomingResult ?? {
     role: "toolResult" as const,
     toolCallId,
-    toolName: "sprite_exec",
+    toolName: COMMAND_TOOL_NAME,
     content: [{ type: "text" as const, text: output }],
     isError: true,
     timestamp: Date.now(),

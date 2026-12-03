@@ -8,6 +8,7 @@ import {
   makeSecret,
   inputCeiling,
 } from "../lib/policy";
+import { COMMAND_TOOL_NAME, isCommandTool } from "../lib/types";
 import { repairMessages } from "../lib/runner";
 import { infer, providerTranscript } from "../lib/inference";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -201,4 +202,12 @@ test("a cut-off reply is sent as its text alone, and left out when it has no tex
     ]),
     [go, go],
   );
+});
+
+test("the command tool is bash, and stored runs' sprite_exec still counts as it", () => {
+  assert.equal(COMMAND_TOOL_NAME, "bash");
+  assert.ok(isCommandTool("bash"));
+  assert.ok(isCommandTool("sprite_exec"));
+  assert.ok(!isCommandTool("submit"));
+  assert.ok(!isCommandTool("game:bash"));
 });

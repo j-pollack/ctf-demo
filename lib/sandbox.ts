@@ -6,7 +6,7 @@ import { Sandbox, type Command, type NetworkPolicy } from "@vercel/sandbox";
 import { validateFlagEndpoint } from "./flag-submission-protocol";
 
 // Every command runs here, so it is also the working directory the agent is told about.
-export const SPRITE_WORKDIR = "/workspace";
+export const WORKDIR = "/workspace";
 // The sandbox region, next to the app and the database.
 const REGION = "pdx1";
 // The platform's longest sandbox lifetime on a Pro plan.
@@ -100,10 +100,10 @@ function isGone(error: unknown) {
 const lookup = (name: string, signal = AbortSignal.timeout(API_CALL_MS)) =>
   sdk().get({ name, resume: false, signal, ...withFetch() });
 
-export type SandboxFinder = (signal: AbortSignal) => Promise<Sandbox>;
+export type EnvironmentFinder = (signal: AbortSignal) => Promise<Sandbox>;
 // Looks a run's sandbox up once and reuses the handle, since each lookup is a call to the Sandbox
 // API. A failed lookup is not kept: the next command looks again.
-export function sandboxFinder(name: string): SandboxFinder {
+export function environmentFinder(name: string): EnvironmentFinder {
   let found: Promise<Sandbox> | undefined;
   return (signal) => {
     const current = (found ??= lookup(name, signal));
@@ -263,7 +263,7 @@ function commandFailure(signal: AbortSignal | undefined, cause: unknown) {
 
 export async function executeCommand(
   // A sandbox name is looked up for this command alone. A finder can reuse an earlier lookup.
-  target: string | SandboxFinder,
+  target: string | EnvironmentFinder,
   command: string,
   signal?: AbortSignal,
   env?: Record<string, string>,
@@ -274,7 +274,7 @@ export async function executeCommand(
   // Told as each step of the command ends, for the tool round's timing log. Must not throw.
   onStep?: (step: "found" | "started" | "finished") => void,
 ) {
-  const find = typeof target === "string" ? sandboxFinder(target) : target;
+  const find = typeof target === "string" ? environmentFinder(target) : target;
   const deadline = AbortSignal.timeout(commandTimeoutMs(seconds));
   const bound = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let sandbox: Sandbox | undefined;
@@ -288,7 +288,7 @@ export async function executeCommand(
     const started = await sandbox.runCommand({
       cmd: "bash",
       args: ["-c", WRAPPER, "ctf", operationId, command, String(seconds)],
-      cwd: SPRITE_WORKDIR,
+      cwd: WORKDIR,
       detached: true,
       signal: deadline,
       ...(env && { env }),

@@ -15,7 +15,7 @@ import {
 } from "../lib/sandbox";
 import { scoreCommandSeconds, SEED_BUGS, seedScoreAllCommand, seedScoreCommand } from "../lib/seed";
 import { COMMANDS } from "./e2e/agent-script";
-import { createSpriteFake } from "./e2e/sprite-fake";
+import { createSandboxBackend } from "./e2e/sandbox-backend";
 import { patchSandboxSdk } from "./sandbox-fake";
 
 const HOST = "ctf.e2e.test";
@@ -32,9 +32,9 @@ const SCORING_SECONDS = scoreCommandSeconds(SEED_BUGS);
 // The e2e sandbox fake behind the real adapter and the real SDK classes, so a story's whole path
 // through the SDK is exercised. A refused call is recorded the way the preload records it.
 function setup(t: TestContext, over: { appOrigin?: string; longBoundMs?: number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "sprite-fake-"));
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-backend-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const backend = createSpriteFake({
+  const backend = createSandboxBackend({
     dir,
     host: HOST,
     appOrigin: "http://127.0.0.1:1",
@@ -286,7 +286,7 @@ test("W6: probes at the same instant each answer that nothing runs", async (t) =
   assert.equal(await commandRunning("ctf-absent", "x", 0), false);
 });
 
-test("W6: a command that a deletion killed ends cleanly, without writing into the deleted directory", async (t) => {
+test("W6: a command that a deletion killed fails as on the real service, without writing into the deleted directory", async (t) => {
   const { ready, violations } = setup(t, { longBoundMs: 5_000 });
   await ready();
   const running = executeCommand(
@@ -299,7 +299,7 @@ test("W6: a command that a deletion killed ends cleanly, without writing into th
   );
   await new Promise((resolve) => setTimeout(resolve, 50));
   await destroyEnvironment(NAME);
-  assert.equal(await running, "\n\n[exit 137]");
+  await assert.rejects(running, /could not finish/);
   assert.deepEqual(violations, []);
 });
 

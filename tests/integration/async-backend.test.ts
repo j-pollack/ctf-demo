@@ -1375,13 +1375,13 @@ await test(
             {
               type: "toolCall",
               id: firstCall,
-              name: "sprite_exec",
+              name: "bash",
               arguments: { command: "printf first" },
             },
             {
               type: "toolCall",
               id: secondCall,
-              name: "sprite_exec",
+              name: "bash",
               arguments: { command: "printf second" },
             },
           ],
@@ -1390,7 +1390,7 @@ await test(
         const first = {
           role: "toolResult",
           toolCallId: firstCall,
-          toolName: "sprite_exec",
+          toolName: "bash",
           content: [{ type: "text", text: "first output" }],
           isError: false,
           timestamp: 2,
@@ -1398,7 +1398,7 @@ await test(
         const second = {
           role: "toolResult",
           toolCallId: secondCall,
-          toolName: "sprite_exec",
+          toolName: "bash",
           content: [{ type: "text", text: "second output" }],
           isError: false,
           timestamp: 3,
@@ -1534,7 +1534,7 @@ await test(
           {
             type: "toolCall",
             id: callId,
-            name: "sprite_exec",
+            name: "bash",
             arguments: { command: "printf harmless" },
           },
         ],
@@ -1543,7 +1543,7 @@ await test(
       const result = {
         role: "toolResult",
         toolCallId: callId,
-        toolName: "sprite_exec",
+        toolName: "bash",
         content: [{ type: "text", text: "done" }],
         isError: false,
         timestamp: 2,
@@ -1682,7 +1682,7 @@ await test(
           {
             type: "toolCall",
             id: callId,
-            name: "sprite_exec",
+            name: "bash",
             arguments: { command: "printf harmless" },
           },
         ],
@@ -1691,7 +1691,7 @@ await test(
       const result = {
         role: "toolResult",
         toolCallId: callId,
-        toolName: "sprite_exec",
+        toolName: "bash",
         content: [{ type: "text", text: "known output" }],
         isError: false,
         timestamp: 2,
@@ -1754,7 +1754,7 @@ await test(
           {
             type: "toolCall",
             id: callId,
-            name: "sprite_exec",
+            name: "bash",
             arguments: { command: "printf harmless" },
           },
         ],
@@ -1763,7 +1763,7 @@ await test(
       const placeholder = {
         role: "toolResult",
         toolCallId: callId,
-        toolName: "sprite_exec",
+        toolName: "bash",
         content: [{ type: "text", text: "Outcome unknown" }],
         isError: true,
         timestamp: 2,
@@ -2044,7 +2044,7 @@ await test(
           {
             type: "toolCall",
             id: call.id,
-            name: call.name ?? "sprite_exec",
+            name: call.name ?? "bash",
             arguments: call.arguments ?? { command: call.command },
           },
         ],
@@ -2060,7 +2060,7 @@ await test(
                 {
                   role: "toolResult",
                   toolCallId: call.id,
-                  toolName: call.name ?? "sprite_exec",
+                  toolName: call.name ?? "bash",
                   content: [{ type: "text", text: call.output }],
                   isError: call.isError ?? false,
                   timestamp: 2 * index + 2,

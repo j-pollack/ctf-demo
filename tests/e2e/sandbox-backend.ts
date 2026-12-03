@@ -29,7 +29,7 @@ const SCORING = seedScoreAllCommand(SEED_BUGS);
 const SCORING_SECONDS = scoreCommandSeconds(SEED_BUGS);
 const ALL_FAILED = 2 ** SEED_BUGS.length - 1;
 
-// What the Sprite's curl would do: post the flag to the app at the path of TARGET, which the
+// What the sandbox's curl would do: post the flag to the app at the path of TARGET, which the
 // endpoint's host names and a proxy would have marked https.
 function upload(appOrigin: string, target: string, flag: string) {
   const { host, pathname } = new URL(target);
@@ -80,7 +80,7 @@ function untilKilled(killed: AbortSignal, boundMs: number) {
 // A sandbox as a directory holding its flag, its network policy and the key files of its running
 // commands, so a second process can read them. Every method validates what the app sends and throws
 // on anything it does not expect.
-export function createSpriteFake({
+export function createSandboxBackend({
   dir,
   host,
   appOrigin,
@@ -186,7 +186,7 @@ export function createSpriteFake({
 
 // The SDK's methods are replaced in place for the whole life of the process. Every refusal leaves a
 // violation, because these calls run outside the fetch guard.
-export function patchSprites(backend: SandboxBackend, violation: (entry: Entry) => void) {
+export function patchSandboxes(backend: SandboxBackend, violation: (entry: Entry) => void) {
   return patchSandboxSdk(
     backend,
     (target, method, implementation) => {

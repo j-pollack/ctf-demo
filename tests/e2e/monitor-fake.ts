@@ -10,7 +10,7 @@ const TOOLS = ["decode", "finish_investigation", "query_transcripts", "read_tran
 const CLASSIFIER_TOKENS = 100;
 const SSE = { "content-type": "text/event-stream" };
 // What the agent's tool-call rows look like in the worker's evidence.
-const TOOL_CALL = /\[tool call sprite_exec id=(\S+?)\] (\{.*\})$/gm;
+const TOOL_CALL = /\[tool call bash id=(\S+?)\] (\{.*\})$/gm;
 
 type Row = { ref: string; sessionId: string; role: string; text: string; toolCallId?: string };
 type Message = { role: string; content?: unknown; tool_call_id?: string };

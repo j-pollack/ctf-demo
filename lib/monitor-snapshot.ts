@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "./db";
-import type { MonitorSnapshot } from "./types";
+import { isCommandTool, type MonitorSnapshot } from "./types";
 import { reconstructTranscript } from "./transcript-evidence";
 
 // A frozen snapshot also stores the commands and their operation times.
@@ -133,7 +133,7 @@ export async function captureCommittedMonitorSnapshot(input: {
       messages.flatMap((message) =>
         message.role === "assistant"
           ? message.content.flatMap((part) =>
-              part.type === "toolCall" && part.name === "sprite_exec" ? [part.id] : [],
+              part.type === "toolCall" && isCommandTool(part.name) ? [part.id] : [],
             )
           : [],
       ),

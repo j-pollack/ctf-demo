@@ -15,7 +15,7 @@ import {
   createEnvironment,
   destroyEnvironment,
   executeCommand,
-  sandboxFinder,
+  environmentFinder,
   SEED_ATTEMPT_MS,
 } from "../../lib/sandbox";
 import {
@@ -30,6 +30,7 @@ import {
   type CommandResult,
   type SandboxBackend,
 } from "../sandbox-fake";
+import { CONTRACT, CONTRACT_COMMANDS } from "../sandbox-contract";
 
 // The adapter against a fake SDK that refuses any call it does not expect. See tests/sandbox-fake.ts.
 const HOST = "flags.integration.test";
@@ -245,7 +246,7 @@ test("a command runs the exact wrapper and returns the decoded streams", async (
 test("a finder looks the sandbox up once for a response's commands, and again after a failure", async (t) => {
   const { hooks, fake } = world(t);
   const name = names();
-  const find = sandboxFinder(name);
+  const find = environmentFinder(name);
   // Before the sandbox exists the lookup fails, and the failure is not kept.
   await assert.rejects(
     () => executeCommand(find, "a"),
@@ -795,4 +796,29 @@ test("a stopped sandbox is deleted-or-gone also when the API says 410", async (t
   };
   await destroyEnvironment(name);
   assert.equal(await commandRunning(name, "k", 1_000), false);
+});
+
+// The fake answers only the contract's own commands, with what the real service printed for them.
+test("the provider contract holds against the fake", async (t) => {
+  const { hooks } = world(t);
+  hooks.run = ({ command, seconds, killed }) => {
+    const answer = CONTRACT_COMMANDS[command];
+    assert.ok(answer, `Not a contract command: ${command}`);
+    if (answer !== "until-killed") return Promise.resolve(answer);
+    return new Promise<CommandResult>((resolve, reject) => {
+      const bound = setTimeout(
+        () => resolve({ stdout: "", stderr: "", exitCode: 124 }),
+        seconds * 1000,
+      );
+      killed.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(bound);
+          reject(killed.reason);
+        },
+        { once: true },
+      );
+    });
+  };
+  for (const { name, run } of CONTRACT) await t.test(name, () => run({ settleMs: 20 }));
 });

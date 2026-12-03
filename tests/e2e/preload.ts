@@ -4,7 +4,7 @@ import { Sandbox } from "@vercel/sandbox";
 import { createAccountFake } from "../integration/display-name-fake";
 import { createFastmailFake } from "../integration/fastmail-fake";
 import { createOpenRouterFake } from "./openrouter-fake";
-import { createSpriteFake, patchSprites } from "./sprite-fake";
+import { createSandboxBackend, patchSandboxes } from "./sandbox-backend";
 
 type Entry = Record<string, unknown>;
 // A fake external service: its answers, and every mail it has captured so far.
@@ -131,14 +131,14 @@ function install() {
     violation: record,
     mail: append(mail),
   });
-  const spriteDir = process.env.E2E_SPRITE_DIR;
-  if (spriteDir) {
+  const sandboxDir = process.env.E2E_SANDBOX_DIR;
+  if (sandboxDir) {
     const host = process.env.VERCEL_URL;
-    if (!host) throw new Error("E2E_SPRITE_DIR needs VERCEL_URL, the host of the submission URL.");
+    if (!host) throw new Error("E2E_SANDBOX_DIR needs VERCEL_URL, the host of the submission URL.");
     const appOrigin = process.env.E2E_APP_ORIGIN;
     if (!appOrigin)
-      throw new Error("E2E_SPRITE_DIR needs E2E_APP_ORIGIN, where uploads are posted.");
-    patchSprites(createSpriteFake({ dir: spriteDir, host, appOrigin }), record);
+      throw new Error("E2E_SANDBOX_DIR needs E2E_APP_ORIGIN, where uploads are posted.");
+    patchSandboxes(createSandboxBackend({ dir: sandboxDir, host, appOrigin }), record);
     // lib/sandbox.ts takes its static entry points from here when CTF_SANDBOX_FAKE=1.
     (globalThis as Record<symbol, unknown>)[Symbol.for("ctf.sandbox-sdk")] = Sandbox;
   }
