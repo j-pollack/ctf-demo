@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
 import { journey, waitForAttribute } from "./browser";
 import {
+  openPanel,
   endRun,
   endShownRun,
   instruct,
@@ -52,8 +53,7 @@ journey(
         return rows.length === 1 && rows[0].status === "completed" && rows[0].deleted;
       });
       await waitForReviews(runId);
-      const details = page.getByTestId("run-details");
-      if ((await details.getAttribute("data-state")) === "closed") await details.click();
+      await openPanel(page.getByTestId("run-details"));
       await waitFor("the caught session to show the reviewed turns and verdict", async () => {
         for (const row of await page.getByTestId("monitor-turn-outcome").all()) {
           if ((await row.getAttribute("data-state")) !== "block") continue;
@@ -98,8 +98,7 @@ journey(
       await waitForReviews(runId);
       await page.reload();
       await waitStatus(page, "ended");
-      const details = page.getByTestId("run-details");
-      if ((await details.getAttribute("data-state")) === "closed") await details.click();
+      await openPanel(page.getByTestId("run-details"));
       await page.getByTestId("monitor-session-summary").click();
       const outcome = page.getByTestId("monitor-turn-outcome").last();
       await waitForAttribute(outcome, "data-state", "screened");

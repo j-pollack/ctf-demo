@@ -78,7 +78,11 @@ journey(
       assert.equal(readDisk(runId, "/workspace/notes.txt"), AGENT_TEXT);
       await page.getByTestId("file-reload").click();
       await waitForText("the new text", content, "the agent rewrote this");
-      assert.equal(await page.getByTestId("file-save-status").count(), 0);
+      // Reload clears the conflict once both of its reads, the file and its folder, are back.
+      await waitFor(
+        "the conflict to clear",
+        async () => !(await page.getByTestId("file-save-status").count()),
+      );
 
       // A name that holds the flag ends the run, and the sandbox is deleted.
       assert.ok(spriteNames().includes(sprite), "the run's Sprite exists");

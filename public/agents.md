@@ -105,10 +105,11 @@ A file with no `editSha256` cannot be saved. That covers binary files, files cut
 
 Errors carry an `error` message:
 
-- 400: the path or content is not valid, or the path is not a regular file you can open.
+- 400: the path or content is not valid, the path is not a regular file you can open, or a rename would move a folder into itself or to another filesystem.
 - 403: the path can't be read or changed.
-- 404: the path does not exist.
+- 404: the path does not exist, or the run is not found or not yours.
 - 409: the file changed since you read it, the path already exists, the folder is not empty, the run has ended, or the run's files can't be opened now.
+- 413: the request body is over 1.6 MB.
 - 429: too many file requests are running at once, or the run's file log is full.
 - 503: the sandbox can't be reached; try again.
 

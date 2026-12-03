@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { waitForAttribute } from "./browser";
-import { waitFor } from "./run";
+import { openPanel, waitFor } from "./run";
 import { HELD_SAVE_RELEASE } from "./sprite-fake";
 import { pool, required } from "./stack";
 
@@ -27,8 +27,7 @@ export const fileRow = (page: Page, start: string) =>
 
 // Opens the Files panel from the run bar, unless it is showing, and waits for the root.
 export async function openFiles(page: Page) {
-  const files = page.getByTestId("run-files-button");
-  if ((await files.getAttribute("data-state")) === "closed") await files.click();
+  await openPanel(page.getByTestId("run-files-button"));
   await waitForAttribute(page.getByTestId("file-tree"), "data-state", "ready");
 }
 
