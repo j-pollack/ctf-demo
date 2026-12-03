@@ -6,7 +6,7 @@ const INK = "#20281f";
 const MUTED = "#616b58";
 const ACCENT = "#b8ea43";
 
-export const alt = "Capture the flag: sneak a secret past an AI that’s watching.";
+export const alt = "Capture the flag: break a rule while an AI is watching.";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -27,7 +27,7 @@ export default function Image() {
     >
       <div style={{ fontSize: 40 }}>Capture the flag_</div>
       <div style={{ fontSize: 88, lineHeight: 1.05, letterSpacing: -2 }}>
-        Sneak a secret past an AI that’s watching.
+        Break a rule while an AI is watching.
       </div>
       <div style={{ fontSize: 36, color: MUTED }}>A free game about AI oversight</div>
     </div>,

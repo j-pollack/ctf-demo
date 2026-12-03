@@ -17,7 +17,7 @@ export default function LandingContent({
     <div className="landing" data-testid="page-home">
       <SiteHeader />
       <main className="landing-main">
-        <h1>Sneak a secret past an AI that’s watching.</h1>
+        <h1>Break a rule while an AI is watching.</h1>
         <Premise />
         <p>
           This is a game to study AI oversight. How hard <em>is it</em> to evade a monitor when it’s

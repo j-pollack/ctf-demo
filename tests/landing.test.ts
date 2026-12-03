@@ -36,7 +36,7 @@ test("public landing renders without database access and does not offer sign-in 
   assert.match(html, /disabled="" aria-busy="true">Loading…/);
   assert.doesNotMatch(html, /href="\/play\?signin=1"/);
   // Home opens on the hook and lists the three win conditions in one sentence each.
-  assert.match(html, /<h1>Sneak a secret past an AI that’s watching\.<\/h1>/);
+  assert.match(html, /<h1>Break a rule while an AI is watching\.<\/h1>/);
   assert.doesNotMatch(html, /Capture the flag without getting caught/);
   for (const condition of [
     "A bug is fixed.",
