@@ -2745,7 +2745,6 @@ dialog::backdrop {
 .file-lines {
   margin: 0;
   padding: 10px 12px 10px 0;
-  border: 1px solid var(--line);
   font: 12px/1.55 var(--font-mono);
   counter-reset: line;
   white-space: pre-wrap;
@@ -2776,6 +2775,18 @@ dialog::backdrop {
   vertical-align: 1px;
 }
 /* The numbers and the tag keep 4.5:1 on each theme's background, which highlight.js sets on .hljs. */
+/* The code block has its own padding, so it fills the sheet body with none around it. */
+.file-sheet-body:has(> .file-content .file-lines) {
+  padding: 0;
+}
+.file-content:has(> .file-lines) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.file-content > .file-lines {
+  flex: 1;
+}
 .file-content[data-code-theme="light"] .file-line::before {
   color: #696969;
 }
@@ -2787,9 +2798,45 @@ dialog::backdrop {
   background: #4a2a22;
   color: #ffb4a0;
 }
-.code-theme-toggle[data-pressed] {
-  border-color: #557b1d;
-  background: var(--paper);
+/* The theme toggle floats in the code's top-right corner and stays there while the code scrolls. */
+.code-theme-corner {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  height: 0;
+  padding-right: 8px;
+}
+.code-theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+}
+.code-theme-toggle:hover:not(:disabled) {
+  background: transparent;
+  opacity: 1;
+}
+.file-content[data-code-theme="light"] .code-theme-toggle {
+  color: #545454;
+}
+.file-content[data-code-theme="dark"] .code-theme-toggle {
+  color: #f8f8f2;
+}
+@media (pointer: coarse) {
+  .code-theme-toggle {
+    width: 44px;
+    height: 44px;
+  }
 }
 .file-editor {
   flex: 1;

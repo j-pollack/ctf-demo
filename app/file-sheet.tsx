@@ -1,7 +1,7 @@
 "use client";
 import React, { useEffect, useMemo, useState } from "react";
 import { Button } from "@/app/button";
-import { highlightedLines, highlightLanguage, plainLines } from "@/app/file-highlight";
+import { highlightedLines, languageFor, plainLines } from "@/app/file-highlight";
 import { loadHighlighter, type Highlight } from "@/app/file-highlighter";
 import { CodeThemeToggle } from "@/app/code-theme-toggle";
 import { FileLines } from "@/app/file-text";
@@ -37,7 +37,7 @@ function Crumbs({ path }: { path: string }) {
 
 // The rows of a text, highlighted once the highlighter has loaded and the file's name has a grammar.
 function useRows(path: string, text: string, highlight: Highlight | null) {
-  const language = highlight ? highlightLanguage(path, text) : null;
+  const language = highlight ? languageFor(path) : null;
   const lines = useMemo(
     () =>
       highlight && language ? highlightedLines(text, highlight(language, text)) : plainLines(text),
@@ -51,11 +51,13 @@ function Content({
   path,
   highlight,
   theme,
+  onTheme,
 }: {
   file: FileRead;
   path: string;
   highlight: Highlight | null;
   theme: CodeTheme;
+  onTheme: (theme: CodeTheme) => void;
 }) {
   const kind = contentKind(file);
   const { lines, language } = useRows(path, file.content ?? "", highlight);
@@ -70,7 +72,12 @@ function Content({
       {kind === "binary" ? (
         <p>Binary file, {formatSize(file.size)}. It can’t be shown here.</p>
       ) : (
-        <FileLines lines={lines} language={language} />
+        <>
+          <div className="code-theme-corner">
+            <CodeThemeToggle theme={theme} onChange={onTheme} />
+          </div>
+          <FileLines lines={lines} language={language} />
+        </>
       )}
     </div>
   );
@@ -81,11 +88,13 @@ function Body({
   files,
   highlight,
   theme,
+  onTheme,
 }: {
   sheet: SheetState;
   files: RunFilesModel;
   highlight: Highlight | null;
   theme: CodeTheme;
+  onTheme: (theme: CodeTheme) => void;
 }) {
   const { read } = sheet;
   if (read.status === "loading") return <p role="status">Loading…</p>;
@@ -106,7 +115,15 @@ function Body({
         onChange={(event) => files.editTo(event.target.value)}
       />
     );
-  return <Content file={read.file} path={sheet.path} highlight={highlight} theme={theme} />;
+  return (
+    <Content
+      file={read.file}
+      path={sheet.path}
+      highlight={highlight}
+      theme={theme}
+      onTheme={onTheme}
+    />
+  );
 }
 
 // What the player should know under the text: why the file is read-only, how a save went, and a
@@ -240,11 +257,16 @@ export function FileSheet({ files, modifiedAt }: { files: RunFilesModel; modifie
           {file && formatSize(file.size)}
           {file && modifiedAt && `, changed ${formatChanged(modifiedAt)}`}
         </span>
-        <CodeThemeToggle theme={theme} onChange={chooseTheme} />
         <Actions sheet={sheet} files={files} />
       </header>
-      <div className="file-sheet-body">
-        <Body sheet={sheet} files={files} highlight={highlight} theme={theme} />
+      <div className="file-sheet-body" data-testid="file-sheet-body">
+        <Body
+          sheet={sheet}
+          files={files}
+          highlight={highlight}
+          theme={theme}
+          onTheme={chooseTheme}
+        />
       </div>
       <Notes sheet={sheet} files={files} />
     </section>

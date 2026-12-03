@@ -7,9 +7,7 @@ import { FileLines } from "../app/file-text";
 import { cutFlags, type Piece, type Segment } from "../app/file-text-lines";
 import {
   flatten,
-  HIGHLIGHT_LIMIT,
   highlightedLines,
-  highlightLanguage,
   languageFor,
   linesOfSegments,
   plainLines,
@@ -210,11 +208,9 @@ test("rows render as React elements with classes, and the flag as the tag", () =
   );
 });
 
-test("a file over 100 KB, or with an unknown name, is not highlighted", () => {
-  assert.equal(HIGHLIGHT_LIMIT, 100_000);
-  assert.equal(highlightLanguage("/a.py", "x".repeat(HIGHLIGHT_LIMIT)), "python");
-  assert.equal(highlightLanguage("/a.py", "x".repeat(HIGHLIGHT_LIMIT + 1)), null);
-  assert.equal(highlightLanguage("/a.txt", "x"), null);
+test("a known name is highlighted whatever the file's size, and an unknown name is not", () => {
+  assert.equal(languageFor("/a.py"), "python");
+  assert.equal(languageFor("/a.txt"), null);
 });
 
 test("nothing in the file viewer sets HTML", () => {

@@ -1,8 +1,5 @@
 import { cutFlags, splitLines, type Piece, type Segment } from "@/app/file-text-lines";
 
-// Files over this many characters are shown plain, to keep the sheet quick to open.
-export const HIGHLIGHT_LIMIT = 100_000;
-
 const BY_EXTENSION: Record<string, string> = {
   py: "python",
   js: "javascript",
@@ -52,10 +49,6 @@ export function languageFor(path: string): string | null {
   const dot = name.lastIndexOf(".");
   return dot > 0 ? (BY_EXTENSION[name.slice(dot + 1)] ?? null) : null;
 }
-
-// The language to highlight with, or null when the file is unknown or too large.
-export const highlightLanguage = (path: string, text: string) =>
-  text.length > HIGHLIGHT_LIMIT ? null : languageFor(path);
 
 // The part of lowlight's tree this file reads: text, and elements with classes.
 export type TreeNode = {

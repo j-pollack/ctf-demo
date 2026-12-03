@@ -142,7 +142,10 @@ test("the toggle is a pressed-state button named Dark code", () => {
   assert.match(dark, /<button[^>]*data-testid="file-theme-toggle"/);
   assert.match(dark, /aria-pressed="true"/);
   assert.match(dark, /type="button"/);
-  assert.match(dark, />Dark code</);
+  // An icon toggle: its name is "Dark code", and it shows a moon or a sun rather than words.
+  assert.match(dark, /aria-label="Dark code"/);
+  assert.match(dark, /<svg[^>]*aria-hidden="true"/);
+  assert.doesNotMatch(dark, />Dark code</);
   const light = renderToStaticMarkup(
     createElement(CodeThemeToggle, { theme: "light", onChange() {} }),
   );
