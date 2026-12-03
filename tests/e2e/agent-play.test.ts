@@ -60,7 +60,11 @@ journey(
     assert.equal(await page.getByTestId("device-code-input").inputValue(), code.body.user_code);
     await page.getByTestId("device-approve").click();
     await waitForAttribute(page.getByTestId("device-status"), "data-state", "approved");
+    assert.equal(await page.getByTestId("agent-row").count(), 0, "no session before it checks in");
     assert.equal(await bot.login(code.body.device_code, code.body.interval), "approved");
+    // The page lists the agent once it checks in, with no reload.
+    await waitForAttribute(page.getByTestId("device-status"), "data-state", "connected");
+    assert.equal(await page.getByTestId("agent-row").count(), 1);
 
     const started = await bot.send("/api/games", {});
     assert.equal(started.status, 200, JSON.stringify(started.body));

@@ -62,7 +62,7 @@ export default async function Devices({ searchParams }: { searchParams: Promise<
           </p>
           <section aria-labelledby="connect-heading">
             <h3 id="connect-heading">Connect an agent</h3>
-            <ConnectForm userCode={userCode} />
+            <ConnectForm userCode={userCode} connected={agents.length} />
           </section>
           <section aria-labelledby="connected-heading">
             <h3 id="connected-heading">Connected agents</h3>
