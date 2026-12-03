@@ -45,6 +45,7 @@ const MIGRATIONS = [
   "044-session-end.sql",
   "045-session-context.sql",
   "046-investigator-forced-context.sql",
+  "047-player-file-actions.sql",
 ];
 
 export type SeededWorkspace = {

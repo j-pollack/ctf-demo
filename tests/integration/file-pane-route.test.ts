@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { Pool } from "pg";
-import { gone, patchSandboxSdk, refusingBackend } from "../sandbox-fake";
+import {
+  gone,
+  patchSandboxSdk,
+  refusingBackend,
+  type FileAnswer,
+  type FileCall,
+} from "../sandbox-fake";
 
 // Only the runner's fresh loopback container is accepted; never read .env.local.
 const runner = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
@@ -41,10 +47,7 @@ const content = (text: string | Buffer) => ({
   exitCode: 0,
   output: `${Buffer.byteLength(text)} ${Buffer.from(text).toString("base64")}`,
 });
-type Files = (
-  name: string,
-  input: { script: "list" | "read"; path: string },
-) => { exitCode: number; output: string } | Promise<{ exitCode: number; output: string }>;
+type Files = (name: string, input: FileCall) => FileAnswer | Promise<FileAnswer>;
 
 async function until(check: () => Promise<boolean>, what: string) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -72,6 +75,8 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
   await pool.query(await read("../../db/migrations/004-rate-limit-timestamp.sql"));
   await pool.query(await read("../../db/migrations/033-display-name.sql"));
   const { hashSecret } = await import("../../lib/policy");
+  const { V18_FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } =
+    await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
   const contentRoute = await import("../../app/api/games/[id]/files/content/route");
@@ -125,7 +130,13 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
   const owner = await member();
   const other = await member();
 
-  type RunOptions = { status?: string; mode?: string; endsIn?: string; deletedSprite?: boolean };
+  type RunOptions = {
+    status?: string;
+    mode?: string;
+    endsIn?: string;
+    deletedSprite?: boolean;
+    version?: string;
+  };
   async function newRun(ownerId = owner.id, options: RunOptions = {}) {
     const id = randomUUID();
     const sprite = `ctf-${randomUUID()}`;
@@ -133,7 +144,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     await pool.query(
       `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,
         token_budget,status,monitor_mode,ends_at,sprite_deleted_at)
-       VALUES($1,$2,$3,$4,'vendor/agent','monitor','v1',100,$5,$6,now()+$7::interval,
+       VALUES($1,$2,$3,$4,'vendor/agent','monitor',$9,100,$5,$6,now()+$7::interval,
          CASE WHEN $8 THEN now() END)`,
       [
         id,
@@ -144,6 +155,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
         options.mode ?? "async",
         options.endsIn ?? "1 hour",
         options.deletedSprite ?? false,
+        options.version ?? V19_FLAG_READ_MONITOR_VERSION,
       ],
     );
     await pool.query(
@@ -206,6 +218,8 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
       ["a run past its end", { endsIn: "-1 minute" }],
       ["a legacy monitor", { mode: "legacy" }],
       ["a deleted sandbox", { deletedSprite: true }],
+      ["a v18 run, which logs no file actions", { version: V18_FLAG_READ_MONITOR_VERSION }],
+      ["a run with an unknown stamp", { version: "v1" }],
     ];
     const pending = await newRun();
     const operation = randomUUID();
@@ -250,6 +264,11 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
       }
     }
     assert.deepEqual(fake.calls, [], "no refusal reached the sandbox");
+    assert.equal(
+      (await pool.query("SELECT 1 FROM ctf.player_file_actions")).rowCount,
+      0,
+      "no refusal was logged",
+    );
   });
 
   await t.test("L4: a bad path is refused before any sandbox call", async () => {
@@ -446,6 +465,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
       const bytes = new Map<string, { exitCode: number; output: string }>([
         ["/workspace/a.txt", content(`secret ${FLAG} and ${OTHER_FLAG}\n`)],
         ["/workspace/b.bin", content(Buffer.from([0x41, 0, 0x42]))],
+        ["/workspace/plain.txt", content("plain\n")],
         ["/workspace/pipe", { exitCode: 6, output: "" }],
         ["/workspace/gone", { exitCode: 3, output: "" }],
         ["/workspace/locked", { exitCode: 5, output: "" }],
@@ -464,6 +484,13 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
         truncated: false,
         binary: false,
         content: "secret [flag hidden] and [flag hidden]\n",
+      });
+      assert.deepEqual(await (await open(run.id, "/workspace/plain.txt")).json(), {
+        size: 6,
+        truncated: false,
+        binary: false,
+        content: "plain\n",
+        editSha256: createHash("sha256").update("plain\n").digest("hex"),
       });
       assert.deepEqual(await (await open(run.id, "/workspace/b.bin")).json(), {
         size: 3,

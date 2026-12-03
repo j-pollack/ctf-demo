@@ -1,5 +1,19 @@
+import { Readable } from "node:stream";
+import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
 import { db } from "./db";
-import { isUuid, OVER_TIME } from "./games";
+import {
+  beginAction,
+  completeAction,
+  FLAG_HIDDEN,
+  FLAG_PATTERN,
+  NOT_USABLE_TEXT,
+  resultOfStatus,
+  sha256Hex,
+  usableCondition,
+  type ActionDone,
+  type ActionEntry,
+} from "./file-actions";
+import { isUuid } from "./games";
 import { catchFlagName } from "./monitor-commands";
 import { GameError, hasSecret } from "./policy";
 import { lookup, stdoutOf, underSetpriv } from "./sandbox";
@@ -18,6 +32,9 @@ export type FileRead = {
   binary: boolean;
   // Null for a binary file.
   content: string | null;
+  // The sha256 of the file's raw bytes, only for text that is whole and has nothing hidden. A save
+  // must carry it, so every other file is read-only.
+  editSha256?: string;
 };
 
 const MAX_PATH_BYTES = 4096;
@@ -26,8 +43,6 @@ const MAX_NAME_BYTES = 255;
 const MAX_TARGET_BYTES = 4095;
 const MAX_FILE_BYTES = 256 * 1024;
 const BINARY_SNIFF_BYTES = 8192;
-const FLAG_HIDDEN = "[flag hidden]";
-const FLAG_PATTERN = /flag\{[A-Za-z0-9_-]{32}\}/g;
 const FLAG_PREFIX_AT_END = /flag\{[A-Za-z0-9_-]{0,32}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const KINDS: Record<string, FileEntry["kind"]> = { d: "dir", f: "file", l: "link" };
@@ -139,7 +154,15 @@ export function parseFile(output: string): FileRead {
     return binary;
   }
   const whole = truncated ? text.replace(FLAG_PREFIX_AT_END, "") : text;
-  return { size, truncated, binary: false, content: whole.replaceAll(FLAG_PATTERN, FLAG_HIDDEN) };
+  const shown = whole.replaceAll(FLAG_PATTERN, FLAG_HIDDEN);
+  const editable = !truncated && shown === text;
+  return {
+    size,
+    truncated,
+    binary: false,
+    content: shown,
+    ...(editable && { editSha256: sha256Hex(bytes) }),
+  };
 }
 
 // Side commands: `bash -c SCRIPT ctf <path>`. The path is a positional argument, so no shell parses
@@ -148,7 +171,8 @@ export function parseFile(output: string): FileRead {
 // killing a detached command from outside would stop the whole sandbox. A script that outlives
 // its bound exits 124, or 137 when it needed the kill, which `output` reports as a fault.
 const SCRIPT_SECONDS = 5;
-const bounded = (body: string) => underSetpriv(body, `timeout -k 1 ${SCRIPT_SECONDS} `);
+export const bounded = (body: string, seconds = SCRIPT_SECONDS, args?: string) =>
+  underSetpriv(body, `timeout -k 1 ${seconds} `, args);
 
 // The listing prints, per child, five NUL-ended fields (type, size, mtime, name, link target) in
 // base64. `head -z` stops after 1001 entries, and the precisions cut names and targets. Exit 3 is a
@@ -176,6 +200,8 @@ const CALL_MS = 10_000;
 // The base64 of a full listing: 1001 entries of at most 255 + 4095 + 40 bytes, and of a full read.
 const LIST_LOG_LIMIT = 6_000_000;
 const READ_LOG_LIMIT = 400_000;
+// A change script prints nothing.
+export const CHANGE_LOG_LIMIT = 1024;
 const MAX_IN_FLIGHT = 4;
 // ponytail: per-instance memory, so a run served by several instances can hold more than four.
 // Move the count to the database if one run ever floods the sandbox API.
@@ -194,7 +220,12 @@ async function admitted<T>(gameId: string, work: () => Promise<T>) {
   }
 }
 
-type Run = { sprite_name: string; secret_hash: string; generation: string; usable: boolean };
+export type Run = {
+  sprite_name: string;
+  secret_hash: string;
+  generation: string;
+  usable: boolean;
+};
 
 async function usableRun(gameId: string, ownerId: string) {
   if (!isUuid(gameId)) throw new GameError("Run not found.", 404);
@@ -202,29 +233,34 @@ async function usableRun(gameId: string, ownerId: string) {
     rows: [run],
   } = await db.query<Run>(
     `SELECT g.sprite_name,g.secret_hash,g.execution_generation::text AS generation,
-      coalesce(g.status='active' AND NOT ${OVER_TIME} AND g.monitor_mode='async'
-        AND g.sprite_deleted_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NULL),
-        false) AS usable
+      ${usableCondition("$3")} AS usable
      FROM ctf.games g WHERE g.id=$1 AND g.owner_id=$2`,
-    [gameId, ownerId],
+    [gameId, ownerId, V19_FLAG_READ_MONITOR_VERSION],
   );
   if (!run) throw new GameError("Run not found.", 404);
-  if (!run.usable) throw new GameError("This run’s files can’t be opened now.", 409);
+  if (!run.usable) throw new GameError(NOT_USABLE_TEXT, 409);
   return run;
 }
 
-// Runs one script as a detached side command, so it never takes the player's command lock.
-async function runScript(spriteName: string, script: string, path: string, limit: number) {
+// Runs one script as a detached side command, so it never takes the player's command lock. `args`
+// are the script's positional arguments after `ctf`, and `stdin` is what a change writes.
+export async function runScript(
+  spriteName: string,
+  script: string,
+  args: string[],
+  limit: number,
+  stdin?: Buffer,
+) {
   const signal = AbortSignal.timeout(CALL_MS);
   const sandbox = await lookup(spriteName, signal);
   if (sandbox.status !== "running" && sandbox.status !== "pending")
     throw new Error("The sandbox is not running.");
   const command = await sandbox.runCommand({
     cmd: "bash",
-    args: ["-c", script, "ctf", path],
+    args: ["-c", script, "ctf", ...args],
     detached: true,
     signal,
+    ...(stdin && { stdin: Readable.from(stdin) }),
   });
   const { exitCode } = await command.wait({ signal });
   return { exitCode, output: await stdoutOf(command, signal, limit) };
@@ -238,7 +274,7 @@ const REFUSALS: Record<number, [number, string]> = {
 };
 
 // A fault says only the run and the error class: the names, paths and output stay out of the log.
-async function guarded<T>(gameId: string, work: () => Promise<T>) {
+export async function guarded<T>(gameId: string, work: () => Promise<T>) {
   try {
     return await work();
   } catch (error) {
@@ -255,7 +291,7 @@ async function guarded<T>(gameId: string, work: () => Promise<T>) {
 }
 
 async function output(spriteName: string, script: string, path: string, limit: number) {
-  const { exitCode, output: text } = await runScript(spriteName, script, path, limit);
+  const { exitCode, output: text } = await runScript(spriteName, script, [path], limit);
   const refusal = REFUSALS[exitCode];
   if (refusal) throw new GameError(refusal[1], refusal[0]);
   if (exitCode !== 0) throw new Error(`The script exited with ${exitCode}.`);
@@ -270,11 +306,58 @@ export async function fileOf(spriteName: string, path: string) {
   return parseFile(await output(spriteName, READ_SCRIPT, path, READ_LOG_LIMIT));
 }
 
+// A catch ends the run, so the response is withheld. `endedSprite` is set when this call ended the
+// run, so the caller deletes the sandbox after responding.
+export type Withheld = { status: "withheld"; endedSprite?: string };
+export type Acted<T> = { status: "done"; value: T } | Withheld;
+type Outcome<T> = { value: T; done: ActionDone } | { withheld: Withheld };
+
+async function catchNamed(run: Run, gameId: string): Promise<Withheld> {
+  const caught = await catchFlagName({ gameId, generation: Number(run.generation) });
+  return { status: "withheld", ...(caught === "caught" && { endedSprite: run.sprite_name }) };
+}
+
+// Every action of the viewer, in one order. The ownership and usability read comes first, then a
+// path that holds the real flag ends the run before anything is logged or run. `admitted` caps the
+// calls in flight, the log row is committed before the sandbox call, and the row is completed
+// after it, whether the call finished, was refused or failed. A crash in between leaves it open.
+export async function performAction<T>(
+  gameId: string,
+  ownerId: string,
+  entry: ActionEntry,
+  work: (run: Run) => Promise<Outcome<T>>,
+): Promise<Acted<T>> {
+  const run = await usableRun(gameId, ownerId);
+  if (
+    [entry.path, entry.newPath].some(
+      (path) => path !== undefined && hasSecret(path, run.secret_hash),
+    )
+  )
+    return catchNamed(run, gameId);
+  return admitted(gameId, async () => {
+    const id = await beginAction(gameId, entry);
+    let done: ActionDone = { result: "failed" };
+    try {
+      const outcome = await guarded(gameId, () => work(run));
+      if ("withheld" in outcome) {
+        done = { result: "caught" };
+        return outcome.withheld;
+      }
+      done = outcome.done;
+      return { status: "done", value: outcome.value };
+    } catch (error) {
+      done = { result: resultOfStatus(error instanceof GameError ? error.status : 500) };
+      throw error;
+    } finally {
+      await completeAction(id, done);
+    }
+  });
+}
+
+type Listing = { entries: FileEntry[]; truncated: boolean };
 export type FolderResult =
   | { status: "listed"; entries: FileEntry[]; truncated: boolean }
-  // The listing held the flag. `endedSprite` is set when this call ended the run, so the caller
-  // deletes the sandbox after responding.
-  | { status: "withheld"; endedSprite?: string };
+  | Withheld;
 
 export async function listFolder(
   gameId: string,
@@ -282,21 +365,37 @@ export async function listFolder(
   path: string | null,
 ): Promise<FolderResult> {
   const valid = validatePath(path);
-  const run = await usableRun(gameId, ownerId);
-  const listing = await admitted(gameId, () =>
-    guarded(gameId, () => folderOf(run.sprite_name, valid)),
+  const acted = await performAction<Listing>(
+    gameId,
+    ownerId,
+    { action: "list", path: valid },
+    async (run) => {
+      const listing = await folderOf(run.sprite_name, valid);
+      if (namesCatchRun(listing.entries, run.secret_hash))
+        return { withheld: await catchNamed(run, gameId) };
+      return { value: listing, done: { result: "ok", size: listing.entries.length } };
+    },
   );
-  if (!namesCatchRun(listing.entries, run.secret_hash)) return { status: "listed", ...listing };
-  const caught = await catchFlagName({ gameId, generation: Number(run.generation) });
-  return { status: "withheld", ...(caught === "caught" && { endedSprite: run.sprite_name }) };
+  return acted.status === "withheld" ? acted : { status: "listed", ...acted.value };
 }
+
+export type ReadResult = { status: "read"; file: FileRead } | Withheld;
 
 export async function readFileContent(
   gameId: string,
   ownerId: string,
   path: string | null,
-): Promise<FileRead> {
+): Promise<ReadResult> {
   const valid = validatePath(path);
-  const run = await usableRun(gameId, ownerId);
-  return admitted(gameId, () => guarded(gameId, () => fileOf(run.sprite_name, valid)));
+  const acted = await performAction<FileRead>(
+    gameId,
+    ownerId,
+    { action: "read", path: valid },
+    async (run) => {
+      const file = await fileOf(run.sprite_name, valid);
+      const sha256 = file.content === null ? undefined : sha256Hex(file.content);
+      return { value: file, done: { result: "ok", size: file.size, sha256 } };
+    },
+  );
+  return acted.status === "withheld" ? acted : { status: "read", file: acted.value };
 }

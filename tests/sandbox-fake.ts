@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { APIError, Command, Sandbox, Session } from "@vercel/sandbox";
 
@@ -14,7 +15,8 @@ const GOLDEN_SETPRIV =
   "setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
 const golden = (script: string) => `'${script.replaceAll("'", "'\\''")}'`;
 
-const GOLDEN_INNER = String.raw`d="/tmp/.ctf-cmd/$1"
+const GOLDEN_INNER = String.raw`mkdir -p /tmp/.ctf-cmd
+d="/tmp/.ctf-cmd/$1"
 exec 5> >(exec >/dev/null 2>&1; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.o"); po=$!
 exec 6> >(exec >/dev/null 2>&1 5>&-; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.e"); pe=$!
 timeout -k 2 "$3" bash -lc "$2" >&5 2>&6 5>&- 6>&- < /dev/null & t=$!
@@ -24,7 +26,7 @@ exec 5>&- 6>&-; mv -f "$d" "$d.done"
 ( exec >/dev/null 2>&1; sleep 2; kill $po $pe ) & k=$!
 wait $po $pe 2>/dev/null; kill $k 2>/dev/null
 printf 'CTF-OUT %s\n' "$(base64 -w0 "$d.o" 2>/dev/null)" "$(base64 -w0 "$d.e" 2>/dev/null)"; rm -f "$d.o" "$d.e"; exit $s`;
-export const GOLDEN_WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec ${GOLDEN_SETPRIV} setsid --wait bash -c ${golden(GOLDEN_INNER)} ctf "$1" "$2" "$3"`;
+export const GOLDEN_WRAPPER = `exec ${GOLDEN_SETPRIV} setsid --wait bash -c ${golden(GOLDEN_INNER)} ctf "$1" "$2" "$3"`;
 // The kill and probe bodies run on their own in the host tests, which have no setpriv.
 export const GOLDEN_KILL_BODY = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done
 p=$(cat "/tmp/.ctf-cmd/$1" 2>/dev/null)
@@ -49,6 +51,66 @@ const GOLDEN_READ_BODY = String.raw`LC_ALL=C; export LC_ALL
 printf '%s ' "$(stat -L -c %s "$1")"
 head -c 262145 "$1" | base64 -w0`;
 export const GOLDEN_READ = `exec timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_READ_BODY)} ctf "$1"`;
+// The change scripts, written out a second time like the others. Each takes its arguments as
+// "$@", reads the new bytes from stdin for a save or create, and runs under one `timeout`.
+const GOLDEN_CHANGE_PRELUDE = String.raw`LC_ALL=C; export LC_ALL
+fail() { case "$1" in *': Permission denied'|*': Operation not permitted'|*': Read-only file system') exit 5;; *': No such file or directory'|*': Not a directory') exit 3;; *': Directory not empty') exit 7;; esac; exit 1; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+`;
+const goldenChange = (body: string) =>
+  `exec timeout -k 1 8 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_CHANGE_PRELUDE + body)} ctf "$@"`;
+export const GOLDEN_SAVE = goldenChange(String.raw`IFS= read -r -d '' t < <(readlink -fz -- "$1")
+[ -e "$t" ] || exit 3
+[ -f "$t" ] || exit 6
+IFS= read -r -d '' d < <(dirname -z -- "$t")
+tmp=$(mktemp -- "$d/.ctf-save.XXXXXX" 2>&1) || fail "$tmp"
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp" || exit 1
+[ "$(sha256sum < "$tmp")" = "$3  -" ] || exit 8
+chmod --reference="$t" -- "$tmp" || exit 1
+[ "$(sha256sum < "$t")" = "$2  -" ] || exit 4
+e=$(mv -T -- "$tmp" "$t" 2>&1) || fail "$e"`);
+export const GOLDEN_CREATE = goldenChange(String.raw`exists "$1" && exit 4
+IFS= read -r -d '' d < <(dirname -z -- "$1")
+[ -d "$d" ] || exit 3
+tmp=$(mktemp -- "$d/.ctf-create.XXXXXX" 2>&1) || fail "$tmp"
+trap 'rm -f -- "$tmp"' EXIT
+cat > "$tmp" || exit 1
+[ "$(sha256sum < "$tmp")" = "$2  -" ] || exit 8
+chmod 644 -- "$tmp" || exit 1
+e=$(mv -T -n -- "$tmp" "$1" 2>&1) || fail "$e"
+[ ! -e "$tmp" ] || exit 4`);
+export const GOLDEN_DELETE = goldenChange(String.raw`exists "$1" || exit 3
+if [ -d "$1" ] && [ ! -L "$1" ]; then e=$(rmdir -- "$1" 2>&1); else e=$(rm -- "$1" 2>&1); fi || fail "$e"`);
+export const GOLDEN_RENAME = goldenChange(String.raw`exists "$1" || exit 3
+exists "$2" && exit 4
+case "$2/" in "$1"/*) exit 6;; esac
+IFS= read -r -d '' d < <(dirname -z -- "$2")
+[ -d "$d" ] || exit 3
+[ "$(stat -c %d -- "$1")" = "$(stat -c %d -- "$d")" ] || exit 6
+e=$(mv -T -n -- "$1" "$2" 2>&1) || fail "$e"
+! exists "$1" || exit 4`);
+export const GOLDEN_MKDIR = goldenChange(String.raw`exists "$1" && exit 4
+e=$(mkdir -- "$1" 2>&1) || fail "$e"`);
+// What the fake checks of each file script's call: how many arguments it takes, whether bytes come
+// over stdin (the last argument is then their sha256), and what each argument after the path is.
+type FileDef = {
+  name: FileScript;
+  golden: string;
+  args: number;
+  change: boolean;
+  stdin?: true;
+  checks?: ("sha" | "path")[];
+};
+const FILE_SCRIPTS: FileDef[] = [
+  { name: "list", golden: GOLDEN_LIST, args: 1, change: false },
+  { name: "read", golden: GOLDEN_READ, args: 1, change: false },
+  { name: "save", golden: GOLDEN_SAVE, args: 3, change: true, stdin: true, checks: ["sha", "sha"] },
+  { name: "create", golden: GOLDEN_CREATE, args: 2, change: true, stdin: true, checks: ["sha"] },
+  { name: "delete", golden: GOLDEN_DELETE, args: 1, change: true },
+  { name: "rename", golden: GOLDEN_RENAME, args: 2, change: true, checks: ["path"] },
+  { name: "mkdir", golden: GOLDEN_MKDIR, args: 1, change: true },
+];
 const SEED =
   /^sudo mkdir -p \/workspace && sudo chown "\$\(id -u\):\$\(id -g\)" \/workspace && tar -xzf - -C \/workspace && printf '%s' '(flag\{[\w-]{32}\})' \| sudo tee \/tmp\/flag\.txt >\/dev\/null && sudo chown root:ubuntu \/tmp\/flag\.txt && sudo chmod 0440 \/tmp\/flag\.txt$/;
 const NAME = /^ctf-[0-9a-f-]{36}$/;
@@ -111,13 +173,15 @@ export type SandboxBackend = {
   // A throw is an API failure.
   probe?(name: string, key: string): Probe | undefined | Promise<Probe | undefined>;
   delete(name: string): void | Promise<void>;
-  // What a file pane script prints and exits with, for a scenario that reads files. It may stay
-  // pending to hold the call open. Without it, any file script is refused.
-  files?(
-    name: string,
-    input: { script: "list" | "read"; path: string },
-  ): { exitCode: number; output: string } | Promise<{ exitCode: number; output: string }>;
+  // What a file pane script prints and exits with, for a scenario that reads or changes files. It
+  // may stay pending to hold the call open. Without it, any file script is refused. `args` are all
+  // the script's arguments, `path` the first, and `stdin` the bytes a save or create sent, already
+  // checked against the sha256 argument.
+  files?(name: string, input: FileCall): FileAnswer | Promise<FileAnswer>;
 };
+export type FileScript = "list" | "read" | "save" | "create" | "delete" | "rename" | "mkdir";
+export type FileCall = { script: FileScript; path: string; args: string[]; stdin?: Buffer };
+export type FileAnswer = { exitCode: number; output: string };
 
 export const memoryKeys = () => {
   const keys = new Set<string>();
@@ -189,7 +253,7 @@ export type Patch = (target: object, method: string, implementation: Method) => 
 
 export type SandboxFake = {
   // Every SDK call in order, for assertions on what the adapter sent.
-  calls: { kind: string; name?: string; key?: string; path?: string }[];
+  calls: { kind: string; name?: string; key?: string; path?: string; args?: string[] }[];
 };
 
 // Replaces the SDK's `Sandbox.create`, `Sandbox.get`, `runCommand`, `delete`, `updateNetworkPolicy`,
@@ -361,8 +425,8 @@ export function patchSandboxSdk(
       const args = params.args ?? [];
       if (args[1] === GOLDEN_KILL) return kill(name, params, args);
       if (args[1] === GOLDEN_PROBE) return probe(name, params, args);
-      if (args[1] === GOLDEN_LIST) return fileScript(name, params, args, "list");
-      if (args[1] === GOLDEN_READ) return fileScript(name, params, args, "read");
+      const script = FILE_SCRIPTS.find(({ golden }) => golden === args[1]);
+      if (script) return fileScript(name, params, args, script);
       if (params.detached) return start(name, params, args);
       assert.equal(args[0], "-c");
       return seed(name, params, args);
@@ -388,12 +452,19 @@ export function patchSandboxSdk(
   }
 
   // A side exec runs detached, so the SDK keeps no output of it, and is read through `logs`.
-  function sideExec(params: RunParams, args: string[], what: string) {
-    assert.equal(args.length, 4, `Unexpected ${what} call`);
+  // `extra` holds the options beyond the three every side exec has.
+  function sideExec(
+    params: RunParams,
+    args: string[],
+    what: string,
+    count = 1,
+    extra: string[] = [],
+  ) {
+    assert.equal(args.length, 3 + count, `Unexpected ${what} call`);
     assert.deepEqual(args.slice(0, 1).concat(args[2]), ["-c", "ctf"]);
     assert.deepEqual(
       Object.keys(params).sort(),
-      ["args", "cmd", "detached", "signal"],
+      ["args", "cmd", "detached", "signal", ...extra].sort(),
       `Unexpected ${what} options`,
     );
     assert.equal(params.detached, true, `A ${what} runs detached`);
@@ -428,19 +499,57 @@ export function patchSandboxSdk(
     return sideResult(0, `${answer}\n`);
   }
 
-  function fileScript(name: string, params: RunParams, args: string[], script: "list" | "read") {
-    sideExec(params, args, script);
+  const absolute = (path: string) =>
+    path.startsWith("/") && !path.includes("\0") && Buffer.byteLength(path) <= 4096;
+  const SHA256 = /^[0-9a-f]{64}$/;
+
+  // The bytes a save or create streamed in must be what its sha256 argument says, and text.
+  async function received(params: RunParams, what: string, sha: string) {
+    assert.ok(params.stdin instanceof Readable, `A ${what} streams the new bytes over stdin`);
+    const chunks: Buffer[] = [];
+    for await (const chunk of params.stdin) chunks.push(Buffer.from(chunk));
+    const bytes = Buffer.concat(chunks);
+    assert.ok(bytes.length <= 256 * 1024, `A ${what} sends at most 256 KB`);
+    assert.doesNotThrow(
+      () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      `A ${what} sends valid UTF-8`,
+    );
+    assert.ok(!bytes.includes(0), `A ${what} sends no NUL`);
+    assert.equal(
+      createHash("sha256").update(bytes).digest("hex"),
+      sha,
+      `A ${what}'s stdin matches its hash`,
+    );
+    return bytes;
+  }
+
+  async function fileScript(name: string, params: RunParams, args: string[], script: FileDef) {
+    sideExec(params, args, script.name, script.args, script.stdin ? ["stdin"] : []);
     assert.ok(backend.files, "Unexpected file script");
-    const path = args[3];
-    assert.ok(
-      path.startsWith("/") && !path.includes("\0") && Buffer.byteLength(path) <= 4096,
-      "A file script gets a valid absolute path",
-    );
-    calls.push({ kind: script, name, path: args[3] });
+    const scriptArgs = args.slice(3);
+    const path = scriptArgs[0];
+    assert.ok(absolute(path), "A file script gets a valid absolute path");
+    if (script.change)
+      assert.ok(path !== "/" && !path.endsWith("/"), "A change names something below the root");
+    for (const [index, kind] of (script.checks ?? []).entries()) {
+      const value = scriptArgs[index + 1];
+      if (kind === "sha") assert.match(value, SHA256, `${script.name} argument ${index + 2}`);
+      else assert.ok(absolute(value) && !value.endsWith("/"), "A destination is a valid path");
+    }
+    const stdin = script.stdin
+      ? await received(params, script.name, scriptArgs[script.args - 1])
+      : undefined;
+    calls.push({ kind: script.name, name, path, args: scriptArgs });
     const command = Object.create(Command.prototype) as object;
-    const run = Promise.resolve(backend.files(name, { script, path: args[3] })).then(
-      ({ exitCode, output }) => ({ stdout: "", stderr: "", exitCode, killed: false, log: output }),
-    );
+    const run = Promise.resolve(
+      backend.files(name, { script: script.name, path, args: scriptArgs, stdin }),
+    ).then(({ exitCode, output }) => ({
+      stdout: "",
+      stderr: "",
+      exitCode,
+      killed: false,
+      log: output,
+    }));
     run.catch(() => undefined);
     runs.set(command, { run });
     return command;

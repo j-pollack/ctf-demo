@@ -55,22 +55,31 @@ export async function startSandboxContainer(t: TestContext) {
 
 export type Finished = { code: number; stdout: string; stderr: string };
 
-// Runs the command as the sandbox user. A non-zero exit is a result, not an error.
+// Runs the command as the sandbox user, with `stdin` on its standard input when given. A non-zero
+// exit is a result, not an error.
 export async function execAsUser(
   container: string,
   command: string[],
   env: string[] = [],
+  stdin?: Buffer,
 ): Promise<Finished> {
   try {
-    const { stdout, stderr } = await docker(
-      "exec",
-      "-u",
-      "root",
-      ...env.flatMap((value) => ["-e", value]),
-      container,
-      ...AS_SANDBOX_USER,
-      ...command,
+    const running = run(
+      "docker",
+      [
+        "exec",
+        ...(stdin ? ["-i"] : []),
+        "-u",
+        "root",
+        ...env.flatMap((value) => ["-e", value]),
+        container,
+        ...AS_SANDBOX_USER,
+        ...command,
+      ],
+      { maxBuffer: 16 << 20 },
     );
+    if (stdin) running.child.stdin?.end(stdin);
+    const { stdout, stderr } = await running;
     return { code: 0, stdout, stderr };
   } catch (error) {
     const failed = error as { code?: unknown; stdout?: string; stderr?: string };

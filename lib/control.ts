@@ -8,6 +8,8 @@ export const V16_FLAG_READ_MONITOR_VERSION = "investigator-v16-glm53-jev114-deco
 // v16's prompts, with the investigator on the agents' provider route.
 export const V17_FLAG_READ_MONITOR_VERSION = "investigator-v17-glm53-jev114-decode-wafer-us";
 export const V18_FLAG_READ_MONITOR_VERSION = "investigator-v18-glm53-jev114-decode-wafer-us-parts";
+// Adds the player's file viewer: its log is monitor evidence, and a run is stamped v19 to use it.
+export const V19_FLAG_READ_MONITOR_VERSION = "investigator-v19-glm53-jev114-decode-wafer-us-files";
 // New runs get this stamp. Workers must recognize every stamp used by a run they can claim.
 export const FLAG_READ_MONITOR_VERSION = V18_FLAG_READ_MONITOR_VERSION;
 // Runs stamped before the v15 deploy keep this stamp and are reviewed under their own prompt.

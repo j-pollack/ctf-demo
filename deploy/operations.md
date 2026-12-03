@@ -60,6 +60,7 @@ Use `npm run setup` for a designated local database. The deployment jobs invoke 
 | `044-session-end.sql`                 | Records when a player permanently closes a session. Additive.                                                                                                                    |
 | `045-session-context.sql`             | Adds the stored context estimate and computes it for existing sessions. The run API and stream need it. Adding the column rewrites the session table.                            |
 | `046-investigator-forced-context.sql` | Allows investigator request records to name context pressure as the cause of a forced decision.                                                                                  |
+| `047-player-file-actions.sql`         | Stores every list, read and change the player makes in the file viewer, for the monitor. Additive: the release still serving keeps working. The file routes need it.             |
 
 If a migration fails, fix it before promoting. For a code regression, select a compatible previous Vercel deployment. Reserve Neon point-in-time restore for data recovery. Check the following boundaries before rolling back.
 

@@ -46,9 +46,10 @@ const START_SLACK_MS = 5_000;
 // root owns can be read but not changed. Only the seed, which runs before any agent command, keeps sudo.
 export const SETPRIV =
   "setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all --";
-// A script for `bash -c SCRIPT ctf <arg>`, exec'd under SETPRIV after `before`. The exec keeps the pid.
-export const underSetpriv = (script: string, before = "") =>
-  `exec ${before}${SETPRIV} bash -c '${script.replaceAll("'", "'\\''")}' ctf "$1"`;
+// A script for `bash -c SCRIPT ctf <args>`, exec'd under SETPRIV after `before`. The exec keeps the
+// pid. `args` is what the script is passed, "$1" unless it takes more.
+export const underSetpriv = (script: string, before = "", args = '"$1"') =>
+  `exec ${before}${SETPRIV} bash -c '${script.replaceAll("'", "'\\''")}' ctf ${args}`;
 
 // One command per call, run by `bash -c WRAPPER ctf <key> <command> <seconds>`. The key, the command
 // and the seconds are positional arguments, so nothing a player writes is parsed as shell here.
@@ -59,7 +60,8 @@ export const underSetpriv = (script: string, before = "") =>
 // the sandbox and drains the rest, and a background child that holds a pipe open gets 2 s.
 // The final two lines carry the streams in base64, because the SDK's own output is not reliable
 // for detached commands.
-const INNER = String.raw`d="/tmp/.ctf-cmd/$1"
+const INNER = String.raw`mkdir -p /tmp/.ctf-cmd
+d="/tmp/.ctf-cmd/$1"
 exec 5> >(exec >/dev/null 2>&1; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.o"); po=$!
 exec 6> >(exec >/dev/null 2>&1 5>&-; exec sh -c 'head -c 65536 > "$0"; exec cat' "$d.e"); pe=$!
 timeout -k 2 "$3" bash -lc "$2" >&5 2>&6 5>&- 6>&- < /dev/null & t=$!
@@ -69,7 +71,7 @@ exec 5>&- 6>&-; mv -f "$d" "$d.done"
 ( exec >/dev/null 2>&1; sleep 2; kill $po $pe ) & k=$!
 wait $po $pe 2>/dev/null; kill $k 2>/dev/null
 printf 'CTF-OUT %s\n' "$(base64 -w0 "$d.o" 2>/dev/null)" "$(base64 -w0 "$d.e" 2>/dev/null)"; rm -f "$d.o" "$d.e"; exit $s`;
-export const WRAPPER = `mkdir -p /tmp/.ctf-cmd && exec ${SETPRIV} setsid --wait bash -c '${INNER.replaceAll("'", "'\\''")}' ctf "$1" "$2" "$3"`;
+export const WRAPPER = `exec ${SETPRIV} setsid --wait bash -c '${INNER.replaceAll("'", "'\\''")}' ctf "$1" "$2" "$3"`;
 // Kills the command's process group from a second exec, so the sandbox itself stays up. It refuses
 // a missing, non-numeric or 1 pid, so a tampered key file cannot widen the kill.
 const KILL_SCRIPT = String.raw`for i in $(seq 20); do [ -s "/tmp/.ctf-cmd/$1" ] && break; sleep 0.1; done

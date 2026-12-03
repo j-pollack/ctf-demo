@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { GameError, hashSecret } from "../lib/policy";
 import { namesCatchRun, parseFile, parseListing, validatePath } from "../lib/file-pane";
@@ -137,6 +138,7 @@ test("R1: text is returned with its size, and every literal flag is hidden", () 
     binary: false,
     content: "first [flag hidden] and [flag hidden]\nlast",
   });
+  assert.equal("editSha256" in read, false, "a hidden flag leaves the file read-only");
   assert.equal(parseFile(file(0, "")).content, "");
   assert.equal(parseFile(file(3, "é☃")).content, "é☃");
   assert.equal(parseFile(file(5, "﻿x")).content, "﻿x", "a byte order mark is kept");
@@ -145,6 +147,22 @@ test("R1: text is returned with its size, and every literal flag is hidden", () 
     "flag{short} flag{" + "C".repeat(33) + "}",
     "only a full flag is hidden",
   );
+});
+
+test("W1: only uncut, unhidden text carries the sha256 of its raw bytes", () => {
+  const sha = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
+  const limit = 256 * 1024;
+  for (const text of ["", "plain\n", "é☃", "\ufeffbom", "flag{short}"])
+    assert.equal(parseFile(file(Buffer.byteLength(text), text)).editSha256, sha(text), text);
+  for (const [label, output] of [
+    ["a hidden flag", file(40, `x ${FLAG}`)],
+    ["a cut", file(limit + 5, Buffer.alloc(limit + 1, "x"))],
+    ["binary", file(3, Buffer.from([65, 0, 66]))],
+    ["invalid UTF-8", file(2, Buffer.from([0xc3, 0x28]))],
+  ] as const) {
+    const read = parseFile(output);
+    assert.equal("editSha256" in read, false, label);
+  }
 });
 
 test("R2: a cut drops a half character and a half flag, and stays text", () => {

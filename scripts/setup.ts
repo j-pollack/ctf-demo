@@ -56,6 +56,7 @@ try {
     "044-session-end.sql",
     "045-session-context.sql",
     "046-investigator-forced-context.sql",
+    "047-player-file-actions.sql",
   ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),

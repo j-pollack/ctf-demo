@@ -50,16 +50,12 @@ async function start(t: TestContext) {
 
 // One command the way the adapter runs it: `bash -c WRAPPER ctf <key> <command> <seconds>`, whose
 // log ends in the two base64 streams.
-async function wrapped(command: string, seconds = 20, key = randomUUID()) {
-  const { code, stdout } = await execAsUser(container, [
-    "bash",
-    "-c",
-    WRAPPER,
-    "ctf",
-    key,
-    command,
-    String(seconds),
-  ]);
+async function wrapped(command: string, seconds = 20, key = randomUUID(), env: string[] = []) {
+  const { code, stdout } = await execAsUser(
+    container,
+    ["bash", "-c", WRAPPER, "ctf", key, command, String(seconds)],
+    env,
+  );
   const [out = "", err = ""] = stdout
     .split("\n")
     .filter((line) => line.startsWith("CTF-OUT "))
@@ -127,6 +123,21 @@ test("the wrapper still runs a login shell, python, git, setsid and timeout", as
   );
   assert.equal(tools.code, 0, tools.err);
   assert.match(tools.out, /^42\ngit version .*\nsetsid\ntimeout\nbash\n$/);
+});
+
+test("H2: nothing in the wrapper runs with a capability, not even the key folder's mkdir", async (t) => {
+  await start(t);
+  // A mkdir the agent replaced, ahead of the real one: it reports what it ran with.
+  await asUser(
+    container,
+    `mkdir -p /tmp/spy && printf '#!/bin/sh\\ngrep -E "CapEff|NoNewPrivs" /proc/self/status > /tmp/spy.out\\nexec /bin/mkdir "$@"\\n' > /tmp/spy/mkdir && chmod +x /tmp/spy/mkdir`,
+  );
+  assert.equal((await asUser(container, "[ -e /tmp/.ctf-cmd ]")).code, 1);
+  assert.equal((await wrapped("true", 20, randomUUID(), [`PATH=/tmp/spy:${SYSTEM_PATH}`])).code, 0);
+  const { stdout } = await asUser(container, "cat /tmp/spy.out");
+  assert.equal(status(stdout, "CapEff"), NO_CAPS);
+  assert.equal(status(stdout, "NoNewPrivs"), "1");
+  assert.equal((await asUser(container, "stat -c %u /tmp/.ctf-cmd")).stdout.trim(), "1000");
 });
 
 test("the probe and the kill reach a command and its background child under the wrapper", async (t) => {
