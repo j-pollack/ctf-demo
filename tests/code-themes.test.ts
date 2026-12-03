@@ -4,7 +4,13 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildThemeCss, scopeSelectors } from "../scripts/code-themes";
-import { codeTheme, parseSavedTheme } from "../app/use-code-theme";
+import {
+  CODE_THEME_KEY,
+  chooseCodeTheme,
+  codeTheme,
+  parseSavedTheme,
+  savedCodeTheme,
+} from "../app/use-code-theme";
 import { CodeThemeToggle } from "../app/code-theme-toggle";
 
 const THEMES = ["light", "dark"] as const;
@@ -141,4 +147,23 @@ test("the toggle is a pressed-state button named Dark code", () => {
     createElement(CodeThemeToggle, { theme: "light", onChange() {} }),
   );
   assert.match(light, /aria-pressed="false"/);
+});
+
+test("a choice survives a browser that can read storage but refuses to save to it", () => {
+  const stored = new Map<string, string>([[CODE_THEME_KEY, "dark"]]);
+  const previous = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    },
+  };
+  try {
+    chooseCodeTheme("light");
+    assert.equal(savedCodeTheme(), "light");
+  } finally {
+    (globalThis as { window?: unknown }).window = previous;
+  }
 });

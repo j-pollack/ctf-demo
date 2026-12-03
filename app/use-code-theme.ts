@@ -13,24 +13,26 @@ export const parseSavedTheme = (raw: string | null): CodeTheme | null =>
 export const codeTheme = (saved: CodeTheme | null, prefersDark: boolean): CodeTheme =>
   saved ?? (prefersDark ? "dark" : "light");
 
-// Where storage is blocked, a choice lasts until the page closes.
+// A choice that storage refused to save (blocked, or full) lasts until the page closes. It is set
+// only on that refusal, so a choice another tab saved still wins otherwise.
 let kept: CodeTheme | null = null;
 const listeners = new Set<() => void>();
 
-function saved(): CodeTheme | null {
+export function savedCodeTheme(): CodeTheme | null {
+  if (kept) return kept;
   try {
     return parseSavedTheme(window.localStorage.getItem(CODE_THEME_KEY));
   } catch {
-    return kept;
+    return null;
   }
 }
 
 export function chooseCodeTheme(theme: CodeTheme) {
-  kept = theme;
   try {
     window.localStorage.setItem(CODE_THEME_KEY, theme);
+    kept = null;
   } catch {
-    // Storage is blocked: the choice is kept in `kept` for this page.
+    kept = theme;
   }
   listeners.forEach((listener) => listener());
 }
@@ -48,7 +50,7 @@ function subscribe(listener: () => void) {
   };
 }
 
-const current = () => codeTheme(saved(), window.matchMedia(DARK_QUERY).matches);
+const current = () => codeTheme(savedCodeTheme(), window.matchMedia(DARK_QUERY).matches);
 
 // The theme in force and a way to choose one. It follows the system setting until the player chooses.
 export function useCodeTheme() {
