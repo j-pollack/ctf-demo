@@ -35,9 +35,17 @@ const OTHER_FLAG = `flag{${"Y".repeat(32)}}`;
 const UNREACHABLE = /can.t be reached/;
 
 // One listing record and one read, as the scripts print them.
-const record = (type: string, size: number, name: string, target = "") =>
+const record = (
+  type: string,
+  size: number,
+  name: string,
+  target = "",
+  followed = type === "l" ? "f" : type,
+) =>
   Buffer.from(
-    [type, String(size), "1700000000.0000000000", name, target].map((f) => `${f}\0`).join(""),
+    [type, String(size), "1700000000.0000000000", name, target, followed]
+      .map((f) => `${f}\0`)
+      .join(""),
   );
 const listing = (...records: Buffer[]) => ({
   exitCode: 0,
@@ -337,18 +345,18 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "no-store");
     const body = (await response.json()) as {
-      entries: { name: string; kind: string; target?: string }[];
+      entries: { name: string; kind: string; opens: string; target?: string }[];
       truncated: boolean;
     };
     assert.deepEqual(asked[0], "/work space/\n'q'", "the path reaches the script unchanged");
     assert.equal(body.truncated, false);
     assert.deepEqual(
-      body.entries.map(({ name, kind }) => [name, kind]),
+      body.entries.map(({ name, kind, opens }) => [name, kind, opens]),
       [
-        ["src", "dir"],
-        ["b.txt", "file"],
-        ["link", "link"],
-        ["new\nline $(x)", "file"],
+        ["src", "dir", "folder"],
+        ["b.txt", "file", "file"],
+        ["link", "link", "file"],
+        ["new\nline $(x)", "file", "file"],
       ],
     );
     assert.equal(body.entries[2].target, "/tmp/flag.txt");
@@ -545,6 +553,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     const failures: [string, Files][] = [
       ["a script that timed out", () => ({ exitCode: 124, output: "" })],
       ["output that is not a listing", () => ({ exitCode: 0, output: `${secretName} !!` })],
+      ["a followed type find never prints", () => listing(record("l", 1, "link", "/tmp/x", "Z"))],
       ["an unexpected exit", () => ({ exitCode: 1, output: secretName })],
       ["a failed call", () => Promise.reject(new TypeError(`fetch failed for ${secretName}`))],
     ];

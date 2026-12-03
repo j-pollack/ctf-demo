@@ -2,14 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { failureOf, filesUrl, parseListing, parseRead } from "../app/file-api";
 
-const entry = { name: "a", kind: "file", size: 3, modifiedAt: "2026-12-02T10:00:00.000Z" };
+const entry = {
+  name: "a",
+  kind: "file",
+  opens: "file",
+  size: 3,
+  modifiedAt: "2026-12-02T10:00:00.000Z",
+};
 
 test("a listing keeps its entries and truncation, and anything else is refused", () => {
   assert.deepEqual(parseListing({ entries: [entry], truncated: false }), {
     entries: [entry],
     truncated: false,
   });
-  const link = { ...entry, kind: "link", target: "/tmp/x" };
+  const link = { ...entry, kind: "link", opens: "none", target: "/tmp/x" };
   assert.deepEqual(parseListing({ entries: [link], truncated: true })?.entries, [link]);
   for (const bad of [
     null,
@@ -17,6 +23,8 @@ test("a listing keeps its entries and truncation, and anything else is refused",
     { entries: "x", truncated: false },
     { entries: [{ ...entry, kind: "socket" }], truncated: false },
     { entries: [{ ...entry, size: "3" }], truncated: false },
+    { entries: [{ ...entry, opens: "door" }], truncated: false },
+    { entries: [{ ...entry, opens: undefined }], truncated: false },
     { entries: [entry] },
   ])
     assert.equal(parseListing(bad), null, JSON.stringify(bad));

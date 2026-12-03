@@ -37,7 +37,7 @@ const MIB = 1024 * 1024;
 const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 const OK: FileAnswer = { exitCode: 0, output: "" };
 const record = (type: string, size: number, name: string) =>
-  Buffer.from([type, String(size), "1700000000.0", name, ""].map((f) => `${f}\0`).join(""));
+  Buffer.from([type, String(size), "1700000000.0", name, "", type].map((f) => `${f}\0`).join(""));
 const listing = (...records: Buffer[]): FileAnswer => ({
   exitCode: 0,
   output: Buffer.concat(records).toString("base64"),

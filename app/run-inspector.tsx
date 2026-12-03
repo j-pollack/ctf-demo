@@ -249,8 +249,14 @@ export function RunInspector({
       )}
       {onClose && (
         <footer className="inspector-footer">
-          <button type="button" className="close-details" onClick={onClose}>
-            Close details
+          <button
+            type="button"
+            className="close-details"
+            data-testid="inspector-close"
+            data-state={showingFiles ? "files" : "details"}
+            onClick={onClose}
+          >
+            {showingFiles ? "Close files" : "Close details"}
           </button>
         </footer>
       )}

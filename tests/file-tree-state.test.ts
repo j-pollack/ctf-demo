@@ -15,11 +15,24 @@ import {
 import type { FileEntry, FileResult, Listing } from "../app/file-api";
 
 const at = "2026-12-02T10:00:00.000Z";
-const file = (name: string, size = 1): FileEntry => ({ name, kind: "file", size, modifiedAt: at });
-const dir = (name: string): FileEntry => ({ name, kind: "dir", size: 4096, modifiedAt: at });
-const link = (name: string, target: string): FileEntry => ({
+const file = (name: string, size = 1): FileEntry => ({
+  name,
+  kind: "file",
+  opens: "file",
+  size,
+  modifiedAt: at,
+});
+const dir = (name: string): FileEntry => ({
+  name,
+  kind: "dir",
+  opens: "folder",
+  size: 4096,
+  modifiedAt: at,
+});
+const link = (name: string, target: string, opens: FileEntry["opens"] = "file"): FileEntry => ({
   name,
   kind: "link",
+  opens,
   size: 3,
   modifiedAt: at,
   target,
@@ -66,6 +79,7 @@ test("an entry row carries what the tree shows of it", () => {
     path: "/tmp",
     name: "tmp",
     kind: "dir",
+    opens: "folder",
     depth: 0,
     size: 4096,
     modifiedAt: at,
@@ -74,6 +88,20 @@ test("an entry row carries what the tree shows of it", () => {
     selected: false,
   });
   assert.equal(pointer.type === "entry" && pointer.target, "/tmp/flag.txt");
+});
+
+test("N2: a link to a folder expands like a folder, and any other link does not", () => {
+  let tree = loaded(
+    initialTree,
+    "/",
+    ok([link("to-dir", "/tmp", "folder"), link("broken", "/nope", "none"), link("to-file", "a")]),
+  );
+  tree = toggled(tree, "/to-dir");
+  tree = loaded(tree, "/to-dir", ok([file("inside.txt")]));
+  assert.deepEqual(entries(rowsOf(tree)), ["0:to-dir", "1:inside.txt", "0:broken", "0:to-file"]);
+  // Only a link to a folder shows children, even when something marks the others open.
+  const forced = { ...tree, open: ["/", "/to-dir", "/broken", "/to-file"] };
+  assert.deepEqual(entries(rowsOf(forced)), ["0:to-dir", "1:inside.txt", "0:broken", "0:to-file"]);
 });
 
 test("a folder that answers 403 is marked no access and closes", () => {
@@ -142,10 +170,15 @@ test("a selected entry is marked, found again, and names where a new entry goes"
     ok([dir("tmp")]),
   );
   assert.equal(creationFolder(null), "/");
-  const folder = { path: "/tmp", kind: "dir" as const };
-  const inside = { path: "/tmp/n.md", kind: "file" as const };
+  const folder = { path: "/tmp", opens: "folder" as const };
+  const inside = { path: "/tmp/n.md", opens: "file" as const };
   assert.equal(creationFolder(folder), "/tmp");
   assert.equal(creationFolder(inside), "/tmp");
+  // A link to a folder takes new items itself, since its path leads into the folder.
+  assert.equal(creationFolder({ path: "/tmp/shortcut", opens: "folder" }), "/tmp/shortcut");
+  // A link that opens a file or nothing, like a pipe, takes them beside it.
+  assert.equal(creationFolder({ path: "/tmp/ln", opens: "file" }), "/tmp");
+  assert.equal(creationFolder({ path: "/tmp/pipe", opens: "none" }), "/tmp");
   assert.equal(findEntry(tree, "/tmp/n.md")?.name, "n.md");
   assert.equal(findEntry(tree, "/tmp/none"), undefined);
   assert.equal(selectedEntry({ ...tree, selected: inside })?.size, 1);

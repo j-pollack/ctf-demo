@@ -16,6 +16,7 @@ const FALLBACK: Record<number, string> = {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 const KINDS = ["dir", "file", "link", "other"];
+const OPENS = ["folder", "file", "none"];
 
 function isEntry(value: unknown): value is FileEntry {
   return (
@@ -23,6 +24,8 @@ function isEntry(value: unknown): value is FileEntry {
     typeof value.name === "string" &&
     typeof value.kind === "string" &&
     KINDS.includes(value.kind) &&
+    typeof value.opens === "string" &&
+    OPENS.includes(value.opens) &&
     typeof value.size === "number" &&
     typeof value.modifiedAt === "string" &&
     (value.target === undefined || typeof value.target === "string")

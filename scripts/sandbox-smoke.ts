@@ -266,7 +266,7 @@ try {
       [
         "mkdir -p /workspace/pane/sub /workspace/pane/locked && cd /workspace/pane",
         "printf 'a\\nb' > $'new\\nline' && printf x > '$(touch pwned)' && printf x > \"q'uote\\\"\"",
-        "ln -s /tmp/flag.txt link && mkfifo pipe && head -c 300000 /dev/zero | tr '\\0' 'a' > big.txt",
+        "ln -s /tmp/flag.txt link && ln -s sub folderlink && touch sub/inner && mkfifo pipe && head -c 300000 /dev/zero | tr '\\0' 'a' > big.txt",
         "printf '\\0\\1' > bin.dat && printf hidden > locked/f && chmod 000 locked",
       ].join(" && "),
     );
@@ -280,6 +280,17 @@ try {
       ["dir", "link", "other"],
     );
     assert.equal(entries.find((entry) => entry.name === "link")?.target, "/tmp/flag.txt");
+    const opens = new Map(entries.map((entry) => [entry.name, entry.opens]));
+    assert.deepEqual(
+      [opens.get("link"), opens.get("pipe"), opens.get("folderlink"), opens.get("big.txt")],
+      ["file", "none", "folder", "file"],
+      "opens follows links, and a pipe opens nothing",
+    );
+    assert.deepEqual(
+      (await folderOf(a, "/workspace/pane/folderlink")).entries.map((entry) => entry.name),
+      ["inner"],
+      "a link to a folder lists that folder",
+    );
     assert.equal(entries[0].kind, "dir", "folders sort first");
     assert.match(
       await executeCommand(a, "ls /workspace/pwned /workspace/pane/pwned 2>&1 | head -2"),

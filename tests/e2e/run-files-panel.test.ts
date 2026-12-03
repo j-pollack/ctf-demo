@@ -11,6 +11,7 @@ import {
   writeDisk,
 } from "./files";
 import { endRun, memberWithName, runScripted, showRun, startRun, waitFor } from "./run";
+import { DEEP_FILE, DEEP_LEVELS, deepFolder, deepNames } from "./sprite-files";
 
 const DRAFT = "# Tasks\n\nan unsaved line the player typed\n";
 
@@ -140,6 +141,24 @@ journey(
       for (let index = 0; index < 60; index++)
         writeDisk(runId, `/workspace/long/f${String(index).padStart(2, "0")}.txt`, "x\n");
       await openFiles(page);
+
+      // N1: the four tools share one row of the 320 px column, none under 32 px tall.
+      const tools = await page.getByTestId("file-toolbar").evaluate((bar) => ({
+        scroll: bar.scrollWidth,
+        client: bar.clientWidth,
+        boxes: [...bar.querySelectorAll("button")].map((button) => button.getBoundingClientRect()),
+      }));
+      assert.equal(tools.boxes.length, 4);
+      assert.deepEqual(new Set(tools.boxes.map((box) => box.top)).size, 1, "one row");
+      assert.ok(
+        tools.boxes.every((box) => box.height >= 32),
+        "at least 32 px tall",
+      );
+      assert.ok(
+        tools.scroll <= tools.client,
+        `the row fits without scrolling: ${JSON.stringify(tools)}`,
+      );
+
       await fileRow(page, "workspace/").click();
       await fileRow(page, "long/").click();
       await fileRow(page, "f59.txt").waitFor();
@@ -187,6 +206,49 @@ journey(
         Math.abs(padding - pinned.height) <= 1,
         `scroll padding ${padding} is ${pinned.height}`,
       );
+    } finally {
+      await endRun(runId);
+    }
+  },
+);
+
+journey(
+  "F7: on a phone a deeply nested folder never makes the panel wider than the screen",
+  async ({ page }) => {
+    await memberWithName(page, "f7");
+    await page.setViewportSize({ width: 375, height: 667 });
+    const runId = await startRun(page);
+    try {
+      await openFiles(page);
+      await fileRow(page, "workspace/").click();
+      await fileRow(page, "deep/").click();
+      for (const name of deepNames(DEEP_LEVELS)) await fileRow(page, `${name}/`).click();
+      const leaf = fileRow(page, DEEP_FILE);
+      await leaf.waitFor();
+      assert.equal(await leaf.getAttribute("title"), `${deepFolder(DEEP_LEVELS)}/${DEEP_FILE}`);
+
+      const inspector = page.getByTestId("run-inspector");
+      const overflow = await inspector.evaluate((element) => ({
+        scroll: element.scrollWidth,
+        client: element.clientWidth,
+        page: document.documentElement.scrollWidth,
+        window: innerWidth,
+      }));
+      assert.ok(
+        overflow.scroll <= overflow.client,
+        `the panel scrolls sideways: ${overflow.scroll} > ${overflow.client}`,
+      );
+      assert.ok(
+        overflow.page <= overflow.window,
+        `the page scrolls sideways: ${JSON.stringify(overflow)}`,
+      );
+      for (const [what, locator] of [
+        ["the pinned header", page.getByTestId("file-pinned")],
+        ["the toolbar", page.getByTestId("file-toolbar")],
+        ["the Close button", page.getByTestId("inspector-close")],
+      ] as const)
+        await inViewport(page, what, locator);
+      assert.equal(await page.getByTestId("inspector-close").getAttribute("data-state"), "files");
     } finally {
       await endRun(runId);
     }

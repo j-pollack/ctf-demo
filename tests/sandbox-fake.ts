@@ -44,7 +44,7 @@ export const GOLDEN_PROBE = `exec ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_PROB
 const GOLDEN_LIST_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -d "$1" ] || exit 3
 [ -r "$1" ] && [ -x "$1" ] || exit 5
-find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0`;
+find -H "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0%Y\0' 2>/dev/null | head -z -n 6006 | base64 -w0`;
 export const GOLDEN_LIST = `exec /usr/bin/timeout -k 1 5 ${GOLDEN_SETPRIV} bash -c ${golden(GOLDEN_LIST_BODY)} ctf "$1"`;
 const GOLDEN_READ_BODY = String.raw`LC_ALL=C; export LC_ALL
 [ -e "$1" ] || exit 3

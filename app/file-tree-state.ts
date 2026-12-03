@@ -8,7 +8,7 @@ export type Folder =
   | { status: "ready"; entries: FileEntry[]; truncated: boolean }
   // `retrying` keeps the error row on screen, with its Retry busy, while the folder loads again.
   | { status: "error"; code: number; message: string; retrying?: boolean };
-export type Selection = { path: string; kind: FileEntry["kind"] };
+export type Selection = { path: string; opens: FileEntry["opens"] };
 export type TreeState = {
   folders: Readonly<Record<string, Folder>>;
   open: readonly string[];
@@ -20,6 +20,7 @@ export type EntryRow = {
   path: string;
   name: string;
   kind: FileEntry["kind"];
+  opens: FileEntry["opens"];
   depth: number;
   size: number;
   modifiedAt: string;
@@ -118,6 +119,7 @@ function rowsIn(tree: TreeState, folder: string, depth: number): TreeRow[] {
       path,
       name: entry.name,
       kind: entry.kind,
+      opens: entry.opens,
       depth,
       size: entry.size,
       modifiedAt: entry.modifiedAt,
@@ -126,7 +128,7 @@ function rowsIn(tree: TreeState, folder: string, depth: number): TreeRow[] {
       noAccess: child?.status === "error" && child.code === NO_ACCESS,
       selected: tree.selected?.path === path,
     };
-    return open && entry.kind === "dir" ? [row, ...rowsIn(tree, path, depth + 1)] : [row];
+    return open && entry.opens === "folder" ? [row, ...rowsIn(tree, path, depth + 1)] : [row];
   });
   return state.truncated ? [...rows, status("truncated", TRUNCATED_TEXT)] : rows;
 }
@@ -144,8 +146,9 @@ export function findEntry(tree: TreeState, path: string): FileEntry | undefined 
 export const selectedEntry = (tree: TreeState) =>
   tree.selected ? findEntry(tree, tree.selected.path) : undefined;
 
-// A new file or folder goes in the selected folder, beside the selected file, or in the root.
+// A new file or folder goes in the selected folder or link to a folder, beside any other selected
+// entry, or in the root.
 export function creationFolder(selected: Selection | null) {
   if (!selected) return "/";
-  return selected.kind === "dir" ? selected.path : parentOf(selected.path);
+  return selected.opens === "folder" ? selected.path : parentOf(selected.path);
 }

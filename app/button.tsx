@@ -18,6 +18,7 @@ export function Button({
   busyLabel,
   keepFocus = false,
   disabled,
+  "aria-disabled": ariaDisabled,
   onClick,
   children,
   ...rest
@@ -27,7 +28,7 @@ export function Button({
     <button
       {...rest}
       disabled={ignoring ? disabled : disabled || busy}
-      aria-disabled={ignoring || undefined}
+      aria-disabled={ignoring || ariaDisabled || undefined}
       aria-busy={busy || undefined}
       onClick={(event) => (ignoring ? event.preventDefault() : onClick?.(event))}
     >

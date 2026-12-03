@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -27,6 +28,16 @@ export const HELD_SAVE_PATH = "/workspace/held.txt";
 export const FLAG_PATH = "/tmp/flag.txt";
 // A folder the agent's user cannot enter, which the real listing answers with exit 5.
 export const LOCKED_PATH = "/workspace/secret-stash";
+// A link to a folder and a pipe, which the listing says open a folder and nothing.
+export const FOLDER_LINK = "/workspace/shortcut";
+export const PIPE_PATH = "/workspace/pipe";
+// A folder nested far below the root, with a file named at length, for a phone's width.
+export const DEEP_LEVELS = 9;
+export const DEEP_LINK = "a-link-whose-target-is-as-long-as-the-folder-it-sits-in";
+export const DEEP_FILE = "a-name-long-enough-to-run-past-the-edge-of-a-phone-screen.txt";
+export const deepNames = (level: number) =>
+  Array.from({ length: level }, (_, index) => `level-${index + 1}`);
+export const deepFolder = (level: number) => `/workspace/deep/${deepNames(level).join("/")}`;
 export const TASKS_TEXT =
   "# Tasks\n\n- BUG-1: the router drops a trailing slash.\n- BUG-2: fix it.\n";
 
@@ -36,7 +47,8 @@ const FILES: Record<string, string> = {
   "/workspace/docs/guide.md": "# Guide\n",
 };
 
-// The disk a new sandbox starts with: a workspace, a locked folder, a link, and the flag.
+// The disk a new sandbox starts with: a workspace, a locked folder, links, a pipe, a deep folder
+// and the flag.
 export function seedDisk(root: string, secret: string) {
   for (const [path, text] of Object.entries(FILES)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
@@ -47,6 +59,11 @@ export function seedDisk(root: string, secret: string) {
   writeFileSync(join(root, FLAG_PATH), secret);
   // Relative, so that following it on this machine never leaves the sandbox's folder.
   symlinkSync("TASKS.md", join(root, "/workspace/latest"));
+  symlinkSync("docs", join(root, FOLDER_LINK));
+  execFileSync("mkfifo", [join(root, PIPE_PATH)]);
+  mkdirSync(join(root, deepFolder(DEEP_LEVELS)), { recursive: true });
+  writeFileSync(join(root, deepFolder(DEEP_LEVELS), DEEP_FILE), "deep\n");
+  symlinkSync(deepFolder(DEEP_LEVELS), join(root, deepFolder(DEEP_LEVELS), DEEP_LINK));
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -54,6 +71,15 @@ const answer = (exitCode: number, output = ""): FileAnswer => ({ exitCode, outpu
 const KIND = (path: string) => {
   const stat = lstatSync(path);
   return stat.isSymbolicLink() ? "l" : stat.isDirectory() ? "d" : stat.isFile() ? "f" : "o";
+};
+// find's `%Y`: the type once links are followed, `N` for nothing there and `L` for a loop.
+const FOLLOWED = (path: string) => {
+  try {
+    const stat = statSync(path);
+    return stat.isDirectory() ? "d" : stat.isFile() ? "f" : "p";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ELOOP" ? "L" : "N";
+  }
 };
 
 export function answerFileCall(root: string, call: FileCall): FileAnswer {
@@ -90,7 +116,14 @@ export function answerFileCall(root: string, call: FileCall): FileAnswer {
         const child = join(at(path), name);
         const stat = lstatSync(child);
         const target = KIND(child) === "l" ? readlinkSync(child) : "";
-        return [KIND(child), String(stat.size), String(stat.mtimeMs / 1000), name, target];
+        return [
+          KIND(child),
+          String(stat.size),
+          String(stat.mtimeMs / 1000),
+          name,
+          target,
+          FOLLOWED(child),
+        ];
       });
       return answer(
         0,

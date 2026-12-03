@@ -37,6 +37,7 @@ const entry = (
 ): FileEntry => ({
   name,
   kind,
+  opens: kind === "dir" ? "folder" : kind === "other" ? "none" : "file",
   size: 38,
   modifiedAt: AT,
   ...extra,
@@ -70,7 +71,7 @@ const treeOf = (): TreeState => {
     status: 403,
     message: "That path can’t be read.",
   });
-  return selecting(tree, { path: "/a.txt", kind: "file" });
+  return selecting(tree, { path: "/a.txt", opens: "file" });
 };
 
 const opened = (file: Partial<FileRead>, extra: (state: SheetState) => SheetState = (s) => s) =>
@@ -99,6 +100,82 @@ test("the tree lists folders with a slash, links with their target and a locked 
 test("tree rows are buttons", () => {
   const out = html(model({ tree: treeOf() }));
   assert.equal((out.match(/<button type="button" class="file-row"/g) ?? []).length, 4);
+});
+
+// The opening tag of the row for this name.
+const rowTag = (out: string, name: string) =>
+  out
+    .split("</button>")
+    .find((row) => row.includes(`<span class="file-name">${name}<`))
+    ?.match(/<button[^>]*>/)?.[0] ?? "";
+
+test("N2: a row that opens nothing is disabled, muted by its state and says why in its title", () => {
+  const tree = loaded(initialTree, "/", {
+    ok: true,
+    value: {
+      entries: [
+        entry("fifo", "other", { opens: "none", size: 0 }),
+        entry("broken", "link", { opens: "none", target: "/nope" }),
+        entry("a.txt", "file"),
+      ],
+      truncated: false,
+    },
+  });
+  const out = html(model({ tree: selecting(tree, { path: "/fifo", opens: "none" }) }));
+  for (const name of ["fifo", "broken"]) {
+    const tag = rowTag(out, name);
+    assert.match(tag, /aria-disabled="true"/, name);
+    assert.match(tag, /data-state="unopenable"/, name);
+    assert.match(tag, /title="[^"]*can’t be opened/, name);
+    assert.doesNotMatch(tag, /\sdisabled=""/, `${name} stays focusable so it can be selected`);
+  }
+  assert.match(rowTag(out, "fifo"), /aria-current="true"/);
+  assert.doesNotMatch(rowTag(out, "a.txt"), /aria-disabled|unopenable/);
+  assert.match(
+    html(model({ tree: selecting(tree, { path: "/fifo", opens: "none" }) })),
+    /data-testid="file-selection" data-state="selected">\/fifo/,
+  );
+});
+
+test("N2: a link to a folder shows as a folder that expands, and its children list under it", () => {
+  let tree = loaded(initialTree, "/", {
+    ok: true,
+    value: {
+      entries: [entry("shortcut", "link", { opens: "folder", target: "/tmp" })],
+      truncated: false,
+    },
+  });
+  const closed = html(model({ tree }));
+  assert.match(rowTag(closed, "shortcut"), /aria-expanded="false"/);
+  assert.match(closed, /<span class="file-glyph" aria-hidden="true">▸<\/span>/);
+  assert.match(closed, /<span class="file-target">→ \/tmp<\/span>/);
+  tree = loaded(toggled(tree, "/shortcut"), "/shortcut", {
+    ok: true,
+    value: { entries: [entry("inside.txt", "file")], truncated: false },
+  });
+  const open = html(model({ tree }));
+  assert.match(rowTag(open, "shortcut"), /aria-expanded="true"/);
+  assert.match(open, /<span class="file-name">inside\.txt<\/span>/);
+});
+
+test("N3: indent stops growing past a cap and a row's title holds its full path", () => {
+  let tree = loaded(initialTree, "/", {
+    ok: true,
+    value: { entries: [entry("d1", "dir")], truncated: false },
+  });
+  let path = "";
+  for (let level = 1; level <= 9; level++) {
+    path += `/d${level}`;
+    tree = loaded(toggled(tree, path), path, {
+      ok: true,
+      value: { entries: [entry(`d${level + 1}`, "dir")], truncated: false },
+    });
+  }
+  const depths = [...html(model({ tree })).matchAll(/--depth:(\d+)/g)].map((match) => +match[1]);
+  assert.equal(depths.length, 10);
+  assert.deepEqual(depths.slice(0, 6), [0, 1, 2, 3, 4, 5]);
+  assert.equal(new Set(depths.slice(5)).size, 1, "every level past the cap indents the same");
+  assert.match(html(model({ tree })), /title="\/d1\/d2\/d3"/);
 });
 
 test("a tree that failed to load says why and offers a retry", () => {
@@ -301,7 +378,7 @@ test("the toolbar is pinned with the target folder, the selection, the form and 
   const picked = pinned(html(model({ tree: treeOf() })));
   assert.match(picked, /data-testid="file-target-folder"[^>]*>\/</);
   assert.match(picked, /data-testid="file-selection" data-state="selected"[^>]*>\/a\.txt</);
-  const inFolder = selecting(treeOf(), { path: "/tmp", kind: "dir" });
+  const inFolder = selecting(treeOf(), { path: "/tmp", opens: "folder" });
   assert.match(pinned(html(model({ tree: inFolder }))), /file-target-folder"[^>]*>\/tmp</);
   const open = pinned(
     html(
@@ -327,6 +404,17 @@ test("the column shows the Files panel under a Files heading, with no tabs", () 
   assert.match(out, /<h2 id="inspector-title" tabindex="-1">Files<\/h2>/);
   assert.match(out, /data-testid="file-tree"/);
   assert.doesNotMatch(out, /role="tab|tablist|<h3>Status<\/h3>/);
+});
+
+test("N3: the overlay's close button names the panel it closes", () => {
+  const files = { model: model(), onHold: noop };
+  const close = (props: object) =>
+    renderToStaticMarkup(
+      createElement(RunInspector, { game, decisions: [], onClose: noop, ...props }),
+    ).match(/<button[^>]*inspector-close[^>]*>[^<]*<\/button>/)?.[0];
+  assert.match(close({ panel: "files", files })!, /data-state="files">Close files</);
+  assert.match(close({ panel: "details", files })!, /data-state="details">Close details</);
+  assert.match(close({})!, />Close details</);
 });
 
 test("the column shows Details by default, and when the run has no files", () => {

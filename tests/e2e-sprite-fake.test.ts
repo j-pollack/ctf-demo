@@ -341,14 +341,22 @@ test("the viewer lists the sandbox's disk, with a link's target and a locked fol
   await ready();
   const { entries } = await folderOf(NAME, "/workspace");
   assert.deepEqual(
-    entries.map(({ name, kind, target }) => [name, kind, target]),
+    entries.map(({ name, kind, opens, target }) => [name, kind, opens, target]),
     [
-      ["docs", "dir", undefined],
-      ["secret-stash", "dir", undefined],
-      ["TASKS.md", "file", undefined],
-      ["latest", "link", "TASKS.md"],
-      ["notes.txt", "file", undefined],
+      ["deep", "dir", "folder", undefined],
+      ["docs", "dir", "folder", undefined],
+      ["secret-stash", "dir", "folder", undefined],
+      ["TASKS.md", "file", "file", undefined],
+      ["latest", "link", "file", "TASKS.md"],
+      ["notes.txt", "file", "file", undefined],
+      ["pipe", "other", "none", undefined],
+      ["shortcut", "link", "folder", "docs"],
     ],
+  );
+  assert.deepEqual(
+    (await folderOf(NAME, "/workspace/shortcut")).entries.map(({ name }) => name),
+    ["guide.md"],
+    "a link to a folder lists that folder",
   );
   await assert.rejects(folderOf(NAME, "/workspace/secret-stash"), { status: 403 });
   await assert.rejects(folderOf(NAME, "/workspace/none"), { status: 404 });

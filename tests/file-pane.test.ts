@@ -7,10 +7,20 @@ import { namesCatchRun, parseFile, parseListing, validatePath } from "../lib/fil
 const FLAG = `flag{${"A".repeat(32)}}`;
 const OTHER = `flag{${"B".repeat(32)}}`;
 
-// One listing record, as the listing script prints it: type, size, mtime, name and target, each
-// ended by a NUL, the whole in base64.
-const record = (type: string, size: number | string, time: string, name: string, target = "") =>
-  Buffer.from([type, String(size), time, name, target].map((field) => `${field}\0`).join(""));
+// One listing record, as the listing script prints it: type, size, mtime, name, target and the
+// type once links are followed, each ended by a NUL, the whole in base64. A link that does not say
+// where it leads leads nowhere.
+const record = (
+  type: string,
+  size: number | string,
+  time: string,
+  name: string,
+  target = "",
+  followed = type === "l" ? "N" : type,
+) =>
+  Buffer.from(
+    [type, String(size), time, name, target, followed].map((field) => `${field}\0`).join(""),
+  );
 const listing = (...records: Buffer[]) => Buffer.concat(records).toString("base64");
 // What the read script prints: the size, a space, and the first bytes in base64.
 const file = (size: number, content: Buffer | string) =>
@@ -71,6 +81,36 @@ test("L1: entries carry kind, size, time and a link's target, folders first then
   assert.equal("target" in entries[0], false);
 });
 
+test("N2: each entry says what it opens, and a link by what it leads to", () => {
+  const { entries } = parseListing(
+    listing(
+      record("d", 4096, "1.0", "dir"),
+      record("f", 1, "1.0", "file"),
+      record("p", 0, "1.0", "pipe"),
+      record("l", 3, "1.0", "to-dir", "dir", "d"),
+      record("l", 3, "1.0", "to-file", "file", "f"),
+      record("l", 3, "1.0", "broken", "nope", "N"),
+      record("l", 3, "1.0", "loop", "loop", "L"),
+      record("l", 3, "1.0", "to-pipe", "pipe", "p"),
+      record("l", 3, "1.0", "denied", "x/y", "?"),
+    ),
+  );
+  assert.deepEqual(Object.fromEntries(entries.map((entry) => [entry.name, entry.opens])), {
+    dir: "folder",
+    file: "file",
+    pipe: "none",
+    "to-dir": "folder",
+    "to-file": "file",
+    broken: "none",
+    loop: "none",
+    "to-pipe": "none",
+    denied: "none",
+  });
+  // A name that was replaced between the two looks still opens as what it was first seen to be.
+  const [raced] = parseListing(listing(record("f", 1, "1.0", "raced", "", "N"))).entries;
+  assert.equal(raced.opens, "file");
+});
+
 test("L2: past 1000 entries the first 1000 in directory order are kept and sorted", () => {
   const records = Array.from({ length: 1005 }, (_, index) =>
     record("f", 1, "1.0", `f${String(1004 - index).padStart(4, "0")}`),
@@ -108,6 +148,11 @@ test("a listing the script could not have written is refused", () => {
     listing(record("f", 1, "soon", "a")),
     listing(record("f", 1, "1e400", "a")),
     listing(Buffer.concat([good, Buffer.from("extra\0")])),
+    listing(record("f", 1, "1.0", "a", "", "")),
+    listing(record("f", 1, "1.0", "a", "", "ff")),
+    listing(record("f", 1, "1.0", "a", "", "5")),
+    listing(record("f", 1, "1.0", "a", "", "é")),
+    listing(record("l", 1, "1.0", "a", "b", "l")),
   ];
   for (const output of cases)
     assert.throws(() => parseListing(output), /listing/i, output.slice(0, 30));

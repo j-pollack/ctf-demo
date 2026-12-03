@@ -2512,11 +2512,14 @@ dialog::backdrop {
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+  min-width: 0;
 }
 /* The toolbar, the folder and file it acts on, and the form, confirmation and notice stay at the
    top of the column while the tree scrolls beneath them. */
 .inspector:has(.file-pinned) {
   padding-top: 0;
+  /* Nothing in the panel may widen it. The tree scrolls sideways by itself if a row must. */
+  overflow-x: hidden;
 }
 .inspector:has(.file-pinned) > h2 {
   padding-top: 12px;
@@ -2562,6 +2565,23 @@ dialog::backdrop {
   padding: 2px 10px;
   font-size: 12px;
 }
+/* One row of four compact buttons. A phone scrolls the row sideways rather than wrapping it. */
+.file-tools {
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+}
+.file-tools button {
+  flex: none;
+  padding: 2px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .file-tools button {
+    min-height: 44px;
+  }
+}
 .file-form label {
   display: grid;
   flex: 1 1 100%;
@@ -2584,12 +2604,14 @@ dialog::backdrop {
   margin: 0;
   padding: 0;
   list-style: none;
+  overflow-x: auto;
 }
 .file-row {
   display: flex;
   align-items: baseline;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   min-height: 28px;
   padding: 1px 8px 1px calc(8px + var(--depth, 0) * 14px);
   border: 0;
@@ -2609,7 +2631,9 @@ dialog::backdrop {
   width: 1ch;
   color: var(--muted);
 }
-.file-name {
+.file-name,
+.file-target {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2618,11 +2642,16 @@ dialog::backdrop {
   color: var(--muted);
 }
 .file-meta {
+  flex: none;
   margin-left: auto;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .file-row[data-state="no-access"] {
+  color: var(--muted);
+  font-style: italic;
+}
+.file-row[data-state="unopenable"] {
   color: var(--muted);
   font-style: italic;
 }

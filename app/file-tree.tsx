@@ -103,30 +103,41 @@ function Target({ files }: { files: RunFilesModel }) {
   );
 }
 
+// Levels past this one indent no further, so a deep tree stays inside a phone's width.
+const MAX_INDENT_DEPTH = 5;
+const indentOf = (depth: number) =>
+  ({ "--depth": Math.min(depth, MAX_INDENT_DEPTH) }) as React.CSSProperties;
+const UNOPENABLE_TEXT = "can’t be opened: it is not a file or a folder.";
+
+// A row that opens nothing is `aria-disabled` and not `disabled`, so it can still be focused and
+// selected for Rename and Delete.
 function EntryButton({ row, onPick }: { row: EntryRow; onPick: (row: EntryRow) => void }) {
-  const isDir = row.kind === "dir";
+  const isFolder = row.opens === "folder";
+  const unopenable = row.opens === "none";
   return (
     <Button
       type="button"
       className="file-row"
-      style={{ "--depth": row.depth } as React.CSSProperties}
+      style={indentOf(row.depth)}
+      title={unopenable ? `${row.path} ${UNOPENABLE_TEXT}` : row.path}
       data-testid="file-row"
-      data-state={row.noAccess ? "no-access" : undefined}
+      data-state={row.noAccess ? "no-access" : unopenable ? "unopenable" : undefined}
       data-kind={row.kind}
       aria-current={row.selected ? "true" : undefined}
-      aria-expanded={isDir && !row.noAccess ? row.open : undefined}
+      aria-disabled={unopenable || undefined}
+      aria-expanded={isFolder && !row.noAccess ? row.open : undefined}
       onClick={() => onPick(row)}
     >
       <span className="file-glyph" aria-hidden="true">
-        {isDir ? (row.open ? "▾" : "▸") : ""}
+        {isFolder ? (row.open ? "▾" : "▸") : ""}
       </span>
       <span className="file-name">
         {row.name}
-        {isDir && "/"}
+        {row.kind === "dir" && "/"}
       </span>
       {row.kind === "link" && <span className="file-target">→ {row.target}</span>}
       <span className="file-meta">
-        {row.noAccess ? "no access" : isDir ? "" : formatSize(row.size)}
+        {row.noAccess ? "no access" : isFolder ? "" : formatSize(row.size)}
       </span>
     </Button>
   );
@@ -136,7 +147,7 @@ function StatusItem({ row, files }: { row: StatusRow; files: RunFilesModel }) {
   return (
     <p
       className="file-status"
-      style={{ "--depth": row.depth } as React.CSSProperties}
+      style={indentOf(row.depth)}
       data-state={row.state}
       role={row.state === "error" ? "alert" : "status"}
     >

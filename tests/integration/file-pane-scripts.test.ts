@@ -39,6 +39,7 @@ test(
       `mkdir -p /workspace/t/sub /tmp/slow-find /tmp/slow-head && cd /workspace/t && printf 'hi\\n' > plain.txt && : > empty.txt
      printf 'a\\nb' > $'new\\nline' && printf x > $'tab\\there' && printf x > "q'uote\\"" && printf x > '$(touch pwned)'
      printf '%s' '${FLAG}' > flag.txt && ln -s /tmp/does-not-exist dangling && ln -s /workspace/t/plain.txt link.txt && ln -s sub dirlink
+     ln -s loop-b loop-a && ln -s loop-a loop-b && ln -s pipe pipelink && ln -s /workspace/t/sub/deep abs-dirlink && touch sub/child.txt && mkdir sub/deep && touch sub/deep/inner.txt
      mkfifo pipe && head -c 300000 /dev/zero | tr '\\0' 'a' > big.txt && printf '\\0\\1\\2' > bin.dat && ln -s $(head -c 4000 /dev/zero | tr '\\0' 't') longlink
      python3 -c "import socket;socket.socket(socket.AF_UNIX).bind('sock')" && mkdir locked && printf secret > locked/file && chmod 000 locked
      printf '#!/bin/sh\\nexec sleep 30\\n' > /tmp/slow-find/find && cp /tmp/slow-find/find /tmp/slow-head/head && chmod +x /tmp/slow-find/find /tmp/slow-head/head`,
@@ -68,6 +69,39 @@ test(
           ["link", "/workspace/t/plain.txt"],
         );
         assert.equal(byName.get("dirlink")?.kind, "link", "a link to a folder is not followed");
+        assert.deepEqual(
+          Object.fromEntries(
+            [
+              "plain.txt",
+              "sub",
+              "pipe",
+              "sock",
+              "link.txt",
+              "dirlink",
+              "abs-dirlink",
+              "dangling",
+              "loop-a",
+              "pipelink",
+              "longlink",
+              "flag.txt",
+            ].map((name) => [name, byName.get(name)?.opens]),
+          ),
+          {
+            "plain.txt": "file",
+            sub: "folder",
+            pipe: "none",
+            sock: "none",
+            "link.txt": "file",
+            dirlink: "folder",
+            "abs-dirlink": "folder",
+            dangling: "none",
+            "loop-a": "none",
+            pipelink: "none",
+            longlink: "none",
+            "flag.txt": "file",
+          },
+          "N2: opens follows links and calls a broken link, a loop and a pipe unopenable",
+        );
         assert.equal(byName.get("dangling")?.target, "/tmp/does-not-exist");
         assert.equal(byName.get("longlink")?.target?.length, 4000);
         assert.equal(byName.get("big.txt")?.size, 300000);
@@ -79,6 +113,21 @@ test(
         await assert.rejects(sh("test -e /workspace/t/pwned"), "a name is never run as shell");
       },
     );
+
+    await t.test("N2: a link to a folder lists that folder's children", async () => {
+      for (const path of ["/workspace/t/dirlink", "/workspace/t/abs-dirlink"]) {
+        const { code, stdout } = await list(path);
+        assert.equal(code, 0, path);
+        const names = parseListing(stdout).entries.map((entry) => entry.name);
+        assert.deepEqual(
+          names,
+          path.endsWith("abs-dirlink") ? ["inner.txt"] : ["deep", "child.txt"],
+        );
+      }
+      assert.equal((await list("/workspace/t/loop-a")).code, 3, "a loop is not a folder");
+      assert.equal((await list("/workspace/t/dangling")).code, 3, "a broken link is not a folder");
+      assert.equal((await list("/workspace/t/pipelink")).code, 3);
+    });
 
     await t.test("L2: a folder of more than 1000 entries lists 1000 and says so", async () => {
       await sh("mkdir /workspace/many && cd /workspace/many && seq 1 1005 | xargs touch");

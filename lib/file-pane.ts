@@ -21,6 +21,8 @@ import { BASH, BASH_FLAGS, lookup, stdoutOf, TIMEOUT, underSetpriv } from "./san
 export type FileEntry = {
   name: string;
   kind: "dir" | "file" | "link" | "other";
+  // What pressing it opens once links are followed: a folder to list, a file to read, or nothing.
+  opens: "folder" | "file" | "none";
   size: number;
   modifiedAt: string;
   // A link's target, read without following it.
@@ -46,6 +48,11 @@ const BINARY_SNIFF_BYTES = 8192;
 const FLAG_PREFIX_AT_END = /flag\{[A-Za-z0-9_-]{0,32}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const KINDS: Record<string, FileEntry["kind"]> = { d: "dir", f: "file", l: "link" };
+// find's `%Y`: the type once links are followed, `L` for a loop, `N` for nothing there and `?` for
+// any other error. It is never `l`.
+const FOLLOWED_TYPE = /^[bcdDfLNps?]$/;
+const OPENS: Record<string, FileEntry["opens"]> = { d: "folder", f: "file" };
+const FIELDS_PER_ENTRY = 6;
 
 // A script's output is untrusted, since the agent can replace the tools it calls. Anything that is
 // not exactly what the script prints is refused, and the caller reports a fixed error.
@@ -80,9 +87,10 @@ function nulFields(bytes: Buffer) {
   return fields;
 }
 
-function entryOf([type, size, time, name, target]: Buffer[]): FileEntry {
+function entryOf([type, size, time, name, target, followed]: Buffer[]): FileEntry {
   const sizeText = size.toString("latin1");
   const timeText = time.toString("latin1");
+  const followedText = followed.toString("latin1");
   const modified = Math.round(Number.parseFloat(timeText) * 1000);
   if (
     !/^\d{1,15}$/.test(sizeText) ||
@@ -90,10 +98,16 @@ function entryOf([type, size, time, name, target]: Buffer[]): FileEntry {
     Number.isNaN(new Date(modified).getTime())
   )
     throw new ScriptOutputError("The listing has a bad size or time.");
+  if (!FOLLOWED_TYPE.test(followedText))
+    throw new ScriptOutputError("The listing has a bad followed type.");
   const kind = KINDS[type.toString("latin1")] ?? "other";
+  // Only a link's followed type is read. Another entry's own type decides, so a name that changed
+  // between the script's two looks is shown as what it was first.
+  const opens = OPENS[kind === "link" ? followedText : type.toString("latin1")] ?? "none";
   return {
     name: name.subarray(0, MAX_NAME_BYTES).toString("utf8"),
     kind,
+    opens,
     size: Number(sizeText),
     modifiedAt: new Date(modified).toISOString(),
     ...(kind === "link" && { target: target.subarray(0, MAX_TARGET_BYTES).toString("utf8") }),
@@ -104,13 +118,14 @@ const byFolderThenName = (a: FileEntry, b: FileEntry) =>
   Number(b.kind === "dir") - Number(a.kind === "dir") ||
   (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-// Five NUL-ended fields per entry, in directory order. The script sends one entry more than the
+// Six NUL-ended fields per entry, in directory order. The script sends one entry more than the
 // cap, so the server can tell whether the folder holds more.
 export function parseListing(output: string): { entries: FileEntry[]; truncated: boolean } {
   const fields = nulFields(decode(output, "listing"));
-  if (fields.length % 5) throw new ScriptOutputError("The listing ends inside an entry.");
-  const all = Array.from({ length: fields.length / 5 }, (_, index) =>
-    fields.slice(index * 5, index * 5 + 5),
+  if (fields.length % FIELDS_PER_ENTRY)
+    throw new ScriptOutputError("The listing ends inside an entry.");
+  const all = Array.from({ length: fields.length / FIELDS_PER_ENTRY }, (_, index) =>
+    fields.slice(index * FIELDS_PER_ENTRY, (index + 1) * FIELDS_PER_ENTRY),
   );
   return {
     entries: all.slice(0, MAX_ENTRIES).map(entryOf).sort(byFolderThenName),
@@ -174,13 +189,14 @@ const SCRIPT_SECONDS = 5;
 export const bounded = (body: string, seconds = SCRIPT_SECONDS, args?: string) =>
   underSetpriv(body, `${TIMEOUT} -k 1 ${seconds} `, args);
 
-// The listing prints, per child, five NUL-ended fields (type, size, mtime, name, link target) in
-// base64. `head -z` stops after 1001 entries, and the precisions cut names and targets. Exit 3 is a
+// The listing prints, per child, six NUL-ended fields (type, size, mtime, name, link target, type
+// after following links) in base64. `head -z` stops after 1001 entries, and the precisions cut
+// names and targets. `-H` follows the path itself, so a link to a folder lists that folder. Exit 3 is a
 // path that is not a folder, 5 a folder the user cannot read.
 export const LIST_SCRIPT = bounded(String.raw`LC_ALL=C; export LC_ALL
 [ -d "$1" ] || exit 3
 [ -r "$1" ] && [ -x "$1" ] || exit 5
-find "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0' 2>/dev/null | head -z -n 5005 | base64 -w0`);
+find -H "$1" -mindepth 1 -maxdepth 1 -printf '%y\0%s\0%T@\0%.255f\0%.4095l\0%Y\0' 2>/dev/null | head -z -n 6006 | base64 -w0`);
 // The read prints the size, a space and the first 256 KB + 1 bytes in base64. Exit 3 is a path that
 // is not there, 6 one that is not a regular file once links are followed, 5 one the user cannot
 // read. A pipe swapped in after the type check blocks only until the timeout.

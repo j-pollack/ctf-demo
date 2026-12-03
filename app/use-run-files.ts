@@ -145,9 +145,10 @@ export function useRunFiles(gameId: string) {
   };
   const pick = (row: EntryRow) => {
     setNotice(null);
-    setTree((current) => selecting(current, { path: row.path, kind: row.kind }));
-    if (row.kind === "dir") toggleFolder(row.path);
-    else openFile(row.path);
+    setTree((current) => selecting(current, { path: row.path, opens: row.opens }));
+    // A row that opens nothing is only selected, so Rename and Delete still reach it.
+    if (row.opens === "folder") toggleFolder(row.path);
+    else if (row.opens === "file") openFile(row.path);
   };
 
   // Reads the file and its folder again. It is busy until both reads are back.
@@ -207,12 +208,12 @@ export function useRunFiles(gameId: string) {
     if (form.kind === "rename") {
       if (!mayRemove(form.path)) return;
       const to = joinPath(parentOf(form.path), name);
-      const kind = tree.selected?.kind ?? "file";
+      const opens = tree.selected?.opens ?? "file";
       return change(
         () => api.renameEntry(gameId, form.path, to),
         () => {
           setSheet((current) => removed(current, form.path));
-          setTree((current) => selecting(current, { path: to, kind }));
+          setTree((current) => selecting(current, { path: to, opens }));
           void loadFolder(parentOf(to));
         },
       );
@@ -225,7 +226,7 @@ export function useRunFiles(gameId: string) {
         setTree((current) =>
           selecting(current.open.includes(form.folder) ? current : toggled(current, form.folder), {
             path,
-            kind: isFile ? "file" : "dir",
+            opens: isFile ? "file" : "folder",
           }),
         );
         void loadFolder(form.folder);
