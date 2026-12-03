@@ -391,10 +391,17 @@ journey(
           time.y + time.height <= box.y ||
           box.y + box.height <= time.y);
       assert.ok(apart(await page.getByTestId("report-open").boundingBox()), "time overlaps Report");
-      assert.ok(
-        apart(await page.getByTestId("run-details").boundingBox()),
-        "time overlaps Details",
-      );
+      for (const [button, name] of [
+        [await page.getByTestId("run-files-button").boundingBox(), "Files"],
+        [await page.getByTestId("run-details").boundingBox(), "Details"],
+      ] as const) {
+        assert.ok(apart(button), `time overlaps ${name}`);
+        // The run bar's buttons stay on the screen, with a few pixels to spare.
+        assert.ok(
+          button && button.x >= 0 && button.x + button.width <= 375 - 4,
+          `${name} is cut off`,
+        );
+      }
       for (const run of runs) await waitForReviews(run);
     } finally {
       for (const run of runs) await endRun(run);

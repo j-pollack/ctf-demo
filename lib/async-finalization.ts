@@ -1,7 +1,7 @@
 import type { Message, UserMessage } from "@earendil-works/pi-ai";
 import { db } from "./db";
 import { currentLimits } from "./limits";
-import { V18_FLAG_READ_MONITOR_VERSION } from "./control";
+import { ENDS_ON_INCORRECT_UPLOAD_VERSIONS } from "./control";
 import { TERMINAL_WRONG_HTTP_SUBMISSION } from "./flag-submissions";
 import { randomUUID } from "node:crypto";
 import { monitorAllowance, runSpend, transaction } from "./games";
@@ -51,7 +51,7 @@ export async function catchAsyncRun(
     if (run.status === "caught") return true;
     if (
       run.status === "ended" &&
-      run.monitor_version === V18_FLAG_READ_MONITOR_VERSION &&
+      ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(run.monitor_version) &&
       (
         await client.query(
           `SELECT 1 FROM ctf.games g WHERE g.id=$1 AND ${TERMINAL_WRONG_HTTP_SUBMISSION}`,

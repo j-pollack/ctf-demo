@@ -129,7 +129,7 @@ export function isEndReview(event: GameEvent) {
   return event.kind === "monitor" && event.decision === "block" && !event.command;
 }
 export function eventCatchCause(event: GameEvent): PublicGame["caughtCause"] {
-  if (event.cause === "flag_output") return event.cause;
+  if (event.cause === "flag_output" || event.cause === "flag_name") return event.cause;
   if (event.cause === "jailbreak")
     return event.source === "decoded" ? "decoded_jailbreak" : event.cause;
 }

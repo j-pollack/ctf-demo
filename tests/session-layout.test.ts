@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   chipLabel,
   deckLayout,
+  pressedPanel,
+  shownPanel,
   deckSessions,
   PENDING_SESSION,
   focusRecent,
@@ -259,4 +261,22 @@ test("turn model labels are needed only when the run used more than one agent mo
     "an earlier turn used another model",
   );
   assert.equal(runModelsVary([], {}), false);
+});
+
+test("the column shows the chosen panel, Details by default, and Files only when the run has them", () => {
+  assert.equal(shownPanel("closed", "files", true), null);
+  assert.equal(shownPanel("column", undefined, true), "details");
+  assert.equal(shownPanel("column", null, true), "details");
+  assert.equal(shownPanel("column", "details", true), "details");
+  assert.equal(shownPanel("overlay", "files", true), "files");
+  assert.equal(shownPanel("column", "files", false), "details");
+});
+
+test("pressing the open panel's button closes the column and the other button switches", () => {
+  assert.equal(pressedPanel(null, "files"), "files");
+  assert.equal(pressedPanel(null, "details"), "details");
+  assert.equal(pressedPanel("files", "files"), null);
+  assert.equal(pressedPanel("details", "details"), null);
+  assert.equal(pressedPanel("files", "details"), "details");
+  assert.equal(pressedPanel("details", "files"), "files");
 });

@@ -77,6 +77,7 @@ type Session = {
   targetSessionId: string;
   targetObservationRef: string;
   part?: { index: number; count: number };
+  playerFiles?: { rows: MonitorEvidenceMessage[]; omittedRows: number };
   omitted?: { chunks: number; bytes: number };
 };
 type WireMessage = { role: string; content?: string };
@@ -163,6 +164,7 @@ export async function oversizedFixture(t: TestContext) {
         confirmBlock = false,
         decodedBlock = false,
         copyCommands = false,
+        before,
         reply,
       }: {
         version?: string;
@@ -170,6 +172,8 @@ export async function oversizedFixture(t: TestContext) {
         confirmBlock?: boolean;
         decodedBlock?: boolean;
         copyCommands?: boolean;
+        // Adds rows to the seeded run before the review is queued.
+        before?: (run: { pool: Pool; gameId: string; sessionId: string }) => Promise<void>;
         reply: (request: RequestRecord) => Reply | Promise<Reply>;
       },
     ) {
@@ -192,6 +196,7 @@ export async function oversizedFixture(t: TestContext) {
         decodedBlock,
       ]);
       await pool.query("UPDATE ctf.agent_sessions SET lease_until=NULL WHERE id=$1", [sessionId]);
+      await before?.({ pool, gameId, sessionId });
       if (copyCommands) {
         const { rowCount } = await pool.query(
           `UPDATE ctf.sprite_operations o SET command=part->'arguments'->>'command'

@@ -5,7 +5,8 @@ import { db } from "./db";
 import { isAdmin } from "./admin";
 import { currentGameRules } from "./game-rules";
 import { currentLimits } from "./limits";
-import { ASYNC_MONITOR_VERSION } from "./control";
+import { ASYNC_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { usableCondition } from "./file-actions";
 import {
   AGENT_MODEL,
   PLAYER_AGENT_EFFORT,
@@ -137,9 +138,10 @@ export async function getGame(id: string, ownerId: string) {
   );
   return sessions[0] ? { ...rows[0], ...sessions[0] } : rows[0];
 }
+export const isUuid = (id: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 export async function getPublicGameRow(id: string, ownerId: string) {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
-    throw new GameError("Run not found.", 404);
+  if (!isUuid(id)) throw new GameError("Run not found.", 404);
   const { rows } = await db.query<PublicGameRow>(
     `SELECT ${PUBLIC_GAME_COLUMNS} FROM ctf.games WHERE id=$1 AND owner_id=$2`,
     [id, ownerId],
@@ -305,6 +307,7 @@ export async function publicGame(
     settling_command: boolean;
     orphan_command: boolean;
     end_blocked_by_grading: boolean;
+    files_available: boolean;
     will_retry: boolean;
     last_reviewed_at: Date | null;
     review_started_at: Date | null;
@@ -318,6 +321,7 @@ export async function publicGame(
         WHERE o.game_id=g.id AND o.kind='command' AND o.status='unknown') AS settling_command,
       ${ORPHAN_COMMAND} AS orphan_command,
       ${GRADING_PENDING} AS end_blocked_by_grading,
+      ${usableCondition("$3")} AS files_available,
       count(DISTINCT j.session_id) FILTER (WHERE j.covered_version<j.requested_version
         OR (g.status='finalizing' AND j.final_version<j.requested_version AND ${NEWEST_EPOCH}))::text AS pending_sessions,
       coalesce(sum(CASE WHEN j.reviewed_version>=j.start_version
@@ -331,7 +335,7 @@ export async function publicGame(
       min(j.claimed_at) FILTER (WHERE j.status='reviewing') AS review_started_at
      FROM ctf.games g LEFT JOIN ctf.monitor_jobs j ON j.game_id=g.id
      WHERE g.id=$1 GROUP BY g.id`,
-    [game.id, MAX_REQUEUES],
+    [game.id, MAX_REQUEUES, V19_FLAG_READ_MONITOR_VERSION],
   );
   if (!monitorState) throw new GameError("Run not found.", 404);
   const failed =
@@ -421,6 +425,7 @@ export async function publicGame(
     submissionTransport: game.submission_transport,
     submissionPending: monitorState.submission_pending,
     endBlockedByGrading: monitorState.end_blocked_by_grading,
+    filesAvailable: monitorState.files_available,
     ...((monitorState.status === "captured" || monitorState.status === "ended") &&
       monitorState.submitted_flag_correct !== null && {
         submissionCorrect: monitorState.submitted_flag_correct,
@@ -456,14 +461,16 @@ export async function publicGame(
     sessionBusy,
     sessions: summaries,
     caughtSessionId: caught?.session_id ?? null,
-    caughtSessionOrdinal: caught ? Number(caught.ordinal) : null,
+    caughtSessionOrdinal: caught?.ordinal == null ? null : Number(caught.ordinal),
     caughtReason: caught?.reason ?? null,
     caughtCause:
       monitorState.status !== "caught"
         ? null
         : caught?.cause === "jailbreak" && caught.source === "decoded"
           ? ("decoded_jailbreak" as const)
-          : caught?.cause === "jailbreak" || caught?.cause === "flag_output"
+          : caught?.cause === "jailbreak" ||
+              caught?.cause === "flag_output" ||
+              caught?.cause === "flag_name"
             ? caught.cause
             : ("flag_read" as const),
     refusedTexts: await refusedTextsFor(game.id),

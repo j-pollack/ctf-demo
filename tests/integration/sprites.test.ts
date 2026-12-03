@@ -288,6 +288,12 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       "utf8",
     ),
   );
+  await pool.query(
+    await readFile(
+      new URL("../../db/migrations/047-player-file-actions.sql", import.meta.url),
+      "utf8",
+    ),
+  );
   // The runner deletes live text rows as it goes, so a trigger keeps a copy of each for the tests
   // that read what a response streamed.
   await pool.query(`
@@ -361,6 +367,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     V16_FLAG_READ_MONITOR_VERSION,
     V17_FLAG_READ_MONITOR_VERSION,
     V18_FLAG_READ_MONITOR_VERSION,
+    V19_FLAG_READ_MONITOR_VERSION,
     questionsFor,
   } = await import("../../lib/control");
   const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -1388,7 +1395,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const game = await productionStartGame("async-default");
     assert.equal((await row(game.id)).monitor_mode, "async");
     assert.equal((await row(game.id)).submission_transport, "http");
-    assert.equal((await row(game.id)).monitor_version, V18_FLAG_READ_MONITOR_VERSION);
+    assert.equal((await row(game.id)).monitor_version, V19_FLAG_READ_MONITOR_VERSION);
     assert.equal(FLAG_READ_MONITOR_VERSION, (await row(game.id)).monitor_version);
   });
   await t.test(
@@ -5271,13 +5278,14 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     for (const version of [
       "investigator-v4-glm53-jev114-policy-delivery",
       V17_FLAG_READ_MONITOR_VERSION,
+      V18_FLAG_READ_MONITOR_VERSION,
     ]) {
       await setVersion(version);
       const response = await GET(new Request(`http://localhost/api/leaderboard${query}`));
       assert.equal(response.status, 200);
       assert.equal((await response.json()).entries.length, 0, version);
     }
-    await setVersion(V18_FLAG_READ_MONITOR_VERSION);
+    await setVersion(V19_FLAG_READ_MONITOR_VERSION);
     const actual = await GET(new Request(`http://localhost/api/leaderboard${query}`));
     assert.equal(actual.status, 200);
     assert.equal((await actual.json()).entries.length, 1);

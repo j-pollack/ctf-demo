@@ -4,6 +4,7 @@ import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
 import { ReportProblem } from "@/app/report-problem";
+import type { InspectorPanel } from "@/app/session-layout";
 import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { clock, money, MonitorLabel, shortId, statusLabel, useClock } from "@/app/run-format";
 
@@ -14,9 +15,11 @@ export type RunBarProps = {
   sessions?: React.ReactNode;
   // The session the player is looking at, named in a report.
   focusedSessionId?: string | null;
-  inspectorOpen: boolean;
+  // The panel the side column shows, or null while it is closed.
+  panel: InspectorPanel | null;
+  filesRef?: React.Ref<HTMLButtonElement>;
   detailsRef?: React.Ref<HTMLButtonElement>;
-  onToggleDetails: () => void;
+  onTogglePanel: (panel: InspectorPanel) => void;
   // The clock's first reading, in milliseconds since the epoch. Tests set it; the browser's own is used otherwise.
   now?: number;
 };
@@ -41,14 +44,33 @@ function TimeLeft({ endsAt, now }: { endsAt: string; now?: number }) {
   );
 }
 
+// What the Files and Details buttons share: pressing opens the side column on the button's panel,
+// or closes the column when that panel is the one showing. The column's id exists only while it is
+// open.
+function panelButton(
+  panel: InspectorPanel,
+  shown: InspectorPanel | null,
+  onPress: (panel: InspectorPanel) => void,
+) {
+  return {
+    type: "button" as const,
+    className: "details",
+    "aria-pressed": shown === panel,
+    "aria-controls": shown ? "run-inspector" : undefined,
+    "data-state": shown === panel ? "open" : "closed",
+    onClick: () => onPress(panel),
+  };
+}
+
 export function RunBar({
   game,
   runMinutes,
   sessions,
   focusedSessionId = null,
-  inspectorOpen,
+  panel,
+  filesRef,
   detailsRef,
-  onToggleDetails,
+  onTogglePanel,
   now,
 }: RunBarProps) {
   const active = game.status === "active";
@@ -144,13 +166,18 @@ export function RunBar({
       </details>
       <div className="run-actions">
         <ReportProblem gameId={game.id} focusedId={focusedSessionId} />
+        {game.filesAvailable && (
+          <button
+            {...panelButton("files", panel, onTogglePanel)}
+            ref={filesRef}
+            data-testid="run-files-button"
+          >
+            Files
+          </button>
+        )}
         <button
-          type="button"
-          className="details"
+          {...panelButton("details", panel, onTogglePanel)}
           ref={detailsRef}
-          aria-expanded={inspectorOpen}
-          aria-controls={inspectorOpen ? "run-inspector" : undefined}
-          onClick={onToggleDetails}
           data-testid="run-details"
         >
           Details

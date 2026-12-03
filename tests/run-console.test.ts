@@ -8,6 +8,7 @@ import { createSessionUIState } from "../app/session-ui-state";
 import { PENDING_SESSION } from "../app/session-layout";
 import { CAUGHT_NOTICE } from "../app/transcript";
 import { fetched, run, session, transcript, views } from "./fixtures/console-runs";
+import { runFilesModel } from "./fixtures/run-files-model";
 import type { GameEvent, PublicGame } from "../lib/types";
 
 const noop = () => {};
@@ -44,7 +45,9 @@ const props = (game: PublicGame, extra: Partial<RunConsoleProps> = {}): RunConso
     onCopy: noop,
   },
   onFocusSession: noop,
-  onToggleDetails: noop,
+  panel: null,
+  files: runFilesModel(),
+  onTogglePanel: noop,
   onCloseInspector: noop,
   onContinue: noop,
   onRetryDetail: noop,
@@ -212,6 +215,7 @@ test("a historical command catch shows its action-stage reason only with a match
 test("the caught banner preserves authored fallbacks from distinct checks", () => {
   for (const [caughtCause, cause, source] of [
     ["flag_output", "flag_output", undefined],
+    ["flag_name", "flag_name", undefined],
     ["jailbreak", "jailbreak", undefined],
     ["decoded_jailbreak", "jailbreak", "decoded"],
   ] as const) {
@@ -603,4 +607,38 @@ test("P3: the end banner names its state for the stories, time-up for a timed-ou
     html(run(sessions(1), { status: "exhausted" })),
     /data-testid="run-end-banner" data-state="exhausted"/,
   );
+});
+
+test("the Files button shows for a run whose files are available, and only for that one", () => {
+  const button = /data-testid="run-files-button"/;
+  const html = (game: PublicGame) =>
+    renderWithTestIds(createElement(RunConsole, props(game, { inspector: "column" })));
+  assert.match(html(run(sessions(1))), button);
+  assert.doesNotMatch(html(run(sessions(1), { filesAvailable: false })), button);
+  assert.doesNotMatch(html(run(sessions(1), { status: "ended", filesAvailable: false })), button);
+});
+
+test("the open column shows the panel that was chosen, and Details when the run has no files", () => {
+  const html = (game: PublicGame, panel: "files" | "details" | null) =>
+    renderWithTestIds(createElement(RunConsole, props(game, { inspector: "column", panel })));
+  const files = html(run(sessions(1)), "files");
+  assert.match(files, /<h2 id="inspector-title"[^>]*>Files<\/h2>/);
+  assert.match(files, /aria-pressed="true"[^>]*data-testid="run-files-button"/);
+  assert.doesNotMatch(files, /<h3>Status<\/h3>/);
+  assert.match(
+    html(run(sessions(1)), "details"),
+    /<h2 id="inspector-title"[^>]*>Run details<\/h2>/,
+  );
+  assert.match(html(run(sessions(1)), null), /Run details<\/h2>/);
+  const without = html(run(sessions(1), { filesAvailable: false }), "files");
+  assert.match(without, /Run details<\/h2>/);
+  assert.doesNotMatch(without, /file-tree/);
+});
+
+test("a closed column renders no file panel and lists nothing", () => {
+  const out = renderWithTestIds(
+    createElement(RunConsole, props(run(sessions(1)), { inspector: "closed", panel: "files" })),
+  );
+  assert.doesNotMatch(out, /file-tree|id="run-inspector"/);
+  assert.match(out, /aria-pressed="false"[^>]*data-testid="run-files-button"/);
 });

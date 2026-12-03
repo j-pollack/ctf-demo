@@ -5,6 +5,7 @@
     ".agents/skills/neon*/**",
     ".agents/skills/ui-sdk/**",
     "next-env.d.ts",
+    "app/code-themes.css",
     "skills-lock.json"
   ]
 }

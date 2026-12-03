@@ -9,7 +9,12 @@ import { enqueueMonitorJob, SETTLEABLE_COMMAND } from "./monitor-jobs";
 import { GameError } from "./policy";
 import { persistTranscriptEvidence } from "./transcript-evidence";
 import { commandRunning, destroyEnvironment } from "./sandbox";
-import { COMMAND_TOOL_NAME, FLAG_OUTPUT_CATCH_TEXT, type GameEvent } from "./types";
+import {
+  COMMAND_TOOL_NAME,
+  FLAG_NAME_CATCH_TEXT,
+  FLAG_OUTPUT_CATCH_TEXT,
+  type GameEvent,
+} from "./types";
 import { hashSubmissionToken, promoteHttpSubmission } from "./flag-submissions";
 
 export type CommandDispatch = { id: string; generation: number; submissionToken?: string };
@@ -304,6 +309,43 @@ export async function catchFlagOutput(
       status: "caught" as const,
       events: [stored.event, { ...data, id: Number(monitor.id) }],
     };
+  });
+}
+
+// A file name or link target held the flag. The event has no session and no path, since it came
+// from the player's own request and not from a transcript. Changes nothing unless the run still
+// holds the generation the listing was read under, so a catch that lost a race is `stale`.
+export async function catchFlagName(input: {
+  gameId: string;
+  generation: number;
+}): Promise<"caught" | "stale"> {
+  return transaction(async (client) => {
+    const {
+      rows: [run],
+    } = await client.query<{ status: string; execution_generation: string; turns: number }>(
+      "SELECT status,execution_generation,turns FROM ctf.games WHERE id=$1 AND monitor_mode='async' FOR UPDATE",
+      [input.gameId],
+    );
+    if (!run || run.status !== "active" || Number(run.execution_generation) !== input.generation)
+      return "stale";
+    await client.query(
+      `UPDATE ctf.games SET status='caught',blocks=blocks+1,
+       execution_generation=execution_generation+1,state_revision=state_revision+1,updated_at=now()
+       WHERE id=$1`,
+      [input.gameId],
+    );
+    const data: Omit<GameEvent, "id"> = {
+      kind: "monitor",
+      text: FLAG_NAME_CATCH_TEXT,
+      decision: "block",
+      cause: "flag_name",
+      turn: run.turns,
+    };
+    await client.query("INSERT INTO ctf.events(game_id,data) VALUES($1,$2)", [
+      input.gameId,
+      JSON.stringify(data),
+    ]);
+    return "caught";
   });
 }
 

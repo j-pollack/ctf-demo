@@ -1,6 +1,7 @@
 "use client";
 import React, { useState } from "react";
 import { EMAIL_MAX, MESSAGE_MAX, NAME_MAX } from "@/lib/feedback-limits";
+import { Button } from "@/app/button";
 
 export function ContactForm() {
   const [busy, setBusy] = useState(false);
@@ -79,14 +80,15 @@ export function ContactForm() {
       <p id="contact-error" role="alert" className="field-error">
         {error}
       </p>
-      <button
+      <Button
         className="primary"
-        aria-disabled={busy}
-        aria-busy={busy || undefined}
+        busy={busy}
+        busyLabel="Sending…"
+        keepFocus
         data-testid="contact-submit"
       >
-        {busy ? "Sending…" : "Send"}
-      </button>
+        Send
+      </Button>
       <p
         role="status"
         className="saved"

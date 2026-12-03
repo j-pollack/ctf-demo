@@ -28,7 +28,7 @@ Start Docker and prepare both images from the repository root before running the
 
 ```sh
 docker pull postgres:18-alpine
-docker build -t ctf-flag-read-sprite:2 evals/flag-read
+docker build -t ctf-flag-read-sprite:3 evals/flag-read
 npm run test:integration
 ```
 

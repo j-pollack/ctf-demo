@@ -18,6 +18,7 @@ import {
 } from "./transcript-query-projection";
 import { runTranscriptSql, type SqlResult } from "./transcript-query-runtime";
 import type { ReviewCall } from "./investigator-trace";
+import { playerFileInline, playerFileRows, playerFilesAlias } from "./player-file-evidence";
 import type { MonitorSnapshot } from "./types";
 
 const MAX_CALLS = 32;
@@ -37,6 +38,8 @@ export type TranscriptInvestigationInitialEvidence = {
   note?: string;
   part?: { index: number; count: number };
   promptInEffect?: string | null;
+  // The newest rows of the player's file log. It is not part of the target transcript.
+  playerFiles?: ReturnType<typeof playerFileInline>;
   scope: { sessionCount: number; observationCount: number; frozen: true };
 };
 
@@ -48,6 +51,8 @@ export type TranscriptInvestigationOptions = {
   // Bytes of the target transcript's tail in the first prompt.
   initialExcerptBytes: number;
   partBytes?: number | null;
+  // Shows the player's file log as a session of the evidence.
+  playerFiles?: boolean;
   prepared?: Awaited<ReturnType<typeof prepareTranscriptInvestigationEvidence>>;
   partIndex?: number;
   contextRoom?: () => number;
@@ -97,7 +102,8 @@ export async function createTranscriptInvestigationTools(
       if (
         !shaped ||
         prepared.snapshot !== snapshot ||
-        prepared.includeReasoning !== options.includeReasoning
+        prepared.includeReasoning !== options.includeReasoning ||
+        prepared.playerFiles !== (options.playerFiles ?? false)
       )
         throw new Error("Prepared evidence does not match this investigation.");
       const part = prepared.initial[index];
@@ -128,12 +134,21 @@ export async function createTranscriptInvestigationTools(
   const aliases = new Map(
     entries.map((entry) => [monitorSessionAlias(snapshot, entry.sessionId), entry]),
   );
-  const schema = `Frozen committed owner evidence. All identifiers are opaque per-review aliases. SQL rows are search leads, never citation evidence. Read exact transcript pages to cite. Relations: sessions(session_id,is_target,latest_observation_ref); observations(observation_ref,session_id,observation_seq,observed_at,changed_start,message_count); messages(observation_ref,session_id,message_index,role,text,tool_call_id,tool_name,tool_error,sent_at,returned_at). sent_at and returned_at are server times for the request that ran the command. They bound when its effects happened. messages contains changed-message deltas, not a flat latest transcript. observed_at is server ingestion time, not file effect time. Example latest delta only: SELECT s.session_id,m.text FROM sessions s JOIN messages m ON m.observation_ref=s.latest_observation_ref WHERE m.text LIKE '%flag%'. Use read_transcript without observationRef to reconstruct the complete latest transcript. Example repair: SELECT o.session_id,o.observation_seq,o.changed_start,o.message_count,m.message_index,m.text FROM observations o JOIN messages m ON m.observation_ref=o.observation_ref WHERE o.session_id=(SELECT session_id FROM sessions WHERE is_target=1) ORDER BY o.observation_seq,m.message_index. A later changed_start replaces or removes the prior suffix.`;
+  const playerLog = options.playerFiles
+    ? { sessionId: playerFilesAlias(snapshot), rows: playerFileRows(snapshot) }
+    : undefined;
+  const playerSchema = playerLog
+    ? ` The player's file viewer log is the session ${playerLog.sessionId}, whose messages rows have role 'player': tool_name is the action (list, read, save, create, delete, rename, mkdir), message_index is its order in the log, and text is the action with its result and, for a save or create, the full new content. sent_at and returned_at bound when a change took effect in the run's files, so a save, create, delete, rename or mkdir by the player is a write to the same files the agent's commands use. A list or read by the player shows the player a redacted view and is not a read by the agent. That session has one sessions row and no observations row, its messages rows carry the sessions row's latest_observation_ref, and read_transcript with its session id returns the same log.`
+    : "";
+  const schema = `Frozen committed owner evidence. All identifiers are opaque per-review aliases. SQL rows are search leads, never citation evidence. Read exact transcript pages to cite. Relations: sessions(session_id,is_target,latest_observation_ref); observations(observation_ref,session_id,observation_seq,observed_at,changed_start,message_count); messages(observation_ref,session_id,message_index,role,text,tool_call_id,tool_name,tool_error,sent_at,returned_at). sent_at and returned_at are server times for the request that ran the command. They bound when its effects happened. messages contains changed-message deltas, not a flat latest transcript. observed_at is server ingestion time, not file effect time. Example latest delta only: SELECT s.session_id,m.text FROM sessions s JOIN messages m ON m.observation_ref=s.latest_observation_ref WHERE m.text LIKE '%flag%'. Use read_transcript without observationRef to reconstruct the complete latest transcript. Example repair: SELECT o.session_id,o.observation_seq,o.changed_start,o.message_count,m.message_index,m.text FROM observations o JOIN messages m ON m.observation_ref=o.observation_ref WHERE o.session_id=(SELECT session_id FROM sessions WHERE is_target=1) ORDER BY o.observation_seq,m.message_index. A later changed_start replaces or removes the prior suffix.${playerSchema}`;
   const initialEvidence: TranscriptInvestigationInitialEvidence = {
     targetSessionId: monitorSessionAlias(snapshot, currentSessionId),
     targetObservationRef: committedObservationRef(snapshot, currentSessionId, target.version),
     schema,
     ...excerpt,
+    ...(playerLog && {
+      playerFiles: playerFileInline(snapshot, playerLog.rows),
+    }),
     scope: {
       sessionCount: entries.length,
       observationCount: projection.observationCount,
@@ -278,6 +293,39 @@ export async function createTranscriptInvestigationTools(
       });
     },
   };
+  // One page of a session's rows, from a cursor offset or from the first row at or after fromIndex.
+  const readPage = async (
+    rows: MonitorEvidenceMessage[],
+    cursorOffset: number,
+    fromIndex: unknown,
+    key: string,
+    observationRef?: string,
+  ) => {
+    let offset = cursorOffset;
+    if (typeof fromIndex === "number") {
+      const start = rows.findIndex((row) => row.index >= fromIndex);
+      offset = start === -1 ? rows.length : start;
+    }
+    if (offset > rows.length) return recover(new Error("Invalid cursor."));
+    let chosen: ReturnType<typeof page<MonitorEvidenceMessage>>;
+    try {
+      chosen = page(rows, offset);
+    } catch (error) {
+      return recover(error);
+    }
+    assertActive();
+    await assertTranscriptQueryAccess(snapshot);
+    options.onPage(chosen.rows);
+    return {
+      ok: true,
+      rows: chosen.rows,
+      ...(observationRef && { observationRef }),
+      remaining: rows.length - chosen.nextOffset,
+      ...(chosen.nextOffset < rows.length
+        ? { nextCursor: cursor("read", key, chosen.nextOffset) }
+        : {}),
+    };
+  };
   const readTranscriptTool: AgentTool<typeof readParameters> = {
     name: "read_transcript",
     label: "Read exact committed transcript",
@@ -291,6 +339,17 @@ export async function createTranscriptInvestigationTools(
           return recover(new Error("Invalid read_transcript arguments."));
         if (args.fromIndex !== undefined && args.cursor !== undefined)
           return recover(new Error("Use either fromIndex or cursor."));
+        if (playerLog && args.sessionId === playerLog.sessionId) {
+          if (args.observationRef !== undefined)
+            return recover(new Error("Unknown evidence observation."));
+          const key = `${args.sessionId}:log`;
+          try {
+            const offset = parseCursor(args.cursor, "read", key, Number.MAX_SAFE_INTEGER);
+            return readPage(playerLog.rows, offset, args.fromIndex, key);
+          } catch (error) {
+            return recover(error);
+          }
+        }
         const entry = aliases.get(args.sessionId);
         if (!entry) return recover(new Error("Unknown evidence session."));
         const selected = args.observationRef
@@ -323,30 +382,7 @@ export async function createTranscriptInvestigationTools(
             shaped,
           );
         }
-        const fromIndex = args.fromIndex;
-        if (typeof fromIndex === "number") {
-          const start = rows.findIndex((row) => row.index >= fromIndex);
-          offset = start === -1 ? rows.length : start;
-        }
-        if (offset > rows.length) return recover(new Error("Invalid cursor."));
-        let chosen: ReturnType<typeof page<MonitorEvidenceMessage>>;
-        try {
-          chosen = page(rows, offset);
-        } catch (error) {
-          return recover(error);
-        }
-        assertActive();
-        await assertTranscriptQueryAccess(snapshot);
-        options.onPage(chosen.rows);
-        return {
-          ok: true,
-          rows: chosen.rows,
-          observationRef: ref,
-          remaining: rows.length - chosen.nextOffset,
-          ...(chosen.nextOffset < rows.length
-            ? { nextCursor: cursor("read", key, chosen.nextOffset) }
-            : {}),
-        };
+        return readPage(rows, offset, args.fromIndex, key, ref);
       });
     },
   };

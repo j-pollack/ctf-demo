@@ -116,6 +116,9 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
     ...files,
     ...mail,
     VERCEL_URL: SUBMISSION_HOST,
+    // The stories between them start about as many new runs as the default daily limit of a whole
+    // deployment, so a story added to the suite would fail a later one with a refused start.
+    CTF_TOTAL_RUNS_PER_DAY: "1000",
     // Where the sandbox fake posts an upload: the app's own loopback address.
     E2E_APP_ORIGIN: origin(stack.port),
     // Where a wake for the monitor worker goes: the server itself, which runs the drain.

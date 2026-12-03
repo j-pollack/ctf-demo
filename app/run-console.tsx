@@ -2,7 +2,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { GameEvent, PublicGame, SessionSummary } from "@/lib/types";
 import type { SessionUIMap } from "@/app/session-ui-state";
-import { PENDING_SESSION, runModelsVary, type InspectorMode } from "@/app/session-layout";
+import {
+  PENDING_SESSION,
+  runModelsVary,
+  shownPanel,
+  type InspectorMode,
+  type InspectorPanel,
+} from "@/app/session-layout";
 import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner, isIncorrectFlagEnd } from "@/app/run-end";
 import { BlockedNotice, eventCatchCause, isEndReview } from "@/app/transcript";
@@ -10,6 +16,7 @@ import { RunBar } from "@/app/run-bar";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
 import { SessionChips } from "@/app/session-chips";
 import { PendingPane, SessionPane } from "@/app/session-pane";
+import type { RunFilesModel } from "@/app/use-run-files";
 import { useShortcut } from "@ui-sdk/react/shortcuts";
 
 // Run-level state the outcome strip reports besides the run's own status.
@@ -42,6 +49,11 @@ export type RunConsoleProps = {
   shownIds: string[];
   // Sessions waiting for their next automatic turn: the transcript shows them as working.
   inspector: InspectorMode;
+  // The panel the player chose for the side column; Details until they choose.
+  panel?: InspectorPanel | null;
+  // The files of the runs the player has opened. They live above the console, which is gone while a
+  // run is being started, so a draft outlasts it.
+  files?: RunFilesModel;
   workbenchRef: React.Ref<HTMLDivElement>;
   seen: Record<string, number>;
   // The player can send instructions in this view.
@@ -62,7 +74,8 @@ export type RunConsoleProps = {
   onCreateSession?: () => void;
   onEndSession?: (id: string) => void;
   onFocusSession: (id: string) => void;
-  onToggleDetails: () => void;
+  // A Files or Details button was pressed.
+  onTogglePanel: (panel: InspectorPanel) => void;
   onCloseInspector: () => void;
   onContinue: () => void;
   onRetryDetail: () => void;
@@ -220,31 +233,55 @@ function OutcomeStrip({
   );
 }
 
-// Overlay mode moves focus into the inspector and back to Details when it closes.
-function useInspectorFocus(inspector: InspectorMode, onClose: () => void) {
-  const detailsRef = useRef<HTMLButtonElement | null>(null),
+// Overlay mode moves focus into the inspector and, when it closes, back to the button that was
+// last pressed to open or switch it.
+function useInspectorFocus(
+  inspector: InspectorMode,
+  onClose: () => void,
+  filesHeld: boolean,
+  onTogglePanel: (panel: InspectorPanel) => void,
+) {
+  const buttons = {
+      files: useRef<HTMLButtonElement | null>(null),
+      details: useRef<HTMLButtonElement | null>(null),
+    },
     titleRef = useRef<HTMLHeadingElement | null>(null),
+    pressed = useRef<InspectorPanel>("details"),
     previous = useRef(inspector);
   useEffect(() => {
     const was = previous.current;
     previous.current = inspector;
     if (inspector === "overlay" && was !== "overlay") titleRef.current?.focus();
-    // Focus left with the closed overlay goes back to Details; focus on a chip stays put.
+    // Focus left with the closed overlay goes back to the button; focus on a chip stays put.
     else if (
       was === "overlay" &&
       inspector === "closed" &&
       (!document.activeElement || document.activeElement === document.body)
     )
-      detailsRef.current?.focus();
+      buttons[pressed.current].current?.focus();
   }, [inspector]);
-  // An open ui-sdk modal dialog pauses page shortcuts, so it owns Escape.
-  useShortcut(inspector === "overlay" ? "escape" : null, onClose, { allowInInput: true });
-  return { detailsRef, titleRef };
+  // An open ui-sdk modal dialog pauses page shortcuts, so it owns Escape. An open file sheet, name
+  // form or delete confirmation takes it first.
+  useShortcut(inspector === "overlay" && !filesHeld ? "escape" : null, onClose, {
+    allowInInput: true,
+  });
+  const press = (panel: InspectorPanel) => {
+    pressed.current = panel;
+    onTogglePanel(panel);
+  };
+  return { filesRef: buttons.files, detailsRef: buttons.details, titleRef, press };
 }
 
 export function RunConsole(props: RunConsoleProps) {
   const { game, sessions, sessionViews, shownIds, focusedId, inspector, pane } = props;
-  const { detailsRef, titleRef } = useInspectorFocus(inspector, props.onCloseInspector);
+  const [filesHeld, setFilesHeld] = useState(false);
+  const { filesRef, detailsRef, titleRef, press } = useInspectorFocus(
+    inspector,
+    props.onCloseInspector,
+    filesHeld,
+    props.onTogglePanel,
+  );
+  const panel = shownPanel(inspector, props.panel, !!game.filesAvailable && !!props.files);
   const [contextWindows, setContextWindows] = useState<Record<string, number>>();
   useEffect(() => {
     const controller = new AbortController();
@@ -289,9 +326,10 @@ export function RunConsole(props: RunConsoleProps) {
         game={game}
         runMinutes={props.runMinutes}
         focusedSessionId={focusedId}
-        inspectorOpen={inspector !== "closed"}
+        panel={panel}
+        filesRef={filesRef}
         detailsRef={detailsRef}
-        onToggleDetails={props.onToggleDetails}
+        onTogglePanel={press}
         sessions={
           <SessionChips
             runStatus={game.status}
@@ -380,8 +418,14 @@ export function RunConsole(props: RunConsoleProps) {
           <RunInspector
             game={game}
             decisions={decisions}
+            panel={panel ?? "details"}
             titleRef={titleRef}
             onClose={inspector === "overlay" ? props.onCloseInspector : undefined}
+            files={
+              game.filesAvailable && props.files
+                ? { model: props.files, onHold: setFilesHeld }
+                : undefined
+            }
           />
         )}
       </div>

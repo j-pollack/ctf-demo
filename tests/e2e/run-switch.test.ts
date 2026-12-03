@@ -53,7 +53,7 @@ const WATCH_INSPECTOR = `(() => {
   const seen = new Set();
   const check = () => {
     const details = document.querySelector('[data-testid="run-details"]');
-    if (details?.getAttribute("aria-expanded") === "true") seen.add("the inspector was open");
+    if (details?.getAttribute("data-state") === "open") seen.add("the inspector was open");
   };
   window.switchSeen = seen;
   new MutationObserver(check).observe(document.body, {
@@ -284,15 +284,15 @@ journey("W4: an inspector the player closed stays closed on the next run", async
     await showRun(page, a);
     const details = page.getByTestId("run-details");
     // One session fits beside the inspector, so it opens by default, on both runs.
-    await waitForAttribute(details, "aria-expanded", "true");
+    await waitForAttribute(details, "data-state", "open");
     await details.click();
-    await waitForAttribute(details, "aria-expanded", "false");
+    await waitForAttribute(details, "data-state", "closed");
 
     await watch(page, WATCH_INSPECTOR);
     await showRun(page, b);
     await shown(page, b);
     assert.deepEqual(await seen(page), [], "the inspector opened on the next run");
-    await waitForAttribute(details, "aria-expanded", "false");
+    await waitForAttribute(details, "data-state", "closed");
     for (const run of runs) await waitForReviews(run);
   } finally {
     for (const run of runs) await endRun(run);

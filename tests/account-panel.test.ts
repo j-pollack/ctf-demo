@@ -121,10 +121,10 @@ test("after a link is sent the address is cleared and the same address cannot be
   );
   assert.match(
     emailFields({ sentTo: "moved@example.com", value: "moved@example.com" }),
-    /<button disabled="" data-testid="account-email-submit">Send confirmation link<\/button>/,
+    /<button data-testid="account-email-submit" disabled="">Send confirmation link<\/button>/,
   );
   assert.match(
     emailFields({ busy: true }),
-    /<button disabled="" aria-busy="true" data-testid="account-email-submit">Sending…<\/button>/,
+    /<button data-testid="account-email-submit" disabled="" aria-busy="true">Sending…<\/button>/,
   );
 });

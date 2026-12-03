@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "./db";
-import { isCommandTool, type MonitorSnapshot } from "./types";
+import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { isCommandTool, type MonitorSnapshot, type PlayerFileAction } from "./types";
 import { reconstructTranscript } from "./transcript-evidence";
 
 // A frozen snapshot also stores the commands and their operation times.
@@ -71,6 +72,27 @@ async function loadSessions(client: PoolClient, ids: string[]) {
   };
 }
 
+async function loadPlayerFiles(client: PoolClient, gameId: string) {
+  const { rows } = await client.query<
+    Omit<PlayerFileAction, "size" | "sentAt" | "returnedAt"> & {
+      size: string | null;
+      sentAt: Date;
+      returnedAt: Date | null;
+    }
+  >(
+    `SELECT id::text,action,path,new_path AS "newPath",content,content_sha256 AS "contentSha256",
+       size::text,result,sent_at AS "sentAt",returned_at AS "returnedAt"
+     FROM ctf.player_file_actions WHERE game_id=$1 ORDER BY id`,
+    [gameId],
+  );
+  return rows.map((row): PlayerFileAction => ({
+    ...row,
+    size: row.size === null ? null : Number(row.size),
+    sentAt: row.sentAt.toISOString(),
+    returnedAt: row.returnedAt?.toISOString() ?? null,
+  }));
+}
+
 export async function captureCommittedMonitorSnapshot(input: {
   gameId: string;
   sessionId: string;
@@ -84,11 +106,13 @@ export async function captureCommittedMonitorSnapshot(input: {
     const { rows: targets } = await client.query<{
       userId: string;
       isolated: boolean;
+      monitorVersion: string;
       revision: string;
       observedEpoch: string;
       observedAt: Date;
     }>(
-      `SELECT g.owner_id AS "userId",g.monitor_isolation AS isolated,g.observation_revision::text AS revision,
+      `SELECT g.owner_id AS "userId",g.monitor_isolation AS isolated,
+         g.monitor_version AS "monitorVersion",g.observation_revision::text AS revision,
          o.epoch::text AS "observedEpoch",o.observed_at AS "observedAt"
        FROM ctf.games g JOIN ctf.agent_sessions s ON s.game_id=g.id
          JOIN ctf.transcript_observations o ON o.session_id=s.id AND o.version=$3
@@ -188,6 +212,11 @@ export async function captureCommittedMonitorSnapshot(input: {
           returnedAt: row.returnedAt?.toISOString() ?? null,
         }))
       : [];
+    // Only a v19 run logs the player's file actions, and the log is the reviewed run's own.
+    const playerFiles =
+      target.monitorVersion === V19_FLAG_READ_MONITOR_VERSION
+        ? await loadPlayerFiles(client, gameId)
+        : undefined;
     const snapshot: MonitorSnapshot = {
       snapshotId: randomUUID(),
       gameId,
@@ -206,6 +235,7 @@ export async function captureCommittedMonitorSnapshot(input: {
       ],
       commands,
       operationTimes,
+      ...(playerFiles && { playerFiles }),
       evidenceManifest: manifestRows.map((row) => ({
         sessionId: row.sessionId,
         version: row.sessionId === sessionId ? targetVersion : Number(row.version),

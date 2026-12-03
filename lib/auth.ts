@@ -1,8 +1,9 @@
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
-import { anonymous, magicLink } from "better-auth/plugins";
+import { anonymous, deviceAuthorization, magicLink } from "better-auth/plugins";
 import { after } from "next/server";
 import { Resend } from "resend";
+import { AGENT_CLIENT_ID, agentGrant, takeAgentName } from "./agent-grant";
 import { db } from "./db";
 import { canonicalEmail, signInEmailError } from "./email";
 
@@ -97,12 +98,34 @@ export const auth = betterAuth({
     window: 60,
     max: 20,
     // Each request can mail someone else's inbox.
-    customRules: { "/change-email": { window: 600, max: 3 } },
+    customRules: {
+      "/change-email": { window: 600, max: 3 },
+      // The device plugin allows 5 code checks per address in 30 minutes, which a member correcting
+      // a typo exhausts. A code is 8 of 32 characters and lives 30 minutes, so 10 a minute is safe.
+      "/device": { window: 60, max: 10 },
+    },
   },
   // The game is members-only. The anonymous plugin stays so existing guest sessions still resolve
   // (and are refused by player()) and can link to an account, but no new guest can sign in.
   // The email-change flow calls its verification sender directly; nothing needs it over HTTP.
   disabledPaths: ["/sign-in/anonymous", "/send-verification-email"],
+  // Marks the sessions device login creates, so a member can list and revoke their agents.
+  session: {
+    additionalFields: {
+      agent: { type: "boolean", required: false, defaultValue: false, input: false },
+      agentName: { type: "string", required: false, input: false },
+    },
+  },
+  databaseHooks: {
+    session: {
+      create: {
+        before: async (session, ctx) =>
+          ctx?.path === "/device/token"
+            ? { data: { ...session, agent: true, agentName: takeAgentName(ctx.body?.device_code) } }
+            : undefined,
+      },
+    },
+  },
   user: {
     additionalFields: {
       // Grant with SQL only: users can never set this through sign-up or profile updates.
@@ -173,6 +196,11 @@ export const auth = betterAuth({
           anonymousUser.user.id,
         ]);
       },
+    }),
+    deviceAuthorization({
+      validateClient: (clientId) => clientId === AGENT_CLIENT_ID,
+      verificationUri: "/account/devices",
+      grant: agentGrant,
     }),
     magicLink({
       storeToken: "hashed",

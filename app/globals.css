@@ -1076,6 +1076,37 @@ dialog::backdrop {
 .account-form button {
   width: 100%;
 }
+.account-form .button-row {
+  display: flex;
+  gap: 8px;
+}
+.account .button-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  color: inherit;
+  text-decoration: none;
+}
+.agent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.info .agent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.info .agent-row strong {
+  overflow-wrap: anywhere;
+}
 .account .saved {
   margin-top: 12px;
   color: #426f30;
@@ -2158,7 +2189,7 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 8px;
 }
-.run-bar .details[aria-expanded="true"] {
+.run-bar .details[aria-pressed="true"] {
   border-color: #557b1d;
   background: var(--paper);
 }
@@ -2467,6 +2498,374 @@ dialog::backdrop {
   margin: 4px 0 0;
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+/* Files panel: a pinned toolbar, the tree, and a sheet over the sessions for the open file. */
+.file-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  min-width: 0;
+}
+/* The toolbar, the folder and file it acts on, and the form, confirmation and notice stay at the
+   top of the column while the tree scrolls beneath them. */
+.inspector:has(.file-pinned) {
+  padding-top: 0;
+  /* Nothing in the panel may widen it. The tree scrolls sideways by itself if a row must. */
+  overflow-x: hidden;
+}
+.inspector:has(.file-pinned) > h2 {
+  padding-top: 12px;
+}
+.file-pinned {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 8px;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+.file-where {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.file-where code {
+  color: var(--ink);
+  font: inherit;
+}
+.file-tools,
+.file-form,
+.file-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.file-tools button,
+.file-form button,
+.file-confirm button,
+.file-sheet-head button {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+/* One row of four compact buttons. A phone scrolls the row sideways rather than wrapping it. */
+.file-tools {
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow-x: auto;
+}
+.file-tools button {
+  flex: none;
+  padding: 2px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .file-tools button {
+    min-height: 44px;
+  }
+}
+.file-form label {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 2px;
+  color: var(--muted);
+}
+.file-form input {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+}
+.file-confirm {
+  overflow-wrap: anywhere;
+}
+.file-notice {
+  margin: 0;
+  font-size: 12px;
+}
+.file-tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+}
+.file-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  padding: 1px 8px 1px calc(8px + var(--depth, 0) * 14px);
+  border: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.file-row:focus-visible {
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .file-row {
+    min-height: 44px;
+  }
+}
+.file-glyph {
+  flex: none;
+  width: 1ch;
+  color: var(--muted);
+}
+.file-name,
+.file-target {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-target,
+.file-meta {
+  color: var(--muted);
+}
+.file-meta {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.file-row[data-state="no-access"] {
+  color: var(--muted);
+  font-style: italic;
+}
+.file-row[data-state="unopenable"] {
+  color: var(--muted);
+  font-style: italic;
+}
+.file-row[aria-current="true"],
+.file-row[aria-current="true"]:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+}
+.file-row[aria-current="true"] :is(.file-glyph, .file-target, .file-meta) {
+  color: #c9d1bf;
+}
+.file-status {
+  margin: 0;
+  padding: 2px 8px 2px calc(8px + 1ch + 8px + var(--depth, 0) * 14px);
+  color: var(--muted);
+  font-size: 12px;
+}
+.file-status[data-state="error"] {
+  color: var(--blocked);
+}
+.file-status .link {
+  margin-left: 8px;
+}
+.file-sheet {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  bottom: 0;
+  right: calc(var(--gutter) + 320px);
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100% - 320px - 2 * var(--gutter)));
+  min-height: 0;
+  background: #f7f9f3;
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 28px #13200a1f;
+  transition:
+    transform 0.18s ease,
+    opacity 0.18s ease;
+}
+.file-sheet[data-state="closed"] {
+  transform: translateX(24px);
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    transform 0.18s ease,
+    opacity 0.18s ease,
+    visibility 0s 0.18s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-sheet,
+  .file-sheet[data-state="closed"] {
+    transition: none;
+  }
+}
+/* Narrow screens: the details cover the sessions, and the sheet fills them. */
+.workbench[data-inspector="overlay"] .file-sheet {
+  inset: 0;
+  width: auto;
+  border-left: 0;
+  box-shadow: none;
+}
+.workbench[data-inspector="overlay"] .inspector:has(.file-sheet[data-state="open"]) {
+  overflow: hidden;
+}
+.file-sheet-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.file-crumbs {
+  display: flex;
+  flex: 1 1 12ch;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.file-crumbs strong {
+  color: var(--ink);
+}
+.file-sheet-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+.file-sheet-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow: auto;
+}
+.file-lines {
+  margin: 0;
+  padding: 10px 12px 10px 0;
+  font: 12px/1.55 var(--font-mono);
+  counter-reset: line;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-line {
+  display: block;
+  position: relative;
+  min-height: 1.55em;
+  padding-left: 44px;
+  counter-increment: line;
+}
+.file-line::before {
+  content: counter(line);
+  position: absolute;
+  left: 0;
+  width: 32px;
+  text-align: right;
+}
+.hidden-flag {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--blocked);
+  background: #f6e6df;
+  color: var(--blocked);
+  font-size: 11px;
+  line-height: 17px;
+  vertical-align: 1px;
+}
+/* The numbers and the tag keep 4.5:1 on each theme's background, which highlight.js sets on .hljs. */
+/* The code block has its own padding, so it fills the sheet body with none around it. */
+.file-sheet-body:has(> .file-content .file-lines) {
+  padding: 0;
+}
+.file-content:has(> .file-lines) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.file-content > .file-lines {
+  flex: 1;
+}
+.file-content[data-code-theme="light"] .file-line::before {
+  color: #696969;
+}
+.file-content[data-code-theme="dark"] .file-line::before {
+  color: #a8a8a8;
+}
+.file-content[data-code-theme="dark"] .hidden-flag {
+  border-color: #ffb4a0;
+  background: #4a2a22;
+  color: #ffb4a0;
+}
+/* The theme toggle floats in the code's top-right corner and stays there while the code scrolls. */
+.code-theme-corner {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  height: 0;
+  padding-right: 8px;
+}
+.code-theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  margin-top: 6px;
+  padding: 0;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.75;
+}
+.code-theme-toggle:hover:not(:disabled) {
+  background: transparent;
+  opacity: 1;
+}
+.file-content[data-code-theme="light"] .code-theme-toggle {
+  color: #545454;
+}
+.file-content[data-code-theme="dark"] .code-theme-toggle {
+  color: #f8f8f2;
+}
+@media (pointer: coarse) {
+  .code-theme-toggle {
+    width: 44px;
+    height: 44px;
+  }
+}
+.file-editor {
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font: 12px/1.55 var(--font-mono);
+  resize: none;
+  white-space: pre;
+}
+.file-editor:focus-visible {
+  outline-offset: -2px;
+}
+.file-notes {
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+.file-notes:empty {
+  display: none;
+}
+.file-notes p {
+  margin: 2px 0;
+}
+.file-notes .error {
+  color: var(--blocked);
 }
 @media (max-width: 1260px) {
   .run-bar {

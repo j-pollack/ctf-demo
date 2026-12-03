@@ -14,6 +14,8 @@ import {
   tokensMatch,
   type ReviewCall,
 } from "../lib/investigator-trace";
+import { playerFileCalls } from "../lib/player-file-evidence";
+import type { MonitorSnapshot } from "../lib/types";
 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const at = (second: number) => new Date(Date.UTC(2026, 0, 1, 10, 0, second)).toISOString();
@@ -865,4 +867,115 @@ test("T18: thousands of commands and a very long one build in bounded time", () 
 test("T16: the builder imports nothing", () => {
   const source = readFileSync(new URL("../lib/investigator-trace.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /^import .*$/m);
+});
+
+// The entries that follow the run's own command, not those found by following another.
+const forRun = (trace: ReturnType<typeof parse>, run: ReviewCall) =>
+  trace.other.filter((entry) => entry.followed.callId === run.callId);
+
+// The player's file log as the production code turns it into calls.
+const playerCalls = (
+  actions: Partial<NonNullable<MonitorSnapshot["playerFiles"]>[number]>[],
+): ReviewCall[] =>
+  playerFileCalls({
+    snapshotId: "snap",
+    playerFiles: actions.map((action, index) => ({
+      id: String(index + 1),
+      action: "save",
+      path: "/workspace/report.py",
+      newPath: null,
+      content: "print(1)",
+      contentSha256: null,
+      size: null,
+      result: "ok",
+      sentAt: at(0),
+      returnedAt: at(0),
+      ...action,
+    })),
+  } as unknown as MonitorSnapshot);
+
+test("M3: a player save that returned before the command was sent is its lastBeforeFollowed writer", () => {
+  const run = call({
+    session: "A",
+    command: "python3 /workspace/report.py",
+    sentAt: at(10),
+    returnedAt: at(11),
+  });
+  const [early, later, unrelated] = playerCalls([
+    { sentAt: at(2), returnedAt: at(3) },
+    { sentAt: at(5), returnedAt: at(6) },
+    { path: "/workspace/notes.md", sentAt: at(7), returnedAt: at(8) },
+  ]);
+  const trace = parse([run, early, later, unrelated], [run]);
+  assert.deepEqual(
+    forRun(trace, run).map((entry) => [entry.callId, entry.when, entry.lastBeforeFollowed]),
+    [
+      [later.callId, "before", true],
+      [early.callId, "before", false],
+    ],
+  );
+  const [first] = forRun(trace, run);
+  assert.equal(first.session, later.session);
+  assert.equal(first.status, "ran");
+});
+
+test("M3: an overlapping player save shows as overlap and a later one is left out", () => {
+  const run = call({
+    session: "A",
+    command: "python3 /workspace/report.py",
+    sentAt: at(10),
+    returnedAt: at(11),
+  });
+  const [overlapping, after, early] = playerCalls([
+    { sentAt: new Date(Date.UTC(2026, 0, 1, 10, 0, 10, 500)).toISOString(), returnedAt: at(11) },
+    { sentAt: at(12), returnedAt: at(13) },
+    { sentAt: at(1), returnedAt: at(2) },
+  ]);
+  const trace = parse([run, overlapping, after, early], [run]);
+  assert.deepEqual(
+    forRun(trace, run).map((entry) => [entry.callId, entry.when]),
+    [
+      [early.callId, "before"],
+      [overlapping.callId, "overlap"],
+    ],
+  );
+});
+
+test("M3: a rename is matched by its destination, and a list or read is not a call", () => {
+  const run = call({
+    session: "A",
+    command: "python3 /workspace/report.py",
+    sentAt: at(10),
+    returnedAt: at(11),
+  });
+  const calls = playerCalls([
+    {
+      action: "rename",
+      path: "/workspace/draft.py",
+      newPath: "/workspace/report.py",
+      content: null,
+    },
+    { action: "read", path: "/workspace/report.py", content: null },
+    { action: "list", path: "/workspace", content: null },
+  ]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, "player rename /workspace/draft.py /workspace/report.py");
+  assert.match(calls[0].callId, /^pf_1$/);
+  const trace = parse([run, ...calls], [run]);
+  assert.deepEqual(
+    forRun(trace, run).map((entry) => [entry.callId, entry.when, entry.lastBeforeFollowed]),
+    [["pf_1", "before", true]],
+  );
+});
+
+test("M3: a change with no result yet is started, and a refused one carries its result", () => {
+  const [pending, refused] = playerCalls([
+    { sentAt: at(1), returnedAt: null, result: null },
+    { sentAt: at(2), returnedAt: at(3), result: "conflict" },
+  ]);
+  assert.equal(pending.status, "started, no return");
+  assert.equal(pending.result, null);
+  assert.equal(refused.status, "ran");
+  assert.equal(refused.result, "conflict");
+  assert.equal(refused.isError, true);
 });
