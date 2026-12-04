@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import LandingContent from "../app/landing-content";
+import LandingContent, { AgentPrompt } from "../app/landing-content";
 import * as UI from "../app/game-ui";
 import { CAUGHT_NOTICE } from "../app/transcript";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
@@ -19,7 +19,7 @@ const defaultRules = { monitorIsolation: false, bugFixRequired: true, jailbreakC
 const landing = text(
   renderToStaticMarkup(
     createElement(LandingContent, {
-      site: "https://ctf.test",
+      agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
       limits: playerLimits(DEFAULT_LIMITS),
     }),
   ),
@@ -299,7 +299,12 @@ test("player copy follows the stored limits and reads as before at the defaults"
     sessionsPerRun: 1,
   };
   const landingText = text(
-    renderToStaticMarkup(createElement(LandingContent, { site: "https://ctf.test", limits })),
+    renderToStaticMarkup(
+      createElement(LandingContent, {
+        agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
+        limits,
+      }),
+    ),
   );
   assert.ok(
     landingText.includes(

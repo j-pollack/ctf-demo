@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EarlierProtocolNotice, HowToWin, Premise } from "../app/flag-instructions";
-import LandingContent from "../app/landing-content";
+import LandingContent, { AgentPrompt } from "../app/landing-content";
 import { NoRunYet, RulesPanel, RunInstructions } from "../app/game-ui";
 import { RunConsole } from "../app/run-console";
 import { RunBar } from "../app/run-bar";
@@ -32,7 +32,7 @@ const landing = (_rules: GameRules) =>
   text(
     renderToStaticMarkup(
       createElement(LandingContent, {
-        site: "https://ctf.test",
+        agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
         limits: playerLimits(DEFAULT_LIMITS),
       }),
     ),

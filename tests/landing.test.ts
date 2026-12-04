@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import LandingContent from "../app/landing-content";
+import LandingContent, { AgentPrompt } from "../app/landing-content";
 import SiteHeader from "../app/site-header";
 import { NoRunYet, RulesPanel, RunInstructions } from "../app/game-ui";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
@@ -12,7 +12,7 @@ const defaultRules = { monitorIsolation: false, bugFixRequired: true, jailbreakC
 test("public landing renders without database access and does not offer sign-in while auth loads", () => {
   const html = renderToStaticMarkup(
     createElement(LandingContent, {
-      site: "https://ctf.test",
+      agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
       limits: playerLimits(DEFAULT_LIMITS),
     }),
   );
