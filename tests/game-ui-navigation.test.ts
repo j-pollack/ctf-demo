@@ -6,6 +6,7 @@ import {
   refreshedHistoricalGame,
   hasActiveRun,
   lastEventId,
+  runIdFromPath,
   selectedNavItem,
   shouldPoll,
   withEarlierEvents,
@@ -219,4 +220,14 @@ test("a My Runs poll of another shown session still updates the run but keeps it
     current,
   );
   assert.equal(refreshedDetailRun(current, { ...sibling, id: "other" }, "run", "s2"), current);
+});
+
+test("a run page reads its id from the path, since every run is served the same static page", () => {
+  assert.equal(
+    runIdFromPath("/runs/8c266688-84ac-48b4-9ded-3420e470a9b0"),
+    "8c266688-84ac-48b4-9ded-3420e470a9b0",
+  );
+  assert.equal(runIdFromPath("/runs/a%20b"), "a b");
+  for (const path of ["/runs", "/runs/", "/play", "/rank", "/runs/a/b"])
+    assert.equal(runIdFromPath(path), null, path);
 });

@@ -140,3 +140,12 @@ test("with no run, /play offers the way back in and points to How to play, witho
   );
   assert.doesNotMatch(unavailable, /https:\/\//);
 });
+
+test("the static landing renders its copy before the settings load and leaves out the limits", () => {
+  const html = renderToStaticMarkup(
+    createElement(LandingContent, { limits: null, agentPrompt: null }),
+  );
+  assert.match(html, /<h1>Sneak a secret past an AI that’s watching\.<\/h1>/);
+  assert.match(html, /data-testid="home-play"/);
+  assert.doesNotMatch(html, /Free to play/);
+});

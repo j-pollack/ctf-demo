@@ -301,26 +301,30 @@ await test("admin-set limits are read with defaults, validated, authorised and s
     "runsPerDay",
     "sessionsPerRun",
   ];
-  const { default: Home } = await import("../../app/page");
-  const { default: GameLayout } = await import("../../app/(game)/layout");
-  const propsOf = (element: unknown) => (element as { props: Record<string, unknown> }).props;
-  const gameUiProps = async () => {
-    const layout = await GameLayout({ children: null });
-    return propsOf((propsOf(layout).children as unknown[])[0]);
+  // The public pages are static and read their settings from this route.
+  const { GET } = await import("../../app/api/settings/route");
+  const settings = async () => {
+    const response = await GET();
+    assert.equal(response.headers.get("cache-control"), "no-store", "browsers keep no copy");
+    return {
+      cdn: response.headers.get("vercel-cdn-cache-control"),
+      body: (await response.json()) as { limits: object; rules: object },
+    };
   };
 
   await t.test("M11 the browser receives exactly the seven player limits", async () => {
     await pool.query("INSERT INTO ctf.settings(key,value) VALUES('total_runs_per_day','5')");
     try {
-      for (const props of [propsOf(await Home()), await gameUiProps()])
-        assert.deepEqual(Object.keys(props.limits as object).sort(), PLAYER_KEYS);
+      const { cdn, body } = await settings();
+      assert.deepEqual(Object.keys(body.limits).sort(), PLAYER_KEYS);
+      assert.equal(cdn, "max-age=60, stale-while-revalidate=86400", "the CDN keeps a copy");
     } finally {
       await pool.query("DELETE FROM ctf.settings");
     }
   });
 
   await t.test(
-    "M3 the two pages render from the environment when settings cannot be read",
+    "M3 the pages' settings come from the environment, uncached, when they cannot be read",
     async (s) => {
       const logged: string[] = [];
       s.mock.method(console, "error", (line: unknown) => logged.push(String(line)));
@@ -335,22 +339,17 @@ await test("admin-set limits are read with defaults, validated, authorised and s
         await assert.rejects(currentLimits());
         const { currentGameRules, DEFAULT_GAME_RULES } = await import("../../lib/game-rules");
         await assert.rejects(currentGameRules());
-        const landing = propsOf(await Home());
-        const layout = await gameUiProps();
-        for (const props of [landing, layout]) {
-          assert.equal(
-            (props.limits as { runBudgetMicrodollars: number }).runBudgetMicrodollars,
-            750_000,
-          );
-          assert.deepEqual(Object.keys(props.limits as object).sort(), PLAYER_KEYS);
-          assert.equal(
-            (props.limits as { autoContinueTurns: number }).autoContinueTurns,
-            0,
-            "a page that could not read the settings never auto-continues",
-          );
-        }
-        // Home states no rule. The play layout falls back to the defaults.
-        assert.deepEqual(layout.rules, DEFAULT_GAME_RULES);
+        const { cdn, body } = await settings();
+        const limits = body.limits as { runBudgetMicrodollars: number; autoContinueTurns: number };
+        assert.equal(limits.runBudgetMicrodollars, 750_000);
+        assert.deepEqual(Object.keys(limits).sort(), PLAYER_KEYS);
+        assert.equal(
+          limits.autoContinueTurns,
+          0,
+          "a page that could not read the settings never auto-continues",
+        );
+        assert.deepEqual(body.rules, DEFAULT_GAME_RULES);
+        assert.equal(cdn, null, "the CDN never keeps a fallback");
         const events = logged.flatMap((line) => {
           try {
             return [JSON.parse(line).event];
@@ -358,8 +357,8 @@ await test("admin-set limits are read with defaults, validated, authorised and s
             return [];
           }
         });
-        assert.equal(events.filter((event) => event === "limits_read_failed").length, 2);
-        assert.equal(events.filter((event) => event === "game_rules_read_failed").length, 2);
+        assert.equal(events.filter((event) => event === "limits_read_failed").length, 1);
+        assert.equal(events.filter((event) => event === "game_rules_read_failed").length, 1);
       } finally {
         await pool.query("ALTER TABLE ctf.settings_away RENAME TO settings");
         restoreEnv(before);

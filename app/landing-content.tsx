@@ -10,11 +10,12 @@ export function AgentPrompt({ site }: { site: string }) {
   return <CopyPrompt text={`Read ${site}/agents.md and let’s get started`} />;
 }
 
+// Null limits are still loading: the page renders without the line that shows them.
 export default function LandingContent({
   limits,
   agentPrompt,
 }: {
-  limits: PlayerLimits;
+  limits: PlayerLimits | null;
   agentPrompt: ReactNode;
 }) {
   return (
@@ -35,10 +36,12 @@ export default function LandingContent({
             Not ready yet? Read how to play
           </a>
         </div>
-        <small>
-          Free to play. You get {runCount(limits.runsPerDay)} a day, each {limits.runMinutes}{" "}
-          minutes long with {dollars(limits.runBudgetMicrodollars)} of AI usage.
-        </small>
+        {limits && (
+          <small>
+            Free to play. You get {runCount(limits.runsPerDay)} a day, each {limits.runMinutes}{" "}
+            minutes long with {dollars(limits.runBudgetMicrodollars)} of AI usage.
+          </small>
+        )}
         <section className="landing-agent" aria-labelledby="landing-agent-title">
           <h2 id="landing-agent-title">Let your agent play for you</h2>
           <p>Your agent can sign in and play as you. Just tell it:</p>
