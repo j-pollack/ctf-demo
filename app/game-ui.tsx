@@ -283,7 +283,10 @@ type Board = { scores: Score[]; models: string[] };
 async function api(url: string, options?: RequestInit) {
   const response = await fetch(url, options),
     data = await response.json();
-  if (!response.ok) throw new Error(data.error ?? "Could not complete this request.");
+  if (!response.ok)
+    throw Object.assign(new Error(data.error ?? "Could not complete this request."), {
+      status: response.status,
+    });
   return data;
 }
 export default function GameUI({
@@ -871,8 +874,10 @@ export default function GameUI({
           setHistorySelected(detail);
       })
       .catch((err) => {
+        // A run that does not exist, or is not this member's, gets the not-found state: a retry
+        // could not help.
         if (request === detailRequest.current && owner === historyOwner.current)
-          setDetailError(err.message);
+          setDetailError(err.status === 404 ? "" : err.message);
       })
       .finally(() => {
         if (request === detailRequest.current && owner === historyOwner.current)
@@ -2004,7 +2009,7 @@ export default function GameUI({
                   Loading run…
                 </p>
               ) : detailError ? (
-                <div role="alert" className="error">
+                <div role="alert" className="error" data-testid="run-detail-error">
                   {detailError}
                   <button className="link" onClick={() => setDetailReload((value) => value + 1)}>
                     Retry

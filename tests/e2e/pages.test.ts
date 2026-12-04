@@ -47,3 +47,18 @@ journey("E5: member pages load cleanly", async ({ page }) => {
   await page.getByTestId("page-account").waitFor();
   await settle();
 });
+
+journey("E6: a member who opens a run that does not exist is told so, with no retry", async (s) => {
+  const { page, expectFailure } = s;
+  const email = newEmail("e6");
+  await signIn(page, email, "/account");
+  await pool().query(`UPDATE ctf."user" SET "displayName"=$2 WHERE email=$1`, [
+    email,
+    `e6_${email.slice(3, 11)}`,
+  ]);
+  const missing = "00000000-0000-4000-8000-000000000000";
+  expectFailure(404, `/api/games/${missing}`);
+  await page.goto(`/runs/${missing}`);
+  await page.getByTestId("run-not-found").waitFor();
+  assert.equal(await page.getByTestId("run-detail-error").count(), 0);
+});
