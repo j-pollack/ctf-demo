@@ -104,8 +104,8 @@ const INFO_PAGES: Record<string, { nav: string; body: React.ReactNode }> = {
     nav: "rank",
     body: (
       <LeaderboardPanel
-        scores={SCORES}
-        models={["z-ai/glm-5.3-flash"]}
+        board={{ scores: SCORES, models: ["z-ai/glm-5.3-flash"] }}
+        rules={{ monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false }}
         boardAgent=""
         onAgentChange={noop}
       />
