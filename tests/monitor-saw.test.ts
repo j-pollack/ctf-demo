@@ -7,7 +7,7 @@ import { RunInspector } from "../app/run-inspector";
 import { Entry, groupTurns } from "../app/transcript";
 import { MonitorSawPanel, monitorIsChecking, parseMonitorView } from "../app/monitor-saw";
 import * as UI from "../app/game-ui";
-import LandingContent from "../app/landing-content";
+import LandingContent, { AgentPrompt } from "../app/landing-content";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
 import type { GameEvent, GameStatus, MonitorView, PublicGame } from "../lib/types";
 import { run, session, transcript } from "./fixtures/console-runs";
@@ -83,8 +83,7 @@ test("A3: the rules and landing pages drop the risk score and the rules describe
   }
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
-      submissionUrl: null,
-      rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
+      agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
       limits: playerLimits(DEFAULT_LIMITS),
     }),
   );

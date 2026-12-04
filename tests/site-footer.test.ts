@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ContactPage from "../app/contact/page";
 import { LeaderboardPanel, RulesPanel } from "../app/game-ui";
-import LandingContent from "../app/landing-content";
+import LandingContent, { AgentPrompt } from "../app/landing-content";
 import { DEFAULT_LIMITS, playerLimits } from "../lib/limits";
 
 const rules = { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false };
@@ -16,7 +16,11 @@ const LINKS = [
 ];
 
 const pages = {
-  "/": () => createElement(LandingContent, { submissionUrl: null, rules, limits }),
+  "/": () =>
+    createElement(LandingContent, {
+      agentPrompt: createElement(AgentPrompt, { site: "https://ctf.test" }),
+      limits,
+    }),
   "/contact": () => createElement(ContactPage),
   "/rules": () => createElement(RulesPanel, { rules, limits }),
   "/rank": () =>

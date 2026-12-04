@@ -1378,22 +1378,69 @@ dialog::backdrop {
   content: "_" / "";
   color: #557b1d;
 }
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin: 32px 0 12px;
+}
+.landing-actions > a:not(.landing-play) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .landing-play {
   display: inline-block;
   padding: 12px 24px;
-  margin: 32px 0 12px;
 }
-.landing-signin {
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-}
-.landing-rules {
+/* The agent invitation: a quiet section whose one strong mark is the prompt to paste. */
+.landing-agent {
   border-top: 1px solid var(--line);
   margin-top: 3em;
   padding-top: 1.5em;
 }
-.landing-rules h2 {
+.landing-agent h2 {
   font-size: 20px;
+  margin: 0;
+}
+.landing-agent > * + * {
+  margin-top: 0.75em;
+}
+.landing-agent a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.copy-prompt {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--ink);
+  background: #fbfcf9;
+}
+.copy-prompt p {
+  flex: 1;
+  margin: 0;
+  padding: 12px 14px;
+  font: 0.875em/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.copy-prompt p::before {
+  content: "> " / "";
+  color: #557b1d;
+  font-weight: 700;
+}
+.copy-prompt button {
+  flex: none;
+  min-width: 6.5em;
+  border: 0;
+  border-left: 1px solid var(--ink);
+  font-size: 13px;
+}
+.copy-prompt button[data-state="copied"] {
+  background: var(--accent);
+}
+.landing-signin {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
 }
 @media (max-width: 720px) {
   .landing-main {
@@ -2964,9 +3011,6 @@ dialog::backdrop {
 .glossary dd {
   margin: 2px 0 0 16px;
 }
-.landing-rules a {
-  text-decoration: underline;
-}
 
 .composer {
   background: var(--paper);
@@ -3280,20 +3324,18 @@ main.rules {
 }
 /* Block flow: 0.75em between siblings. A heading binds to what follows it, so those gaps are set
    below and left out here, which keeps every rule free of !important. */
-:is(main.rules section, .landing-rules, .landing-main .how-to-win, main.rules .how-to-win)
-  > *
-  + :not(h4, :is(h2, h3, h4) + *) {
+:is(main.rules section, main.rules .how-to-win) > * + :not(h4, :is(h2, h3, h4) + *) {
   margin-top: 0.75em;
 }
 :is(main.rules, .landing-main) :is(h2, h3) + * {
   margin-top: 0.5em;
 }
 /* Lists in the text only: the section list beside it keeps its own spacing. */
-:is(main.rules section, .landing-rules) :is(ol, ul) li {
+:is(main.rules section) :is(ol, ul) li {
   margin-block: 0;
   padding-bottom: 0;
 }
-:is(main.rules section, .landing-rules) :is(ol, ul) li + li {
+:is(main.rules section) :is(ol, ul) li + li {
   margin-top: 0.6em;
 }
 /* A prose link reads as part of its sentence. */
@@ -3328,6 +3370,11 @@ main.rules {
 }
 .landing-main > :not(h1) {
   max-width: var(--measure);
+}
+/* The measure is in em, so small print would wrap at its own smaller size. It takes the prose's
+   width instead. */
+.landing-main small {
+  max-width: none;
 }
 .landing-main > p {
   font-size: 1.125em;

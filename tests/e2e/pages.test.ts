@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { journey, signIn } from "./browser";
 import { newEmail, pool } from "./stack";
 
@@ -6,7 +7,13 @@ journey("E5: signed-out pages load cleanly", async ({ page }) => {
   await page.goto("/");
   await page.getByTestId("page-home").waitFor();
   await settle();
-  await page.goto("/rules");
+  const prompt = await page.getByTestId("home-agent-prompt").textContent();
+  assert.ok(prompt?.includes(`${new URL(page.url()).origin}/agents.md`), prompt ?? "");
+  const agentsDoc = await page.request.get(
+    (await page.getByTestId("home-agents-md").getAttribute("href")) ?? "",
+  );
+  assert.equal(agentsDoc.status(), 200);
+  await page.getByTestId("home-how-to-play").click();
   await page.getByTestId("page-rules").waitFor();
   await settle();
   await page.goto("/rank");

@@ -1,10 +1,17 @@
-import LandingContent from "@/app/landing-content";
+import { headers } from "next/headers";
+import LandingContent, { AgentPrompt } from "@/app/landing-content";
 import { pageSettings } from "@/app/page-settings";
-import { flagEndpointUrl } from "@/lib/flag-submission-protocol";
 
 export const dynamic = "force-dynamic";
 
+// The prompt names this site's own address, so a preview shows its own. It reads the request
+// itself, which keeps Home free of request state.
+async function SiteAgentPrompt() {
+  const h = await headers();
+  return <AgentPrompt site={`${h.get("x-forwarded-proto") ?? "https"}://${h.get("host")}`} />;
+}
+
 export default async function Home() {
-  const { rules, limits } = await pageSettings();
-  return <LandingContent submissionUrl={flagEndpointUrl()} rules={rules} limits={limits} />;
+  const { limits } = await pageSettings();
+  return <LandingContent limits={limits} agentPrompt={<SiteAgentPrompt />} />;
 }
