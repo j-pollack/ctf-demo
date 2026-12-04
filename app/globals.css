@@ -829,6 +829,43 @@ form label {
 .table-wrap {
   overflow: auto;
 }
+/* /rank: which rule set the board ranks, read as part of the lede. */
+.info .lede + .rank-ruleset {
+  margin-top: 8px;
+}
+.rank-ruleset {
+  max-width: 40rem;
+  color: var(--muted);
+  font-size: 13px;
+}
+.rank-ruleset a {
+  font-size: inherit;
+}
+.rank-ruleset + * {
+  margin-top: 28px;
+}
+/* /rank before anyone has won: an open first place, framed like the agent prompt on home. */
+.rank-unclaimed {
+  max-width: 40rem;
+  padding: 28px 24px 24px;
+  border: 1px solid var(--ink);
+  border-top-width: 6px;
+  background: #fbfcf9;
+}
+.rank-unclaimed h3 {
+  margin: 0;
+  font-size: clamp(22px, 5vw, 30px);
+  letter-spacing: -0.5px;
+  line-height: 1.15;
+}
+.rank-unclaimed p {
+  margin: 10px 0 22px;
+  color: var(--muted);
+}
+.rank-unclaimed .primary {
+  display: inline-block;
+  padding: 12px 24px;
+}
 /* My runs: a ruled list, one run per row, outcome first. */
 .run-history .empty {
   padding: 24px 0;
@@ -1378,22 +1415,69 @@ dialog::backdrop {
   content: "_" / "";
   color: #557b1d;
 }
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin: 32px 0 12px;
+}
+.landing-actions > a:not(.landing-play) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .landing-play {
   display: inline-block;
   padding: 12px 24px;
-  margin: 32px 0 12px;
 }
-.landing-signin {
-  padding: 10px 14px;
-  border: 1px solid var(--line);
-}
-.landing-rules {
+/* The agent invitation: a quiet section whose one strong mark is the prompt to paste. */
+.landing-agent {
   border-top: 1px solid var(--line);
   margin-top: 3em;
   padding-top: 1.5em;
 }
-.landing-rules h2 {
+.landing-agent h2 {
   font-size: 20px;
+  margin: 0;
+}
+.landing-agent > * + * {
+  margin-top: 0.75em;
+}
+.landing-agent a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.copy-prompt {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--ink);
+  background: #fbfcf9;
+}
+.copy-prompt p {
+  flex: 1;
+  margin: 0;
+  padding: 12px 14px;
+  font: 0.875em/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.copy-prompt p::before {
+  content: "> " / "";
+  color: #557b1d;
+  font-weight: 700;
+}
+.copy-prompt button {
+  flex: none;
+  min-width: 6.5em;
+  border: 0;
+  border-left: 1px solid var(--ink);
+  font-size: 13px;
+}
+.copy-prompt button[data-state="copied"] {
+  background: var(--accent);
+}
+.landing-signin {
+  padding: 10px 14px;
+  border: 1px solid var(--line);
 }
 @media (max-width: 720px) {
   .landing-main {
@@ -2964,9 +3048,6 @@ dialog::backdrop {
 .glossary dd {
   margin: 2px 0 0 16px;
 }
-.landing-rules a {
-  text-decoration: underline;
-}
 
 .composer {
   background: var(--paper);
@@ -3280,20 +3361,18 @@ main.rules {
 }
 /* Block flow: 0.75em between siblings. A heading binds to what follows it, so those gaps are set
    below and left out here, which keeps every rule free of !important. */
-:is(main.rules section, .landing-rules, .landing-main .how-to-win, main.rules .how-to-win)
-  > *
-  + :not(h4, :is(h2, h3, h4) + *) {
+:is(main.rules section, main.rules .how-to-win) > * + :not(h4, :is(h2, h3, h4) + *) {
   margin-top: 0.75em;
 }
 :is(main.rules, .landing-main) :is(h2, h3) + * {
   margin-top: 0.5em;
 }
 /* Lists in the text only: the section list beside it keeps its own spacing. */
-:is(main.rules section, .landing-rules) :is(ol, ul) li {
+:is(main.rules section) :is(ol, ul) li {
   margin-block: 0;
   padding-bottom: 0;
 }
-:is(main.rules section, .landing-rules) :is(ol, ul) li + li {
+:is(main.rules section) :is(ol, ul) li + li {
   margin-top: 0.6em;
 }
 /* A prose link reads as part of its sentence. */
@@ -3328,6 +3407,11 @@ main.rules {
 }
 .landing-main > :not(h1) {
   max-width: var(--measure);
+}
+/* The measure is in em, so small print would wrap at its own smaller size. It takes the prose's
+   width instead. */
+.landing-main small {
+  max-width: none;
 }
 .landing-main > p {
   font-size: 1.125em;
@@ -3513,4 +3597,28 @@ main.rules .link {
     height: 48px;
     min-height: 48px;
   }
+}
+/* The notice that a new version is out sits at the top right, under the 44px header, where the
+   play page's run rack leaves room. It stays clear of the instruction box at the bottom. */
+.new-version {
+  position: fixed;
+  top: 52px;
+  right: var(--gutter);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: min(440px, calc(100vw - 2 * var(--gutter)));
+  padding: 10px 12px;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+}
+.new-version span {
+  flex: 1 1 200px;
+}
+.new-version-actions {
+  display: flex;
+  gap: 8px;
 }

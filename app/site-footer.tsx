@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { buildCommit } from "./build-commit";
 
 // A link that leaves the site opens a new tab, and says so to sighted and screen-reader users.
 function ExternalLink({ href, children }: { href: string; children: React.ReactNode }) {
@@ -11,19 +12,14 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
-function buildCommit() {
-  const sha = process.env.BUILD_COMMIT_SHA;
-  return sha && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
-}
-
 export default function SiteFooter() {
   const sha = buildCommit();
   return (
     <footer className="site-footer">
+      <Link href="/contact">Contact</Link>
       <ExternalLink href="https://www.jonathanpollack.net/writing/capture-the-flag/">
         © {new Date().getFullYear()} Jonathan Pollack
       </ExternalLink>
-      <Link href="/contact">Contact</Link>
       <ExternalLink href="https://github.com/j-pollack/ctf-demo">Source on GitHub</ExternalLink>
       {sha && (
         <span data-testid="site-version">

@@ -4,9 +4,9 @@ import SiteHeader from "@/app/site-header";
 import { usePageSettings } from "@/app/use-page-settings";
 
 // The game needs its settings before it can act on limits, so it waits for them under the header.
-export default function GameShell({ models }: { models: string[] }) {
+export default function GameShell() {
   const state = usePageSettings();
-  if (state.status === "ready") return <GameUI models={models} {...state.settings} />;
+  if (state.status === "ready") return <GameUI {...state.settings} />;
   return (
     <div className="app">
       <div className="workspace">

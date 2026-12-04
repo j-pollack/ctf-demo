@@ -348,8 +348,9 @@ await test("admin-set limits are read with defaults, validated, authorised and s
             0,
             "a page that could not read the settings never auto-continues",
           );
-          assert.deepEqual(props.rules, DEFAULT_GAME_RULES);
         }
+        // Home states no rule. The play layout falls back to the defaults.
+        assert.deepEqual(layout.rules, DEFAULT_GAME_RULES);
         const events = logged.flatMap((line) => {
           try {
             return [JSON.parse(line).event];
