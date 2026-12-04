@@ -95,7 +95,13 @@ function synthetic(stage: Stage, stack: Stack): Record<string, string> {
     E2E_MAIL_FILE: MAIL_FILE,
     E2E_SANDBOX_DIR: SANDBOX_DIR,
   };
-  if (stage === "build") return { ...app, DATABASE_URL_UNPOOLED: UNREACHABLE_DATABASE };
+  // A commit id of the build's own, which the version notice compares with the served one.
+  if (stage === "build")
+    return {
+      ...app,
+      DATABASE_URL_UNPOOLED: UNREACHABLE_DATABASE,
+      VERCEL_GIT_COMMIT_SHA: "e2e0".repeat(10),
+    };
   if (stage === "migrate") return { ...database, ...app };
   if (stage === "test")
     return {

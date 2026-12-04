@@ -76,6 +76,10 @@ test("E1: the server, migration and tests reach only the loopback database", () 
   assert.equal(build.DATABASE_URL_UNPOOLED, "postgresql://unavailable:unavailable@127.0.0.1:1/ctf");
 });
 
+test("the build has a synthetic commit id, so a page can tell a new version from its own", () => {
+  assert.match(env("build").VERCEL_GIT_COMMIT_SHA ?? "", /^[0-9a-f]{40}$/);
+});
+
 test("E1: only the server loads the preload, and the auth origin is the browser's origin", () => {
   assert.match(
     env("server").NODE_OPTIONS ?? "",

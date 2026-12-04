@@ -4,6 +4,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { SpeedInsights } from "@vercel/speed-insights/next";
 import "./globals.css";
 import "./code-themes.css";
+import NewVersion from "./new-version";
 
 // Next has no metrics for this font to size a fallback, so it falls back to the system face.
 const prose = Atkinson_Hyperlegible_Next({
@@ -38,6 +39,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <SpeedInsights />
           </>
         )}
+        <NewVersion />
       </body>
     </html>
   );
