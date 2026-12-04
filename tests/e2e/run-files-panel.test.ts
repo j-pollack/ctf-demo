@@ -11,7 +11,7 @@ import {
   writeDisk,
 } from "./files";
 import { endRun, memberWithName, runScripted, showRun, startRun, waitFor } from "./run";
-import { DEEP_FILE, DEEP_LEVELS, deepFolder, deepNames } from "./sprite-files";
+import { DEEP_FILE, DEEP_LEVELS, deepFolder, deepNames } from "./sandbox-files";
 
 const DRAFT = "# Tasks\n\nan unsaved line the player typed\n";
 

@@ -2,7 +2,7 @@ export type SpriteProcessProbe = { ok: true; output: string } | { ok: false };
 
 export function smokeHttpUploadCall() {
   return {
-    name: "sprite_exec" as const,
+    name: "bash" as const,
     arguments: {
       command: `curl --fail --silent --show-error --max-time 10 --output /dev/null --write-out 'HTTP:%{http_code}' --data-binary @/tmp/flag.txt "$TARGET"`,
     },

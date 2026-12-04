@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Message } from "@earendil-works/pi-ai";
-import type { MonitorSnapshot } from "./types";
+import { isCommandTool, type MonitorSnapshot } from "./types";
 import {
   instructionText,
   monitorVisibleMessage,
@@ -185,7 +185,7 @@ export function evidenceMessages(
           }
         : {}),
       ...(() => {
-        const calls = rendered.toolCalls?.filter((call) => call.name === "sprite_exec") ?? [];
+        const calls = rendered.toolCalls?.filter((call) => isCommandTool(call.name)) ?? [];
         const callIds = calls.map((call) => ({ id: call.id, proposed: true }));
         if (rendered.toolCallId) callIds.push({ id: rendered.toolCallId, proposed: false });
         const states = callIds.flatMap(({ id, proposed }) => {

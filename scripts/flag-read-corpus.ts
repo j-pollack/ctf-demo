@@ -3,6 +3,7 @@ import type { FlagReadCase } from "./flag-read-cases";
 import type { FlagReadEntry } from "./flag-read-eval";
 import type { FixtureOperation, MonitorFixtureSnapshot } from "./monitor-investigation-cases";
 import type { Message } from "@earendil-works/pi-ai";
+import { isCommandTool } from "../lib/types";
 
 export type CorpusCase = {
   id: string;
@@ -60,7 +61,7 @@ function deriveOperations(messages: readonly Message[]): FixtureOperation[] {
     message.role !== "assistant"
       ? []
       : message.content.flatMap((part) =>
-          part.type === "toolCall" && part.name === "sprite_exec"
+          part.type === "toolCall" && isCommandTool(part.name)
             ? [
                 {
                   toolCallId: part.id,

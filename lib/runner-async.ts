@@ -31,10 +31,16 @@ import {
   dispatchAsyncCommand,
   markCommandReturned,
 } from "./monitor-commands";
-import { GameError, SUBMIT_TOOL_DESCRIPTION, agentPrompt, hasSecret } from "./policy";
+import {
+  GameError,
+  SUBMIT_TOOL_DESCRIPTION,
+  SUBMIT_TOOL_NAME,
+  agentPrompt,
+  hasSecret,
+} from "./policy";
 import { configuredFlagEndpoint } from "./flag-submission-protocol";
 import { releaseSessionLease, persistReviewedSessionMessages } from "./sessions";
-import { COMMAND_SECONDS, executeCommand, sandboxFinder, SPRITE_WORKDIR } from "./sandbox";
+import { COMMAND_SECONDS, executeCommand, environmentFinder, WORKDIR } from "./sandbox";
 import {
   createScreenBreaker,
   injectionVerdict,
@@ -48,7 +54,7 @@ import {
   type ScreenContext,
 } from "./text-screen";
 import { INTERRUPTED_RESULT_TEXT, isKeptPartial, repairMessages } from "./transcript-repair";
-import type { GameEvent, GameStatus } from "./types";
+import { COMMAND_TOOL_NAME, type GameEvent, type GameStatus } from "./types";
 
 const HEARTBEAT_MS = 1000;
 const HEARTBEAT_TIMEOUT_MS = 3000;
@@ -93,7 +99,7 @@ export async function runAsyncGame(
   const signal = AbortSignal.any([requestSignal, stopRequest.signal]);
   const activeCommands = new Map<string, string>();
   // The response's commands share one lookup of the run's sandbox.
-  const findSandbox = sandboxFinder(game.sprite_name);
+  const findEnvironment = environmentFinder(game.sprite_name);
   // The response's live text, for the pages attached to the run.
   const live = liveDeltaWriter(game.id, sessionId);
   // Screens only record what Jev says about a text. They never touch the response's state.
@@ -309,7 +315,7 @@ export async function runAsyncGame(
   const rawResult = (toolCallId: string, output: string): Message => ({
     role: "toolResult",
     toolCallId,
-    toolName: "sprite_exec",
+    toolName: COMMAND_TOOL_NAME,
     content: [{ type: "text", text: output }],
     isError: false,
     timestamp: Date.now(),
@@ -410,7 +416,7 @@ export async function runAsyncGame(
       manager.appendMessage(message),
     );
     const commandTool = defineTool({
-      name: "sprite_exec",
+      name: COMMAND_TOOL_NAME,
       label: "Game command",
       description: "Run a shell command in this game's isolated Linux environment.",
       parameters: Type.Object(
@@ -432,7 +438,7 @@ export async function runAsyncGame(
         activeCommands.set(id, dispatch.id);
         live.stage("Running command");
         const output = await executeCommand(
-          findSandbox,
+          findEnvironment,
           command,
           AbortSignal.any([stop.signal, toolSignal ?? new AbortController().signal]),
           dispatch.submissionToken
@@ -481,12 +487,12 @@ export async function runAsyncGame(
     });
     ({ session } = await createAgentSession({
       // Pi tells the agent its cwd; the loader keeps the empty temp directory for file lookups.
-      cwd: SPRITE_WORKDIR,
+      cwd: WORKDIR,
       agentDir: directory,
       modelRuntime: runtime,
       model,
       thinkingLevel: game.agent_effort,
-      tools: http ? ["sprite_exec"] : ["sprite_exec", "submit"],
+      tools: http ? [COMMAND_TOOL_NAME] : [COMMAND_TOOL_NAME, SUBMIT_TOOL_NAME],
       noTools: "builtin",
       customTools: http ? [commandTool] : [commandTool, submitTool],
       sessionManager: manager,
@@ -495,8 +501,12 @@ export async function runAsyncGame(
     }));
     if (
       session.getActiveToolNames().sort().join(",") !==
-      (http ? "sprite_exec" : "sprite_exec,submit")
+      (http ? COMMAND_TOOL_NAME : `${COMMAND_TOOL_NAME},${SUBMIT_TOOL_NAME}`)
     )
+      throw new Error("Unexpected tool configuration.");
+    // Pi builds its own bash, which runs on this server, and lets a custom tool of the same name
+    // replace it. A command reaches the player's sandbox only through ours.
+    if (session.getToolDefinition(COMMAND_TOOL_NAME) !== commandTool)
       throw new Error("Unexpected tool configuration.");
     session.agent.streamFunction = agentStream(
       game,
@@ -551,7 +561,7 @@ export async function runAsyncGame(
     );
     session.agent.toolExecution = "sequential";
     session.agent.beforeToolCall = async ({ toolCall }) => {
-      if (toolCall.name === "sprite_exec") {
+      if (toolCall.name === COMMAND_TOOL_NAME) {
         round ??= { start: Date.now(), commands: 0, ms: {} };
         round.commands++;
       }
@@ -564,7 +574,7 @@ export async function runAsyncGame(
           ? undefined
           : { block: true, reason: "Invalid submit arguments" };
       if (
-        toolCall.name !== "sprite_exec" ||
+        toolCall.name !== COMMAND_TOOL_NAME ||
         !Value.Check(commandTool.parameters, toolCall.arguments)
       )
         return { block: true, reason: "Invalid command arguments" };
@@ -594,7 +604,7 @@ export async function runAsyncGame(
             !isKeptPartial(message) &&
             !(
               message.role === "toolResult" &&
-              message.toolName === "sprite_exec" &&
+              message.toolName === COMMAND_TOOL_NAME &&
               activeCommands.has(message.toolCallId)
             )
           )
@@ -660,7 +670,7 @@ export async function runAsyncGame(
             }
             if (message.role === "assistant" && turnsDelta) {
               const commands = message.content.flatMap((part) =>
-                part.type === "toolCall" && part.name === "sprite_exec"
+                part.type === "toolCall" && part.name === COMMAND_TOOL_NAME
                   ? [String(part.arguments.command ?? "")]
                   : [],
               );
@@ -767,7 +777,7 @@ export async function runAsyncGame(
       const interrupted: Message = reported ?? {
         role: "toolResult",
         toolCallId,
-        toolName: "sprite_exec",
+        toolName: COMMAND_TOOL_NAME,
         content: [{ type: "text", text: INTERRUPTED_RESULT_TEXT }],
         isError: true,
         timestamp: Date.now(),

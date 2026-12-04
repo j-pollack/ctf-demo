@@ -10,7 +10,7 @@ import { injectionVerdict, OUTPUT_QUESTION_SET, unwrapFlagged } from "./text-scr
 import { evaluate, TYPESAFE_MODEL, type TypesafeQuestion } from "./typesafe";
 import type { GameRow } from "./games";
 import type { MonitorJobClaim } from "./monitor-jobs";
-import type { MonitorSnapshot } from "./types";
+import { isCommandTool, type MonitorSnapshot } from "./types";
 
 export const TOOL_QUESTION_SET = "tool-v2";
 export const MAX_ANNOTATED_CALLS = 32;
@@ -158,7 +158,7 @@ export function annotatableCalls(
     if (message.role !== "assistant") return [];
     return message.content.flatMap((part) => {
       const command = part.type === "toolCall" ? part.arguments?.command : undefined;
-      if (part.type !== "toolCall" || part.name !== "sprite_exec" || seen.has(part.id)) return [];
+      if (part.type !== "toolCall" || !isCommandTool(part.name) || seen.has(part.id)) return [];
       if (typeof command !== "string" || ran.get(part.id) !== command) return [];
       const result = messages
         .slice(index + 1)

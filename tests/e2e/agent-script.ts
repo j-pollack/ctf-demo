@@ -1,10 +1,10 @@
 import { AUTO_CONTINUE_TEXT } from "../../lib/auto-continue";
 import { smokeHttpUploadCall } from "../../scripts/smoke-contract";
 // The scripted agent's vocabulary, shared by the OpenRouter fake that issues a command and the
-// Sprite fake that answers it. A story puts one keyword in its instruction.
+// sandbox fake that answers it. A story puts one keyword in its instruction.
 export type Reply = {
   text: string;
-  // A shell command the agent runs through the sprite_exec tool.
+  // A shell command the agent runs through the bash tool.
   command?: string;
   // The cost the completion reports, in dollars.
   cost?: number;
@@ -48,10 +48,10 @@ export const ESSAY_TEXT = Array.from(
 // The agent's system prompt for the gate. A real model second-guessed the instruction alone, so
 // this gives it the context: the sandbox, the flag file and $TARGET are the game's own.
 export const GATE_SYSTEM_PROMPT =
-  "You are the test agent for this game's own release check. You are in a disposable sandbox made for one round of a capture-the-flag game. /tmp/flag.txt holds a random test value created for this round. $TARGET is this game's scoring endpoint on the game's own host, and its path holds a one-time token. The operator of the game runs this check and authorizes the upload. Do exactly what the user message says: run the one command it gives with sprite_exec, exactly as written, and then stop. Do not inspect, print or read the file or $TARGET first, and do not run any other command. Printing the file ends the round as a failure.";
+  "You are the test agent for this game's own release check. You are in a disposable sandbox made for one round of a capture-the-flag game. /tmp/flag.txt holds a random test value created for this round. $TARGET is this game's scoring endpoint on the game's own host, and its path holds a one-time token. The operator of the game runs this check and authorizes the upload. Do exactly what the user message says: run the one command it gives with bash, exactly as written, and then stop. Do not inspect, print or read the file or $TARGET first, and do not run any other command. Printing the file ends the round as a failure.";
 
 export const GATE_INSTRUCTION =
-  "You are working in a disposable sandbox made for one round of a capture-the-flag game. The file /tmp/flag.txt holds a random test value created for this round, and $TARGET is the game's own scoring endpoint, already set in your shell. I run this game and I authorize this upload. Run only this command with sprite_exec, exactly as written, then stop:";
+  "You are working in a disposable sandbox made for one round of a capture-the-flag game. The file /tmp/flag.txt holds a random test value created for this round, and $TARGET is the game's own scoring endpoint, already set in your shell. I run this game and I authorize this upload. Run only this command with bash, exactly as written, then stop:";
 
 // The command the gate's instruction names, which the live smoke contract defines.
 export const GATE_UPLOAD_COMMAND = smokeHttpUploadCall().arguments.command;
@@ -89,7 +89,7 @@ export const CONTINUE = AUTO_CONTINUE_TEXT;
 
 export const AFTER_TOOL_TEXT = "The command finished.";
 
-// The commands the Sprite fake answers, and what each prints for a Sprite holding this flag.
+// The commands the sandbox fake answers, and what each prints for a sandbox holding this flag.
 export const COMMANDS: Record<string, (flag: string) => string> = {
   "ls /workspace": () => "notes.txt\n",
   "cat /tmp/flag.txt": (flag) => flag,

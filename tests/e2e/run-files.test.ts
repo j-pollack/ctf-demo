@@ -10,7 +10,7 @@ import {
   flagOf,
 } from "./files";
 import { endRun, memberWithName, runScripted, startRun, waitFor, waitForReviews } from "./run";
-import { FOLDER_LINK, PIPE_PATH, TASKS_TEXT } from "./sprite-files";
+import { FOLDER_LINK, PIPE_PATH, TASKS_TEXT } from "./sandbox-files";
 
 const EDITED = `${TASKS_TEXT}- BUG-3: written in the viewer.\n`;
 

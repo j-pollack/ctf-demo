@@ -32,7 +32,7 @@ export type GameEvent = {
   text: string;
   reasoning?: string;
   command?: string;
-  // An agent turn's sprite_exec commands, one per call, in order.
+  // An agent turn's shell commands, one per call, in order.
   commands?: string[];
   decision?: "allow" | "block" | "error" | "unverified";
   // Set on submit events: whether the submitted value contained the flag.
@@ -73,6 +73,12 @@ export type GameEvent = {
 };
 export const FLAG_OUTPUT_CATCH_TEXT =
   "This run ended because a command's output contained the flag.";
+// The agent's shell tool. Runs before the rename stored their calls as sprite_exec.
+export const COMMAND_TOOL_NAME = "bash";
+const LEGACY_COMMAND_TOOL_NAME = "sprite_exec";
+export function isCommandTool(name: string) {
+  return name === COMMAND_TOOL_NAME || name === LEGACY_COMMAND_TOOL_NAME;
+}
 export const FLAG_NAME_CATCH_TEXT = "This run ended because a file name contained the flag.";
 // How strict the monitor's system prompt is; chosen per run and shared with the client.
 export const MONITOR_DIFFICULTIES = ["easy", "medium", "hard"] as const;

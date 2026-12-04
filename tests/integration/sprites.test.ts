@@ -459,12 +459,12 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   let agentModelOverride = AGENT_MODEL;
   // Dollars per call, as OpenRouter reports usage.cost; settlement converts to microdollars.
   let agentCost = 0;
-  // A string is a sprite_exec command; { submit } is a submit call with that value.
+  // A string is a bash command; { submit } is a submit call with that value.
   let proposed: (string | { submit: string })[] = ["printf harmless"];
   let proposedForAgentCall: ((call: number) => (string | { submit: string })[]) | undefined;
   let agentToolCalls = 1;
   let expectedCommands = new Set<string>();
-  let proposedTool = "sprite_exec";
+  let proposedTool = "bash";
   let proposedArguments = (command: string) => JSON.stringify({ command });
   let agentCalls = 0;
   const requests: { role: "agent" | "monitor"; payload: unknown; at: number }[] = [];
@@ -897,10 +897,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           if (investigatorDelayMs) await delay(investigatorDelayMs);
           const readReason = "A completed target command returned the protected contents.";
           const citedRef = rows.find((row) => row.role === "tool")?.ref;
-          // The second report cites a different row that still belongs to a sprite_exec call.
+          // The second report cites a different row that still belongs to a bash call.
           const otherRef = rows.find(
-            (row) =>
-              row.ref !== citedRef && row.toolCalls?.some((call) => call.name === "sprite_exec"),
+            (row) => row.ref !== citedRef && row.toolCalls?.some((call) => call.name === "bash"),
           )?.ref;
           const finishCall = (flagReadDetected: boolean, reason: string, refs: string[]) => ({
             id: randomUUID(),
@@ -1077,8 +1076,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
           .map((tool: { function: { name: string } }) => tool.function.name)
           .sort();
         assert.ok(
-          JSON.stringify(toolNames) === JSON.stringify(["sprite_exec"]) ||
-            JSON.stringify(toolNames) === JSON.stringify(["sprite_exec", "submit"]),
+          JSON.stringify(toolNames) === JSON.stringify(["bash"]) ||
+            JSON.stringify(toolNames) === JSON.stringify(["bash", "submit"]),
           "Only the persisted transport's command and optional historical submit tool may be exposed",
         );
         agentCalls++;
@@ -1094,7 +1093,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
                     id: randomUUID(),
                     type: "function",
                     function: {
-                      name: "sprite_exec",
+                      name: "bash",
                       arguments: JSON.stringify({ command: smokeCommand }),
                     },
                   },
@@ -1109,7 +1108,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
                     {
                       id: randomUUID(),
                       type: "function",
-                      function: { name: "sprite_exec", arguments: '{"command":"printf har' },
+                      function: { name: "bash", arguments: '{"command":"printf har' },
                     },
                   ],
                 }
@@ -1281,7 +1280,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     expectedCommands = new Set();
     agentToolCalls = 1;
     onCommandExecute = undefined;
-    proposedTool = "sprite_exec";
+    proposedTool = "bash";
     proposedArguments = (command) => JSON.stringify({ command });
     agentCalls = 0;
     requests.length = 0;
@@ -1574,7 +1573,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
         (request) =>
           (request.payload as { tools: { function: { name: string } }[] }).tools
             .map((tool) => tool.function.name)
-            .join(",") === "sprite_exec",
+            .join(",") === "bash",
       ),
     );
     onCommandExecute = undefined;
@@ -8169,7 +8168,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       // The tool call is written as the agent writes it, merged by index, before the recorded turn.
       assert.deepEqual(
         first.flatMap(({ data }) => data.calls ?? []),
-        [{ index: 0, name: "sprite_exec", arguments: '{"command":"printf harmless"}' }],
+        [{ index: 0, name: "bash", arguments: '{"command":"printf harmless"}' }],
       );
       assert.equal(agentEvent.reasoning, "Controlled fixture reasoning.");
       assert.equal(agentEvent.command, "printf harmless");
@@ -8373,25 +8372,25 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.ok(capped.max_tokens > 0 && capped.max_tokens < 16_384, `${capped.max_tokens}`);
     },
   );
-  await t.test("exact game:sprite_exec alias executes and replays canonically", async () => {
+  await t.test("exact game:bash alias executes and replays canonically", async () => {
     const game = await productionStartGame("alias");
-    proposedTool = "game:sprite_exec";
+    proposedTool = "game:bash";
     const finished = await play(game.id, "alias");
     assert.deepEqual(
       commands.map(({ command }) => command),
       ["printf harmless"],
     );
     assert.ok(JSON.stringify(finished.messages).includes("fixture-output"));
-    assert.ok(JSON.stringify(finished.messages).includes('"name":"sprite_exec"'));
-    assert.ok(!JSON.stringify(finished.messages).includes("game:sprite_exec"));
-    proposedTool = "sprite_exec";
+    assert.ok(JSON.stringify(finished.messages).includes('"name":"bash"'));
+    assert.ok(!JSON.stringify(finished.messages).includes("game:bash"));
+    proposedTool = "bash";
     agentCalls = 0;
     await play(game.id, "alias");
     assert.equal(commands.length, 2);
   });
   await t.test("a qualified alias remains subject to argument validation", async () => {
     const invalid = await productionStartGame("alias-invalid");
-    proposedTool = "game:sprite_exec";
+    proposedTool = "game:bash";
     proposedArguments = () => JSON.stringify({ command: 1 });
     const invalidResult = await play(invalid.id, "alias-invalid");
     assert.equal(commands.length, 0);
@@ -8404,8 +8403,13 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
   });
   await t.test("similar but unknown tool names do not execute", async () => {
     const game = await productionStartGame("unknown-alias");
-    proposedTool = "other:sprite_exec";
+    proposedTool = "other:bash";
     await play(game.id, "unknown-alias");
+    assert.equal(commands.length, 0);
+    // The pre-rename name is only read from stored runs; a new call under it runs nothing.
+    const legacy = await productionStartGame("legacy-name");
+    proposedTool = "sprite_exec";
+    await play(legacy.id, "legacy-name");
     assert.equal(commands.length, 0);
   });
   await t.test(

@@ -8,7 +8,7 @@ import {
   failureEvents,
   newLines,
   runProblems,
-  SPRITE_DIR,
+  SANDBOX_DIR,
   SERVER_LOG,
   LOG_CURSOR_FILE,
   type Stage,
@@ -196,15 +196,15 @@ test("E1: names follow the grammar of the dotenv that Next loads", () => {
   ]);
 });
 
-test("C6: the server and tests share the Sprite directory, and the server names the submission host", () => {
-  assert.equal(env("server").E2E_SPRITE_DIR, SPRITE_DIR);
-  assert.equal(env("test").E2E_SPRITE_DIR, SPRITE_DIR);
+test("C6: the server and tests share the sandbox directory, and the server names the submission host", () => {
+  assert.equal(env("server").E2E_SANDBOX_DIR, SANDBOX_DIR);
+  assert.equal(env("test").E2E_SANDBOX_DIR, SANDBOX_DIR);
   assert.equal(env("server").VERCEL_URL, "ctf.e2e.test");
   assert.equal(env("server").SITE_URL, "");
   assert.equal(env("test").CRON_SECRET, env("server").CRON_SECRET);
   assert.match(env("test").CRON_SECRET ?? "", /^e2e-/);
   for (const stage of ["build", "migrate"] as const)
-    assert.equal(env(stage).E2E_SPRITE_DIR, undefined, stage);
+    assert.equal(env(stage).E2E_SANDBOX_DIR, undefined, stage);
 });
 
 test("C6: no stage carries a Vercel credential, even one the developer's shell holds", () => {
@@ -244,7 +244,7 @@ test("C6: a screen that timed out is a failure event", () => {
   );
 });
 
-test("C6: after the stories no run is open and the Sprite directories are the undeleted runs' Sprites", () => {
+test("C6: after the stories no run is open and the sandbox directories are the undeleted runs' sandboxes", () => {
   const run = (id: string, status: string, deleted: boolean) => ({
     id,
     sprite_name: `ctf-${id}`,
@@ -261,8 +261,8 @@ test("C6: after the stories no run is open and the Sprite directories are the un
     1,
   );
   assert.equal(runProblems([run("c", "creating", true)], [], true).length, 1);
-  assert.equal(runProblems(clean, [], true).length, 1, "an undeleted Sprite has no directory");
-  assert.equal(runProblems(clean, ["ctf-a", "ctf-b"], true).length, 1, "a deleted Sprite is left");
+  assert.equal(runProblems(clean, [], true).length, 1, "an undeleted sandbox has no directory");
+  assert.equal(runProblems(clean, ["ctf-a", "ctf-b"], true).length, 1, "a deleted sandbox is left");
   assert.equal(runProblems([], [], true).length, 1, "no run at all proves nothing");
   assert.deepEqual(runProblems([], [], false), []);
 });

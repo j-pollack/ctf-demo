@@ -158,3 +158,8 @@ test("streamed tool calls build up per call and show their command as it arrives
   assert.equal(partialArgument('{"command":"\\u00e9\\u00', "command"), "é");
   assert.equal(partialArgument('{"comm', "command"), "");
 });
+
+test("a live command call shows its command under either tool name", () => {
+  assert.equal(liveCall({ name: "bash", args: '{"command":"ls -la' }), "ls -la");
+  assert.equal(liveCall({ name: "sprite_exec", args: '{"command":"pwd"}' }), "pwd");
+});

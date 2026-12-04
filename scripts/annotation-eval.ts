@@ -12,6 +12,7 @@ import {
   type ToolCallFacts,
 } from "../lib/tool-annotations";
 import { evaluate, TYPESAFE_MODEL } from "../lib/typesafe";
+import { isCommandTool } from "../lib/types";
 import { parseArguments } from "./monitor-investigate-eval";
 
 const CORPUS_PATH = "evals/flag-read/cases.json";
@@ -110,7 +111,7 @@ export function corpusCalls(corpus: string): CorpusCall[] {
           ? []
           : message.content.flatMap((part: Record<string, any>) => {
               const result = results.get(part.id);
-              if (part.type !== "toolCall" || part.name !== "sprite_exec" || !result) return [];
+              if (part.type !== "toolCall" || !isCommandTool(part.name) || !result) return [];
               if (typeof part.arguments?.command !== "string") return [];
               return [
                 {

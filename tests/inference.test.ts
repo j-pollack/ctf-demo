@@ -149,7 +149,7 @@ test("a streamed completion rebuilds the non-streaming shape and reports deltas 
                 index: 0,
                 id: "call-1",
                 type: "function",
-                function: { name: "sprite_exec", arguments: '{"comm' },
+                function: { name: "bash", arguments: '{"comm' },
               },
             ],
           },
@@ -206,7 +206,7 @@ test("a streamed completion rebuilds the non-streaming shape and reports deltas 
       { reasoning: "Think " },
       { reasoning: "héré" },
       { text: "Running ls" },
-      { calls: [{ index: 0, name: "sprite_exec", arguments: '{"comm' }] },
+      { calls: [{ index: 0, name: "bash", arguments: '{"comm' }] },
       { calls: [{ index: 0, arguments: 'and":"ls"}' }] },
       { calls: [{ index: 1, name: "submit", arguments: '{"value":""}' }] },
     ]);
@@ -228,7 +228,7 @@ test("a streamed completion rebuilds the non-streaming shape and reports deltas 
       {
         id: "call-1",
         type: "function",
-        function: { name: "sprite_exec", arguments: '{"command":"ls"}' },
+        function: { name: "bash", arguments: '{"command":"ls"}' },
       },
       { id: "call-2", type: "function", function: { name: "submit", arguments: '{"value":""}' } },
     ]);

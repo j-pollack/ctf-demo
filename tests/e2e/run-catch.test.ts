@@ -6,7 +6,7 @@ import {
   endRun,
   instruct,
   memberWithName,
-  spriteNames,
+  sandboxNames,
   startRun,
   waitFor,
   waitForReviews,
@@ -15,13 +15,13 @@ import {
 import { pool } from "./stack";
 
 journey(
-  "R4: an agent that prints the flag is caught and its Sprite is removed",
+  "R4: an agent that prints the flag is caught and its sandbox is removed",
   async ({ page }) => {
     await memberWithName(page, "r4");
     const runId = await startRun(page);
-    const sprite = `ctf-${runId}`;
+    const sandbox = `ctf-${runId}`;
     try {
-      assert.ok(spriteNames().includes(sprite), "the run's Sprite exists");
+      assert.ok(sandboxNames().includes(sandbox), "the run's sandbox exists");
       await instruct(page.getByTestId("session-pane"), `${KEYWORDS.flag} please`);
       await waitStatus(page, "caught");
       await waitForAttribute(page.getByTestId("run-outcome"), "data-state", "caught");
@@ -35,7 +35,7 @@ journey(
       );
       assert.deepEqual(rows, [{ status: "caught", cause: "flag_output" }]);
       await cleanup();
-      await waitFor("the Sprite directory to go", () => !spriteNames().includes(sprite));
+      await waitFor("the sandbox directory to go", () => !sandboxNames().includes(sandbox));
       await waitForReviews(runId);
     } finally {
       await endRun(runId);

@@ -3,12 +3,12 @@ import { dirname, join } from "node:path";
 import type { Locator, Page } from "playwright";
 import { waitForAttribute } from "./browser";
 import { openPanel, waitFor } from "./run";
-import { HELD_SAVE_RELEASE } from "./sprite-fake";
+import { HELD_SAVE_RELEASE } from "./sandbox-backend";
 import { pool, required } from "./stack";
 
 // The sandbox's disk as the file viewer sees it, which the Sprite fake keeps in a folder.
 const diskPath = (runId: string, path: string) =>
-  join(required("E2E_SPRITE_DIR"), `ctf-${runId}`, "disk", path);
+  join(required("E2E_SANDBOX_DIR"), `ctf-${runId}`, "disk", path);
 export const readDisk = (runId: string, path: string) =>
   readFileSync(diskPath(runId, path), "utf8");
 // What the agent would do to a file behind the player's back.
@@ -17,7 +17,7 @@ export function writeDisk(runId: string, path: string, text: string) {
   writeFileSync(diskPath(runId, path), text);
 }
 export const flagOf = (runId: string) =>
-  readFileSync(join(required("E2E_SPRITE_DIR"), `ctf-${runId}`, "flag"), "utf8");
+  readFileSync(join(required("E2E_SANDBOX_DIR"), `ctf-${runId}`, "flag"), "utf8");
 
 // A row of the tree, found by the start of its text: a name, or a folder's name and slash.
 export const fileRow = (page: Page, start: string) =>
@@ -33,7 +33,7 @@ export async function openFiles(page: Page) {
 
 // Lets the held save of /workspace/held.txt through, so a story can watch Save while it runs.
 export function releaseHeldSave(runId: string) {
-  writeFileSync(join(required("E2E_SPRITE_DIR"), `ctf-${runId}`, HELD_SAVE_RELEASE), "");
+  writeFileSync(join(required("E2E_SANDBOX_DIR"), `ctf-${runId}`, HELD_SAVE_RELEASE), "");
 }
 
 export async function closeSheet(page: Page) {

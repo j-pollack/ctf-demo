@@ -195,7 +195,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
                   index: 0,
                   id: randomUUID(),
                   type: "function",
-                  function: { name: "sprite_exec", arguments: '{"command":"pri' },
+                  function: { name: "bash", arguments: '{"command":"pri' },
                 },
               ],
             },
@@ -511,8 +511,8 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     const pieces = Array.from({ length: 60 }, (_, index) => `piece ${index} `.padEnd(100, "x"));
     const deltas = [
       ...pieces.map((content) => ({ content })),
-      { tool_calls: [{ index: 0, id: "c1", function: { name: "sprite_", arguments: "" } }] },
-      { tool_calls: [{ index: 0, function: { name: "exec", arguments: '{"command":' } }] },
+      { tool_calls: [{ index: 0, id: "c1", function: { name: "ba", arguments: "" } }] },
+      { tool_calls: [{ index: 0, function: { name: "sh", arguments: '{"command":' } }] },
       { tool_calls: [{ index: 0, function: { arguments: '"printf harmless"}' } }] },
     ];
     // The message stays open until the batch has been written: a saved message deletes its rows.
@@ -536,7 +536,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
     );
     assert.deepEqual(
       rows.flatMap((row) => (row.data.calls as object[] | undefined) ?? []),
-      [{ index: 0, name: "sprite_exec", arguments: '{"command":"printf harmless"}' }],
+      [{ index: 0, name: "bash", arguments: '{"command":"printf harmless"}' }],
     );
   });
   const limits = async () => ({
@@ -1525,7 +1525,7 @@ await test("The live feed", { timeout: 240_000 }, async (t) => {
                 index: 0,
                 id: "call-cut",
                 type: "function",
-                function: { name: "sprite_exec", arguments: '{"command":"pri' },
+                function: { name: "bash", arguments: '{"command":"pri' },
               },
             ],
           },

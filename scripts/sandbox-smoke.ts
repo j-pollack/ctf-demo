@@ -1,7 +1,7 @@
 // The real-service contract check for the Vercel Sandbox adapter (S-C9 of
 // docs/plans/vercel-sandbox.md). It calls lib/sandbox.ts against real sandboxes and needs no
 // database. Opt-in and paid: run it with a Vercel OIDC token, for example from `vercel env pull`.
-//   node --env-file=<file with VERCEL_OIDC_TOKEN> --import tsx scripts/sandbox-smoke.ts
+//   npm run smoke:sandbox, with a fresh VERCEL_OIDC_TOKEN in .env.local from `vercel env pull`.
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -30,6 +30,7 @@ import {
   SEED_BUGS,
   seedScoreAllCommand,
 } from "../lib/seed";
+import { CONTRACT } from "../tests/sandbox-contract";
 
 // A public HTTPS host the egress check can reach; nothing is sent to it but a GET.
 const SUBMISSION = "https://example.com/v1/end";
@@ -256,10 +257,6 @@ try {
     },
   );
 
-  await step("the inner timeout ends a long command with 124", async () => {
-    assert.match(await executeCommand(a, "sleep 30", undefined, undefined, 2), /\[exit 124\]$/);
-  });
-
   await step("file pane: folders list, odd names survive, and the flag is hidden", async () => {
     await executeCommand(
       a,
@@ -411,20 +408,20 @@ try {
     },
   );
 
-  await step("delete removes the sandbox, and a second delete succeeds", async () => {
-    await destroyEnvironment(b);
-    await destroyEnvironment(b);
-    created.splice(created.indexOf(b), 1);
-    await assert.rejects(executeCommand(b, "true"), /could not finish/);
-    assert.equal(await commandRunning(b, randomUUID(), 0), false);
-  });
+  await destroyEnvironment(b);
+  created.splice(created.indexOf(b), 1);
+  // The cases every provider must pass, which also run against the fake.
+  for (const { name, run } of CONTRACT)
+    await step(`contract: ${name}`, () => run({ settleMs: 2500 }));
   await step(
-    "a sandbox past its own lifetime deletes cleanly and reports nothing running",
+    "a sandbox past its own lifetime runs nothing, reports nothing running and deletes cleanly",
     async () => {
       const short = run("t");
       created.push(short);
       await createEnvironment(short, randomBytes(16).toString("hex"), undefined, 60_000);
       await sleep(75_000);
+      // The SDK does not bring an expired sandbox back for a command.
+      await assert.rejects(executeCommand(short, "cat /tmp/flag.txt"), /could not finish/);
       assert.equal(await commandRunning(short, randomUUID(), 0), false);
       await destroyEnvironment(short);
       created.splice(created.indexOf(short), 1);

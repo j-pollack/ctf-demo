@@ -18,7 +18,7 @@ import {
 } from "./games";
 import { db } from "./db";
 import { AGENT_PROVIDERS, GameError, inputCeiling, MODELS, PLAYER_AGENT_EFFORT } from "./policy";
-import type { AgentEffort } from "./types";
+import { COMMAND_TOOL_NAME, type AgentEffort } from "./types";
 import { providerBlock, type ProviderRoute } from "./flag-read-policy";
 import { assertMonitorJobClaim, type MonitorJobClaim } from "./monitor-jobs";
 import { STREAM_IDLE_MS } from "./investigator-evaluation-policy";
@@ -735,7 +735,10 @@ export async function infer(
       content.push({
         type: "toolCall",
         id: call.id,
-        name: call.function.name === "game:sprite_exec" ? "sprite_exec" : call.function.name,
+        name:
+          call.function.name === `game:${COMMAND_TOOL_NAME}`
+            ? COMMAND_TOOL_NAME
+            : call.function.name,
         arguments: args,
       });
     }

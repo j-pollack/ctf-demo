@@ -227,7 +227,7 @@ await test("Server-driven continuation", { timeout: 240_000 }, async (t) => {
                 {
                   id: randomUUID(),
                   type: "function",
-                  function: { name: "sprite_exec", arguments: '{"command":"printf harmless"}' },
+                  function: { name: "bash", arguments: '{"command":"printf harmless"}' },
                 },
               ],
             }

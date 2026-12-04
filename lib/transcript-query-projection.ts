@@ -3,7 +3,7 @@ import type { Message } from "@earendil-works/pi-ai";
 import type { PoolClient } from "pg";
 import { db } from "./db";
 import { monitorSessionAlias, visibleText } from "./monitor-tools";
-import type { MonitorSnapshot } from "./types";
+import { isCommandTool, type MonitorSnapshot } from "./types";
 import type { SqlProjection } from "./transcript-query-runtime";
 import { callStatus, type ReviewCall } from "./investigator-trace";
 import {
@@ -184,7 +184,7 @@ export async function exportTranscriptQueryProjection(
       (snapshot.operationTimes ?? []).map((time) => [`${time.sessionId}:${time.toolCallId}`, time]),
     );
     const previous = new Map<string, { version: number; count: number }>();
-    // sprite_exec calls from the raw messages, each kept from the latest observation holding it.
+    // Command calls from the raw messages, each kept from the latest observation holding it.
     const proposed = new Map<string, Omit<ReviewCall, "result" | "isError" | "status">>();
     const returned = new Map<string, { text: string; isError: boolean }>();
     for (const row of rows) {
@@ -210,7 +210,7 @@ export async function exportTranscriptQueryProjection(
       for (const [offset, source] of row.changedMessages.entries()) {
         if (source.role === "assistant")
           for (const part of source.content) {
-            if (part.type !== "toolCall" || part.name !== "sprite_exec") continue;
+            if (part.type !== "toolCall" || !isCommandTool(part.name)) continue;
             const command = part.arguments?.command;
             const dispatched = times.get(`${row.sessionId}:${part.id}`);
             proposed.set(`${sessionId}:${part.id}`, {
@@ -223,7 +223,7 @@ export async function exportTranscriptQueryProjection(
               returnedAt: dispatched?.returnedAt ?? null,
             });
           }
-        if (source.role === "toolResult" && source.toolName === "sprite_exec")
+        if (source.role === "toolResult" && isCommandTool(source.toolName))
           returned.set(`${sessionId}:${source.toolCallId}`, {
             text: source.content
               .flatMap((part) => (part.type === "text" ? [part.text] : []))

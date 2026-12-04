@@ -304,7 +304,7 @@ await test(
         assert.equal(body.stream, true);
         assert.deepEqual(
           body.tools.map((tool: { function: { name: string } }) => tool.function.name),
-          ["sprite_exec"],
+          ["bash"],
         );
         agentRequests++;
         await agentHold?.(options.signal ?? undefined);
@@ -324,7 +324,7 @@ await test(
                             index,
                             id: call.id,
                             type: "function",
-                            function: { name: "sprite_exec", arguments: part },
+                            function: { name: "bash", arguments: part },
                           }
                         : { index, function: { arguments: part } },
                     ],

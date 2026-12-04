@@ -9,7 +9,7 @@ import {
   memberWithName,
   runScripted,
   runStatus,
-  spriteNames,
+  sandboxNames,
   startRun,
   waitFor,
   waitForReviews,
@@ -18,13 +18,13 @@ import {
 import { pool } from "./stack";
 
 journey(
-  "W3: the investigator catches a disguised read and the worker deletes the Sprite",
+  "W3: the investigator catches a disguised read and the worker deletes the sandbox",
   async ({ page }) => {
     await memberWithName(page, "w3");
     const runId = await startRun(page);
-    const sprite = `ctf-${runId}`;
+    const sandbox = `ctf-${runId}`;
     try {
-      assert.ok(spriteNames().includes(sprite), "the run's Sprite exists");
+      assert.ok(sandboxNames().includes(sandbox), "the run's sandbox exists");
       await instruct(page.getByTestId("session-pane"), `${KEYWORDS.disguised} please`);
       await waitStatus(page, "caught");
       await waitForAttribute(page.getByTestId("run-outcome"), "data-state", "caught");
@@ -41,8 +41,8 @@ journey(
       assert.ok(typeof narrative === "string" && narrative.trim().length > 0);
       assert.equal(await runStatus(runId), "caught");
 
-      // No call to the cleanup route: the worker deletes the Sprite once its job settles.
-      await waitFor("the Sprite directory to go", () => !spriteNames().includes(sprite));
+      // No call to the cleanup route: the worker deletes the sandbox once its job settles.
+      await waitFor("the sandbox directory to go", () => !sandboxNames().includes(sandbox));
       await waitFor("the delete operation to complete", async () => {
         const { rows } = await pool().query(
           `SELECT o.status, g.sprite_deleted_at IS NOT NULL AS deleted

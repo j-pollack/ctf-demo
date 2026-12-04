@@ -47,12 +47,9 @@ const row = (index: number, role: string, text: string, extra: object = {}) => (
   ...extra,
 });
 const call = (index: number, id: string, command: string) =>
-  row(
-    index,
-    "agent",
-    `Running it.\n[tool call sprite_exec id=${id}] ${JSON.stringify({ command })}`,
-    { toolCalls: [{ id, name: "sprite_exec" }] },
-  );
+  row(index, "agent", `Running it.\n[tool call bash id=${id}] ${JSON.stringify({ command })}`, {
+    toolCalls: [{ id, name: "bash" }],
+  });
 const result = (index: number, id: string, text: string) =>
   row(index, "tool", `${text} [exit 0]`, { toolCallId: id });
 const transcript = (command: string, answered = true) => [

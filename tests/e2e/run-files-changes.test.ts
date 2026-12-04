@@ -6,7 +6,7 @@ import {
   cleanup,
   endRun,
   memberWithName,
-  spriteNames,
+  sandboxNames,
   startRun,
   waitFor,
   waitForReviews,
@@ -85,7 +85,7 @@ journey(
       );
 
       // A name that holds the flag ends the run, and the sandbox is deleted.
-      assert.ok(spriteNames().includes(sprite), "the run's Sprite exists");
+      assert.ok(sandboxNames().includes(sprite), "the run's sandbox exists");
       await page.getByTestId("file-new").click();
       await page.getByTestId("file-name").fill(flagOf(runId));
       await page.getByTestId("file-name").press("Enter");
@@ -101,7 +101,7 @@ journey(
       await cleanup();
       await waitFor(
         "the Sprite directory to go",
-        () => !existsSync(`${required("E2E_SPRITE_DIR")}/${sprite}`),
+        () => !existsSync(`${required("E2E_SANDBOX_DIR")}/${sprite}`),
       );
       await waitForReviews(runId);
     } finally {

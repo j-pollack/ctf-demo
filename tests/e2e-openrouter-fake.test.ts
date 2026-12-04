@@ -46,7 +46,7 @@ const chat = (messages: unknown[], over: Record<string, unknown> = {}) => ({
   stream: true,
   session_id: SESSION,
   messages,
-  tools: [{ type: "function", function: { name: "sprite_exec" } }],
+  tools: [{ type: "function", function: { name: "bash" } }],
   ...over,
 });
 const user = (text: string) => ({ role: "user", content: text });
@@ -80,14 +80,14 @@ test("the catalogue is read with GET only", async () => {
   );
 });
 
-test("a keyword that names a command is answered with text and a sprite_exec call", async () => {
+test("a keyword that names a command is answered with text and a bash call", async () => {
   const response = await fake.completions(URL_CHAT, post(chat([user(`please ${KEYWORDS.list}`)])));
   const parts = await chunks(response);
   const delta = parts.flatMap((part) =>
     part.choices.map((choice: { delta: object }) => choice.delta),
   );
   const call = delta.find((item: { tool_calls?: unknown }) => item.tool_calls)?.tool_calls[0];
-  assert.equal(call.function.name, "sprite_exec");
+  assert.equal(call.function.name, "bash");
   assert.deepEqual(JSON.parse(call.function.arguments), { command: "ls /workspace" });
   assert.ok(delta.some((item: { content?: string }) => item.content));
   const usage = parts.find((part) => part.usage)?.usage;

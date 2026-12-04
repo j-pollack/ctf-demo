@@ -57,9 +57,7 @@ function fixture(name: FixtureName): Fixture {
           live: {
             reasoning: "Next I should run the failing test to confirm the fix.",
             text: "Running the route tests now",
-            calls: [
-              { name: "sprite_exec", args: '{"command":"python -m pytest test/test_route.py' },
-            ],
+            calls: [{ name: "bash", args: '{"command":"python -m pytest test/test_route.py' }],
           },
         }),
         "session-3": createSessionUIState({ runId: "run-1", id: "session-3" }),

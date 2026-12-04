@@ -224,6 +224,7 @@ export const gone = () => failure(404, "Not Found", "not_found");
 export const stopped = (status = 400) => failure(status, "Bad Request", "snapshot_not_found");
 export const duplicate = () => failure(400, "Bad Request", "bad_request");
 
+const DELETED = new Error("The sandbox was deleted.");
 const aborted = () => new DOMException("This operation was aborted", "AbortError");
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined) {
   if (!signal) return promise;
@@ -386,8 +387,9 @@ export function patchSandboxSdk(
       assert.deepEqual(Object.keys(opts ?? {}), ["signal"], "Unexpected delete options");
       assert.ok(opts?.signal instanceof AbortSignal, "A deletion is bounded by a signal");
       calls.push({ kind: "delete", name: this.name });
+      // Its commands die with the VM: the real service then fails their wait, as a smoke run showed.
       for (const [id, controller] of controllers)
-        if (id.startsWith(`${this.name}/`)) controller.abort();
+        if (id.startsWith(`${this.name}/`)) controller.abort(DELETED);
       await backend.delete(this.name);
     }) as Method,
   );
@@ -599,6 +601,7 @@ export function patchSandboxSdk(
       .then(
         (result) => ({ ...result, killed: false }),
         (error: unknown) => {
+          if (controller.signal.reason === DELETED) throw gone();
           if (controller.signal.aborted)
             return { stdout: "", stderr: "", exitCode: 137, killed: true };
           throw error;

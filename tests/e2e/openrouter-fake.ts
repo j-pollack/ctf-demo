@@ -147,9 +147,9 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
     assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
     assert.ok(
       request.tools?.some(
-        (tool: { function?: { name?: string } }) => tool.function?.name === "sprite_exec",
+        (tool: { function?: { name?: string } }) => tool.function?.name === "bash",
       ),
-      "the sprite_exec tool is offered (tools)",
+      "the bash tool is offered (tools)",
     );
     // The app may end the transcript with system messages that announce tools.
     const last = request.messages.findLast(
@@ -213,7 +213,7 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
               id: `call-${generation}`,
               type: "function",
               function: {
-                name: "sprite_exec",
+                name: "bash",
                 arguments: JSON.stringify({ command: reply.command }),
               },
             },
