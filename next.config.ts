@@ -15,6 +15,9 @@ const config: NextConfig = {
   },
   // The deployed commit, fixed at build time and visible to server and client components.
   env: { BUILD_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA ?? "" },
+  // Every run page is the one static /runs page, served from the CDN. The game reads the id from
+  // the path.
+  rewrites: async () => [{ source: "/runs/:id", destination: "/runs" }],
   // A submission path carries its one-time credential, so keep it out of the dev request log.
   logging: { incomingRequests: { ignore: [/^\/v1\/end\//] } },
 };

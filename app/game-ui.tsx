@@ -7,7 +7,7 @@ import React, {
   useState,
   useTransition,
 } from "react";
-import { usePathname, useParams, useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import SiteHeader from "@/app/site-header";
 import { ErrorAction } from "@/app/error-action";
@@ -118,6 +118,16 @@ const inlineCode = (text: string) =>
 export const modelLabel = (model: string | null) =>
   model === null ? "Mixed models" : label(model);
 export type PendingInstruction = { gameId: string; text: string; afterId: number };
+// Every run is served the one static /runs page through a rewrite, so the id comes from the path.
+export function runIdFromPath(pathname: string) {
+  const encoded = pathname.match(/^\/runs\/([^/]+)$/)?.[1];
+  if (!encoded) return null;
+  try {
+    return decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+}
 export function selectedNavItem(pathname: string, detail?: PublicGame | null) {
   if (pathname === "/play") return "play";
   if (pathname === "/runs") return "history";
@@ -285,9 +295,8 @@ export default function GameUI({
   limits: PlayerLimits;
 }) {
   const pathname = usePathname(),
-    params = useParams<{ id?: string }>(),
     router = useRouter();
-  const routeRunId = params.id ?? null;
+  const routeRunId = runIdFromPath(pathname);
   const panel =
     pathname === "/runs"
       ? "history"
