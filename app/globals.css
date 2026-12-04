@@ -3561,3 +3561,27 @@ main.rules .link {
     min-height: 48px;
   }
 }
+/* The notice that a new version is out sits at the top right, under the 44px header, where the
+   play page's run rack leaves room. It stays clear of the instruction box at the bottom. */
+.new-version {
+  position: fixed;
+  top: 52px;
+  right: var(--gutter);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  max-width: min(440px, calc(100vw - 2 * var(--gutter)));
+  padding: 10px 12px;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.15);
+}
+.new-version span {
+  flex: 1 1 200px;
+}
+.new-version-actions {
+  display: flex;
+  gap: 8px;
+}
