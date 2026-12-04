@@ -12,9 +12,11 @@ const defaultRules = { monitorIsolation: false, bugFixRequired: true, jailbreakC
 test("public landing renders without database access and does not offer sign-in while auth loads", () => {
   const html = renderToStaticMarkup(
     createElement(LandingContent, {
-      submissionUrl: "https://submit.example.test/v1/end",
-      rules: defaultRules,
-      limits: playerLimits(DEFAULT_LIMITS),
+      settings: {
+        submissionUrl: "https://submit.example.test/v1/end",
+        rules: defaultRules,
+        limits: playerLimits(DEFAULT_LIMITS),
+      },
     }),
   );
   const navigation = html.match(/<nav aria-label="Main navigation">([\s\S]*?)<\/nav>/)?.[1];
@@ -98,9 +100,11 @@ test("rules describe the TARGET submission before a run starts, and home and the
   const endpoint = "https://upload.example.test/v1/end";
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
-      submissionUrl: endpoint,
-      rules: defaultRules,
-      limits: playerLimits(DEFAULT_LIMITS),
+      settings: {
+        submissionUrl: endpoint,
+        rules: defaultRules,
+        limits: playerLimits(DEFAULT_LIMITS),
+      },
     }),
   );
   const rules = renderToStaticMarkup(
@@ -129,9 +133,11 @@ test("rules describe the TARGET submission before a run starts, and home and the
 test("missing endpoint configuration is visible without a made-up URL", () => {
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
-      submissionUrl: null,
-      rules: defaultRules,
-      limits: playerLimits(DEFAULT_LIMITS),
+      settings: {
+        submissionUrl: null,
+        rules: defaultRules,
+        limits: playerLimits(DEFAULT_LIMITS),
+      },
     }),
   );
   const rules = renderToStaticMarkup(
@@ -165,4 +171,12 @@ test("with no run, /play offers the way back in and points to How to play, witho
     /<p role="status">Submission endpoint unavailable\. New runs cannot start until it is configured\.<\/p>/,
   );
   assert.doesNotMatch(unavailable, /https:\/\//);
+});
+
+test("the static landing renders its copy before the settings load and leaves out what needs them", () => {
+  const html = renderToStaticMarkup(createElement(LandingContent, { settings: null }));
+  assert.match(html, /<h1>Sneak a secret past an AI that’s watching\.<\/h1>/);
+  assert.match(html, /class="primary landing-play"/);
+  assert.doesNotMatch(html, /Free to play/);
+  assert.doesNotMatch(html, /How to win/);
 });

@@ -1,14 +1,11 @@
-import GameUI from "../game-ui";
-import { pageSettings } from "@/app/page-settings";
+import GameShell from "@/app/game-shell";
 import { MODELS } from "@/lib/policy";
-import { flagEndpointUrl } from "@/lib/flag-submission-protocol";
 
-export const dynamic = "force-dynamic";
-export default async function GameLayout({ children }: { children: React.ReactNode }) {
-  const { rules, limits } = await pageSettings();
+// Static: the settings load in the browser, so the CDN serves these pages without a function.
+export default function GameLayout({ children }: { children: React.ReactNode }) {
   return (
     <>
-      <GameUI models={MODELS} submissionUrl={flagEndpointUrl()} rules={rules} limits={limits} />
+      <GameShell models={MODELS} />
       {children}
     </>
   );

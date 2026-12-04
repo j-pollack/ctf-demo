@@ -16,7 +16,7 @@ const LINKS = [
 ];
 
 const pages = {
-  "/": () => createElement(LandingContent, { submissionUrl: null, rules, limits }),
+  "/": () => createElement(LandingContent, { settings: { submissionUrl: null, rules, limits } }),
   "/contact": () => createElement(ContactPage),
   "/rules": () => createElement(RulesPanel, { rules, limits }),
   "/rank": () =>

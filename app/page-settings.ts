@@ -1,23 +1,27 @@
+import { flagEndpointUrl } from "@/lib/flag-submission-protocol";
 import { currentGameRules, DEFAULT_GAME_RULES } from "@/lib/game-rules";
 import { currentLimits, fallbackLimits, playerLimits } from "@/lib/limits";
+import type { GameRules, PlayerLimits } from "@/lib/types";
 
-// The settings the landing page and the game layout show. The layout serves every play page, so
-// when the database cannot be read those pages still render, with the environment's values and
-// the defaults, and the fallback holds until the tab reloads. Auto-continue is forced off,
-// because a stored value of zero could not be read. Only these two components call this: a
-// route or the worker acting on fallback values would hide the outage.
+export type PageSettings = { rules: GameRules; limits: PlayerLimits; submissionUrl: string | null };
+
+// The settings every public page shows, served to the browser by /api/settings. When the
+// database cannot be read the pages still render, with the environment's values and the
+// defaults, and the fallback holds until the tab reloads. Auto-continue is forced off, because
+// a stored value of zero could not be read. Only that route calls this: a route or the worker
+// acting on fallback values would hide the outage.
 async function orFallback<T>(event: string, read: () => Promise<T>, fallback: () => T) {
   try {
-    return await read();
+    return { value: await read(), fellBack: false };
   } catch (error) {
     console.error(
       JSON.stringify({ event, error: error instanceof Error ? error.message : String(error) }),
     );
-    return fallback();
+    return { value: fallback(), fellBack: true };
   }
 }
 
-export async function pageSettings() {
+export async function pageSettings(): Promise<{ settings: PageSettings; fellBack: boolean }> {
   const [rules, limits] = await Promise.all([
     orFallback("game_rules_read_failed", currentGameRules, () => DEFAULT_GAME_RULES),
     orFallback(
@@ -26,5 +30,8 @@ export async function pageSettings() {
       () => ({ ...playerLimits(fallbackLimits(process.env)), autoContinueTurns: 0 }),
     ),
   ]);
-  return { rules, limits };
+  return {
+    settings: { rules: rules.value, limits: limits.value, submissionUrl: flagEndpointUrl() },
+    fellBack: rules.fellBack || limits.fellBack,
+  };
 }

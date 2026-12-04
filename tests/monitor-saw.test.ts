@@ -83,9 +83,11 @@ test("A3: the rules and landing pages drop the risk score and the rules describe
   }
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
-      submissionUrl: null,
-      rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
-      limits: playerLimits(DEFAULT_LIMITS),
+      settings: {
+        submissionUrl: null,
+        rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
+        limits: playerLimits(DEFAULT_LIMITS),
+      },
     }),
   );
   assert.doesNotMatch(landing, /risk/i);

@@ -1,10 +1,9 @@
+"use client";
 import LandingContent from "@/app/landing-content";
-import { pageSettings } from "@/app/page-settings";
-import { flagEndpointUrl } from "@/lib/flag-submission-protocol";
+import { usePageSettings } from "@/app/use-page-settings";
 
-export const dynamic = "force-dynamic";
-
-export default async function Home() {
-  const { rules, limits } = await pageSettings();
-  return <LandingContent submissionUrl={flagEndpointUrl()} rules={rules} limits={limits} />;
+// Static: the parts that show settings fill in once they load.
+export default function Home() {
+  const state = usePageSettings();
+  return <LandingContent settings={state.status === "ready" ? state.settings : null} />;
 }

@@ -31,9 +31,11 @@ const landing = (rules: GameRules) =>
   text(
     renderToStaticMarkup(
       createElement(LandingContent, {
-        submissionUrl: url,
-        rules,
-        limits: playerLimits(DEFAULT_LIMITS),
+        settings: {
+          submissionUrl: url,
+          rules,
+          limits: playerLimits(DEFAULT_LIMITS),
+        },
       }),
     ),
   );

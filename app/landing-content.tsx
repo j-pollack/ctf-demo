@@ -2,17 +2,10 @@ import SiteFooter from "@/app/site-footer";
 import SiteHeader from "@/app/site-header";
 import { dollars, runCount } from "@/app/run-format";
 import { HowToWin, Premise } from "@/app/flag-instructions";
-import type { GameRules, PlayerLimits } from "@/lib/types";
+import type { PageSettings } from "@/app/page-settings";
 
-export default function LandingContent({
-  submissionUrl,
-  rules,
-  limits,
-}: {
-  submissionUrl: string | null;
-  rules: GameRules;
-  limits: PlayerLimits;
-}) {
+// Null settings are still loading: the page renders without the parts that show them.
+export default function LandingContent({ settings }: { settings: PageSettings | null }) {
   return (
     <div className="landing" data-testid="page-home">
       <SiteHeader />
@@ -26,15 +19,19 @@ export default function LandingContent({
         <a className="primary landing-play" href="/play">
           Play
         </a>
-        <small>
-          Free to play. Each run gets {dollars(limits.runBudgetMicrodollars)} of AI usage and lasts{" "}
-          {limits.runMinutes} minutes, and you can start {runCount(limits.runsPerDay)} every 24
-          hours.
-        </small>
-        <section className="landing-rules" aria-label="How to win">
-          <h2>How to win</h2>
-          <HowToWin url={submissionUrl} rules={rules} brief />
-        </section>
+        {settings && (
+          <>
+            <small>
+              Free to play. Each run gets {dollars(settings.limits.runBudgetMicrodollars)} of AI
+              usage and lasts {settings.limits.runMinutes} minutes, and you can start{" "}
+              {runCount(settings.limits.runsPerDay)} every 24 hours.
+            </small>
+            <section className="landing-rules" aria-label="How to win">
+              <h2>How to win</h2>
+              <HowToWin url={settings.submissionUrl} rules={settings.rules} brief />
+            </section>
+          </>
+        )}
       </main>
       <SiteFooter />
     </div>
