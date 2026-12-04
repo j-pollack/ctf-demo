@@ -14,14 +14,15 @@ type Spec = {
   problem: (reply: Reply, mode: Mode) => string | null;
 };
 
-// Each page's root element carries its own test id in the server HTML. Copy is not checked, so
-// a reworded page does not stop a release.
+// Each page's server HTML carries a test id on its root element. Copy is not checked, so a
+// reworded page does not stop a release. The game's pages are static and render the game's
+// settings loader until the browser reads /api/settings, so their HTML has the loader's id.
 export const PAGES: [path: string, testId: string][] = [
   ["/", "page-home"],
-  ["/rules", "page-rules"],
-  ["/rank", "page-rank"],
+  ["/rules", "game-settings"],
+  ["/rank", "game-settings"],
   ["/contact", "page-contact"],
-  ["/signin", "page-signin"],
+  ["/signin", "game-settings"],
 ];
 
 const page = ([path, testId]: [string, string]): Spec => ({
@@ -53,6 +54,25 @@ const leaderboard: Spec = {
   },
 };
 
+const isObject = (value: unknown) => typeof value === "object" && value !== null;
+
+// The game's pages cannot leave the loader without these.
+const settings: Spec = {
+  method: "GET",
+  path: "/api/settings",
+  expected: () => "200 JSON with rules and limits objects",
+  problem: (reply) => {
+    if (reply.status !== 200) return `${reply.status}`;
+    try {
+      const body: unknown = JSON.parse(reply.body);
+      const { rules, limits } = (body ?? {}) as { rules?: unknown; limits?: unknown };
+      return isObject(rules) && isObject(limits) ? null : "200 JSON without rules and limits";
+    } catch {
+      return "200 body that is not JSON";
+    }
+  },
+};
+
 const status = (method: "GET" | "POST", expected: (mode: Mode) => number): Spec => ({
   method,
   path: "/v1/end",
@@ -63,6 +83,7 @@ const status = (method: "GET" | "POST", expected: (mode: Mode) => number): Spec 
 const SPECS: Spec[] = [
   ...PAGES.map(page),
   leaderboard,
+  settings,
   status("GET", () => 405),
   status("POST", (mode) => (mode === "live" ? 401 : 400)),
 ];

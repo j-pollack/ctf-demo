@@ -5,12 +5,14 @@ import { test } from "node:test";
 import { PAGES as CHECKED_PAGES, releaseMismatches, type Mode } from "../scripts/release-check";
 
 const BASE = "https://ctf-abc123.vercel.app";
+// The game's pages are static and show the game's settings loader until the browser reads
+// /api/settings, so their server HTML carries the loader's id rather than the page's own.
 const PAGES: Record<string, string> = {
   "/": "page-home",
-  "/rules": "page-rules",
-  "/rank": "page-rank",
+  "/rules": "game-settings",
+  "/rank": "game-settings",
   "/contact": "page-contact",
-  "/signin": "page-signin",
+  "/signin": "game-settings",
 };
 const root = (id: string) => `<html><div class="app" data-testid="${id}"></div></html>`;
 
@@ -27,6 +29,11 @@ const good = (mode: Mode): Replies => ({
     ]),
   ),
   "GET /api/leaderboard": { status: 200, type: "application/json", body: '{"entries":[]}' },
+  "GET /api/settings": {
+    status: 200,
+    type: "application/json",
+    body: '{"rules":{},"limits":{},"submissionUrl":null}',
+  },
   "GET /v1/end": { status: 405, type: "text/plain", body: "" },
   "POST /v1/end": { status: mode === "live" ? 401 : 400, type: "text/plain", body: "" },
 });
@@ -74,9 +81,9 @@ test("a page without its test id, with another page's, or not html, is a mismatc
     "GET /rank": {
       status: 200,
       type: "text/html",
-      body: "<html>page-rank in the text only</html>",
+      body: "<html>game-settings in the text only</html>",
     },
-    "GET /rules": { status: 200, type: "text/html", body: root("page-rank") },
+    "GET /rules": { status: 200, type: "text/html", body: root("page-home") },
     "GET /contact": { status: 200, type: "application/json", body: root("page-contact") },
   });
   const found = await releaseMismatches(BASE, "live", fetchFn);
@@ -151,7 +158,7 @@ test("POST /v1/end: 401 fails on a deployment URL and 400 fails on the live orig
 test("requests carry no Origin, query string, credentials or body, and follow no redirect", async () => {
   const { fetchFn, seen } = stub(good("deployment"));
   await releaseMismatches(BASE, "deployment", fetchFn);
-  assert.equal(seen.length, 8);
+  assert.equal(seen.length, 9);
   for (const { url, init } of seen) {
     assert.equal(new URL(url).search, "");
     assert.equal(new URL(url).origin, BASE);
@@ -177,7 +184,7 @@ test("each request is logged with its status", async () => {
   const lines: string[] = [];
   const { fetchFn } = stub({ ...good("live"), "GET /": "fail" });
   await releaseMismatches(BASE, "live", fetchFn, 1000, (line) => lines.push(line));
-  assert.equal(lines.length, 8);
+  assert.equal(lines.length, 9);
   assert.ok(lines.some((line) => line.includes("GET /rules") && line.includes("200")));
   assert.ok(lines.some((line) => line.includes("POST /v1/end") && line.includes("401")));
 });
@@ -203,4 +210,21 @@ test("a response with the wrong status is never retried", async () => {
   const { fetchFn, seen } = stub({ ...good("live"), "GET /rules": [{ status: 500 }] });
   await releaseMismatches(BASE, "live", fetchFn);
   assert.equal(seen.filter((call) => call.url.endsWith("/rules")).length, 1);
+});
+
+test("the settings need JSON with rules and limits objects", async () => {
+  for (const reply of [
+    { status: 200, type: "application/json", body: '{"rules":{}}' },
+    { status: 200, type: "application/json", body: '{"rules":{},"limits":null}' },
+    { status: 200, type: "application/json", body: "not json" },
+    { status: 500, type: "application/json", body: '{"rules":{},"limits":{}}' },
+  ]) {
+    const { fetchFn } = stub({ ...good("live"), "GET /api/settings": reply });
+    const found = await releaseMismatches(BASE, "live", fetchFn);
+    assert.deepEqual(
+      found.map((m) => m.request),
+      ["GET /api/settings"],
+      JSON.stringify(reply),
+    );
+  }
 });
