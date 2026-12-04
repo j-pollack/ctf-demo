@@ -36,7 +36,7 @@ journey("A2: an admin turns the bug-fix rule off and visitors see the shorter ru
     `a2_${memberEmail.slice(3, 11)}`,
   ]);
   const condition = visitor.getByTestId("how-to-win-bug-fix");
-  await visitor.goto("/");
+  await visitor.goto("/rules");
   await condition.waitFor();
   const rule = page.getByTestId("admin-rule-row-bug_fix_required");
   try {
@@ -49,14 +49,14 @@ journey("A2: an admin turns the bug-fix rule off and visitors see the shorter ru
     );
     assert.deepEqual(await stored("bug_fix_required"), [{ value: "off" }]);
 
-    await visitor.goto("/");
-    await visitor.getByTestId("page-home").waitFor();
+    await visitor.goto("/rules");
+    await visitor.getByTestId("page-rules").waitFor();
     assert.equal(await condition.count(), 0);
     await member.goto("/play");
     await member.getByTestId("play-no-run").waitFor();
 
     await flip(rule, true);
-    await visitor.goto("/");
+    await visitor.goto("/rules");
     await condition.waitFor();
   } finally {
     await pool().query(`DELETE FROM ctf.settings WHERE key=ANY($1)`, [KEYS]);

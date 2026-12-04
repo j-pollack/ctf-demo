@@ -13,9 +13,7 @@ journey("E5: signed-out pages load cleanly", async ({ page }) => {
     (await page.getByTestId("home-agents-md").getAttribute("href")) ?? "",
   );
   assert.equal(agentsDoc.status(), 200);
-  await page.getByTestId("home-how-to-win").click();
-  await page.waitForURL(/#how-to-win$/);
-  await page.goto("/rules");
+  await page.getByTestId("home-how-to-play").click();
   await page.getByTestId("page-rules").waitFor();
   await settle();
   await page.goto("/rank");

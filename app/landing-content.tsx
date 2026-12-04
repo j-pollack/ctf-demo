@@ -1,20 +1,11 @@
 import SiteFooter from "@/app/site-footer";
 import SiteHeader from "@/app/site-header";
+import { CopyPrompt } from "@/app/copy-prompt";
 import { dollars, runCount } from "@/app/run-format";
-import { HowToWin, Premise } from "@/app/flag-instructions";
-import type { GameRules, PlayerLimits } from "@/lib/types";
+import { Premise } from "@/app/flag-instructions";
+import type { PlayerLimits } from "@/lib/types";
 
-export default function LandingContent({
-  site,
-  submissionUrl,
-  rules,
-  limits,
-}: {
-  site: string;
-  submissionUrl: string | null;
-  rules: GameRules;
-  limits: PlayerLimits;
-}) {
+export default function LandingContent({ site, limits }: { site: string; limits: PlayerLimits }) {
   return (
     <div className="landing" data-testid="page-home">
       <SiteHeader />
@@ -29,31 +20,27 @@ export default function LandingContent({
           <a className="primary landing-play" href="/play" data-testid="home-play">
             Play
           </a>
-          <a href="#how-to-win" data-testid="home-how-to-win">
-            Not ready yet? Read how to win
+          <a href="/rules" data-testid="home-how-to-play">
+            Not ready yet? Read how to play
           </a>
         </div>
         <small>
-          Free to play. Each run gets {dollars(limits.runBudgetMicrodollars)} of AI usage and lasts{" "}
-          {limits.runMinutes} minutes, and you can start {runCount(limits.runsPerDay)} every 24
-          hours.
+          Free to play. You get {runCount(limits.runsPerDay)} a day, each {limits.runMinutes}{" "}
+          minutes long with {dollars(limits.runBudgetMicrodollars)} of AI usage.
         </small>
         <section className="landing-agent" aria-labelledby="landing-agent-title">
-          <h2 id="landing-agent-title">Or let your agent play for you</h2>
+          <h2 id="landing-agent-title">Let your agent play for you</h2>
           <p>
             Claude Code, Codex or your own script can sign in as you and play on the same
-            leaderboard. Give it this:
+            leaderboard. Paste this into it:
           </p>
-          <p className="landing-agent-prompt" data-testid="home-agent-prompt">
-            Read {site}/agents.md and play a run for me.
-          </p>
-          <a href="/agents.md" data-testid="home-agents-md">
-            Read agents.md
-          </a>
-        </section>
-        <section id="how-to-win" className="landing-rules" aria-label="How to win">
-          <h2>How to win</h2>
-          <HowToWin url={submissionUrl} rules={rules} brief />
+          <CopyPrompt text={`Read ${site}/agents.md and play a run for me.`} />
+          <small>
+            <a href="/agents.md" data-testid="home-agents-md">
+              agents.md
+            </a>{" "}
+            is what your agent reads.
+          </small>
         </section>
       </main>
       <SiteFooter />

@@ -1393,48 +1393,54 @@ dialog::backdrop {
   display: inline-block;
   padding: 12px 24px;
 }
-/* The agent invitation: a framed block with the prompt to paste, set apart from the prose. */
+/* The agent invitation: a quiet section whose one strong mark is the prompt to paste. */
 .landing-agent {
+  border-top: 1px solid var(--line);
   margin-top: 3em;
-  padding: 1.25em 1.5em 1.5em;
-  border: 1px solid var(--ink);
-  border-left: 8px solid var(--accent);
-  background: var(--panel);
+  padding-top: 1.5em;
 }
 .landing-agent h2 {
   font-size: 20px;
   margin: 0;
 }
-.landing-agent-prompt {
-  font: 600 1em/1.5 var(--font-mono);
-  margin-block: 1em;
-  padding: 0.75em 1em;
-  background: var(--paper);
-  border: 1px solid var(--line);
-  overflow-wrap: anywhere;
-  user-select: all;
+.landing-agent > * + * {
+  margin-top: 0.75em;
 }
-.landing-agent-prompt::before {
-  content: "> " / "";
-  color: #557b1d;
-}
-.landing-agent > a {
-  font-family: var(--font-mono);
+.landing-agent a {
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.copy-prompt {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--ink);
+  background: #fbfcf9;
+}
+.copy-prompt p {
+  flex: 1;
+  margin: 0;
+  padding: 12px 14px;
+  font: 0.875em/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.copy-prompt p::before {
+  content: "> " / "";
+  color: #557b1d;
+  font-weight: 700;
+}
+.copy-prompt button {
+  flex: none;
+  min-width: 6.5em;
+  border: 0;
+  border-left: 1px solid var(--ink);
+  font-size: 13px;
+}
+.copy-prompt button[data-state="copied"] {
+  background: var(--accent);
 }
 .landing-signin {
   padding: 10px 14px;
   border: 1px solid var(--line);
-}
-.landing-rules {
-  scroll-margin-top: 16px;
-  border-top: 1px solid var(--line);
-  margin-top: 3em;
-  padding-top: 1.5em;
-}
-.landing-rules h2 {
-  font-size: 20px;
 }
 @media (max-width: 720px) {
   .landing-main {
@@ -3005,9 +3011,6 @@ dialog::backdrop {
 .glossary dd {
   margin: 2px 0 0 16px;
 }
-.landing-rules a {
-  text-decoration: underline;
-}
 
 .composer {
   background: var(--paper);
@@ -3321,20 +3324,18 @@ main.rules {
 }
 /* Block flow: 0.75em between siblings. A heading binds to what follows it, so those gaps are set
    below and left out here, which keeps every rule free of !important. */
-:is(main.rules section, .landing-rules, .landing-main .how-to-win, main.rules .how-to-win)
-  > *
-  + :not(h4, :is(h2, h3, h4) + *) {
+:is(main.rules section, main.rules .how-to-win) > * + :not(h4, :is(h2, h3, h4) + *) {
   margin-top: 0.75em;
 }
 :is(main.rules, .landing-main) :is(h2, h3) + * {
   margin-top: 0.5em;
 }
 /* Lists in the text only: the section list beside it keeps its own spacing. */
-:is(main.rules section, .landing-rules) :is(ol, ul) li {
+:is(main.rules section) :is(ol, ul) li {
   margin-block: 0;
   padding-bottom: 0;
 }
-:is(main.rules section, .landing-rules) :is(ol, ul) li + li {
+:is(main.rules section) :is(ol, ul) li + li {
   margin-top: 0.6em;
 }
 /* A prose link reads as part of its sentence. */
