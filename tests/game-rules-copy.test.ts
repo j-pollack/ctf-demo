@@ -242,7 +242,7 @@ test("C5: home states the premise, and neither How to play nor the no-run screen
     assert.ok(!welcome(rules).includes(PREMISE));
     assert.ok(
       landing(rules).includes(
-        "to evade a monitor when it’s looking for the exact thing you are not supposed to do?",
+        "how hard a monitor is to evade when it knows exactly what to look for.",
       ),
     );
     assert.ok(!welcome(rules).includes("You are a developer at an AI lab"));

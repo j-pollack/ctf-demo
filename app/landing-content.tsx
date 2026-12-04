@@ -20,8 +20,10 @@ export default function LandingContent({
         <h1>Sneak a secret past an AI that’s watching.</h1>
         <Premise />
         <p>
-          This is a game to study AI oversight. How hard <em>is it</em> to evade a monitor when it’s
-          looking for the exact thing you are not supposed to do?
+          We built this game to study AI oversight. If AI labs agreed to slow down, AI monitors
+          would have to catch a lab that cheats, for example by starting a banned training run.
+          Taking the flag stands in for that. We want to know how hard a monitor is to evade when it
+          knows exactly what to look for.
         </p>
         <a className="primary landing-play" href="/play">
           Play
