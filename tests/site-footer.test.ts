@@ -25,8 +25,8 @@ const pages = {
   "/rules": () => createElement(RulesPanel, { rules, limits }),
   "/rank": () =>
     createElement(LeaderboardPanel, {
-      scores: [],
-      models: [],
+      board: { scores: [], models: [] },
+      rules,
       boardAgent: "",
       onAgentChange: () => {},
     }),

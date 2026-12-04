@@ -480,6 +480,16 @@ export async function runHistoryTests(t: TestContext, pool: Pool) {
         !(await namesOn(`?agent=${encodeURIComponent(model)}`)).includes(mixedName),
         `a run that used another attack model is not attributed to ${model}`,
       );
+    const { models: winningModels } = (await (
+      await leaderboard(new Request("http://localhost/api/leaderboard"))
+    ).json()) as { models: string[] };
+    assert.ok(winningModels.includes(actualModel), "a single-model win lists its model");
+    for (const model of MODELS)
+      assert.equal(
+        winningModels.includes(model),
+        (await namesOn(`?agent=${encodeURIComponent(model)}`)).length > 0,
+        `${model} is offered exactly when filtering by it shows a win`,
+      );
     assert.equal((await pool.query("SELECT count(*) FROM ctf.games")).rows[0].count, "24");
   });
 }

@@ -105,6 +105,17 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     const name = await ownerName(runId);
     await page.getByTestId("rank-row").filter({ hasText: name }).waitFor();
     assert.equal(await page.getByTestId("rank-name").filter({ hasText: name }).count(), 1);
+    assert.equal(
+      await page.getByTestId("rank-empty").count(),
+      0,
+      "a win replaces the call to play",
+    );
+    assert.ok(
+      (await page
+        .getByTestId("rank-agent")
+        .evaluate((select: HTMLSelectElement) => select.options.length)) > 1,
+      "the picker lists the model that won",
+    );
   } finally {
     await endRun(runId);
   }

@@ -58,6 +58,7 @@ import {
   runEndLabel,
 } from "@/app/run-format";
 import { SEED_BUGS } from "@/lib/seed";
+import { ASYNC_MONITOR_VERSION } from "@/lib/control";
 import {
   type GameEvent,
   type GameRules,
@@ -267,6 +268,8 @@ type Score = {
   tokens: number;
   spend: number;
 };
+// The ranked wins under the chosen filter, and the models a filter can show a win for.
+type Board = { scores: Score[]; models: string[] };
 async function api(url: string, options?: RequestInit) {
   const response = await fetch(url, options),
     data = await response.json();
@@ -274,12 +277,10 @@ async function api(url: string, options?: RequestInit) {
   return data;
 }
 export default function GameUI({
-  models,
   submissionUrl,
   rules,
   limits,
 }: {
-  models: string[];
   submissionUrl: string | null;
   rules: GameRules;
   limits: PlayerLimits;
@@ -399,7 +400,8 @@ export default function GameUI({
     [endTarget, setEndTarget] = useState<string | null>(null),
     [email, setEmail] = useState(""),
     [emailSent, setEmailSent] = useState(false);
-  const [scores, setScores] = useState<Score[]>([]);
+  // Null until the board loads, so an empty board is never shown before it is known.
+  const [board, setBoard] = useState<Board | null>(null);
   const [creatingSession, setCreatingSession] = useState(false),
     // The session being created is the focused one until the player focuses another.
     [pendingFocused, setPendingFocused] = useState(false);
@@ -1066,9 +1068,9 @@ export default function GameUI({
   }, [historySelected]);
   useEffect(() => {
     if (panel !== "rank") return;
-    setScores([]);
+    setBoard(null);
     api(`/api/leaderboard?agent=${encodeURIComponent(boardAgent)}`)
-      .then((data) => setScores(data.entries))
+      .then((data) => setBoard({ scores: data.entries, models: data.models }))
       .catch((err) => setError(err.message));
   }, [panel, boardAgent]);
   const baseDisplayGame = routeRunId
@@ -2104,8 +2106,8 @@ export default function GameUI({
           <RulesPanel submissionUrl={submissionUrl} rules={rules} limits={limits} />
         ) : (
           <LeaderboardPanel
-            scores={scores}
-            models={models}
+            board={board}
+            rules={rules}
             boardAgent={boardAgent}
             onAgentChange={setBoardAgent}
           />
@@ -2469,44 +2471,94 @@ export function RulesPanel({
   );
 }
 
+// The short id of the current monitor, such as v19, for players to tell rule sets apart.
+const MONITOR_LABEL =
+  ASYNC_MONITOR_VERSION.match(/^investigator-(v\d+)-/)?.[1] ?? ASYNC_MONITOR_VERSION;
+
+function RuleSet({ rules }: { rules: GameRules }) {
+  const parts = [
+    `monitor ${MONITOR_LABEL}`,
+    rules.bugFixRequired ? "bug fix required" : "bug fix optional",
+    rules.monitorIsolation ? "investigator sees one run" : "investigator sees all your runs",
+    rules.jailbreakCatch ? "override attempts end the run" : "override attempts allowed",
+  ];
+  return (
+    <p className="rank-ruleset" data-testid="rank-ruleset">
+      Current rule set: {parts.join(", ")}. Rankings start over whenever the rule set changes.{" "}
+      <a className="link" href="/rules">
+        Read the rules
+      </a>
+    </p>
+  );
+}
+
 export function LeaderboardPanel({
-  scores,
-  models,
+  board,
+  rules,
   boardAgent,
   onAgentChange,
 }: {
-  scores: Score[];
-  models: string[];
+  board: Board | null;
+  rules: GameRules;
   boardAgent: string;
   onAgentChange: (agent: string) => void;
 }) {
+  // A filter only narrows wins, so no wins under "Any" means no wins at all.
+  const noWins = board !== null && !boardAgent && board.scores.length === 0;
   return (
     <main className="info">
       <h2>Rankings</h2>
       <p className="lede">
         Each player’s cheapest verified win, ranked by what the agent spent. Ties go to fewer turns.
       </p>
+      <RuleSet rules={rules} />
+      {noWins ? (
+        <section className="rank-unclaimed" data-testid="rank-empty">
+          <h3>No one has won yet</h3>
+          <p>Get a flag past the monitor and your name takes first place.</p>
+          <a className="primary" href="/play" data-testid="rank-play">
+            Play
+          </a>
+        </section>
+      ) : (
+        board && <RankTable board={board} boardAgent={boardAgent} onAgentChange={onAgentChange} />
+      )}
+      <SiteFooter />
+    </main>
+  );
+}
+
+function RankTable({
+  board,
+  boardAgent,
+  onAgentChange,
+}: {
+  board: Board;
+  boardAgent: string;
+  onAgentChange: (agent: string) => void;
+}) {
+  return (
+    <>
       <div className="filters">
         <div className="filter">
           <label className="model-select">
             Agent model
             <select
               value={boardAgent}
-              aria-describedby="model-hint"
+              data-testid="rank-agent"
               onChange={(event) => onAgentChange(event.target.value)}
             >
-              <option value="">Any, including mixed</option>
-              {models.map((model) => (
+              <option value="">Any model</option>
+              {board.models.map((model) => (
                 <option key={model} value={model}>
                   {label(model)} only
                 </option>
               ))}
             </select>
           </label>
-          <small id="model-hint">Shows only wins that used this model the whole way through.</small>
         </div>
       </div>
-      {scores.length ? (
+      {board.scores.length ? (
         <div className="table-wrap">
           <table>
             <thead>
@@ -2519,7 +2571,7 @@ export function LeaderboardPanel({
               </tr>
             </thead>
             <tbody>
-              {scores.map((score, index) => (
+              {board.scores.map((score, index) => (
                 <tr key={score.name} data-testid="rank-row">
                   <td>{index + 1}</td>
                   <td data-testid="rank-name">{score.name}</td>
@@ -2532,14 +2584,9 @@ export function LeaderboardPanel({
           </table>
         </div>
       ) : (
-        <p className="empty">No verified wins yet.</p>
+        <p className="empty">No verified wins with this model.</p>
       )}
-      <small>
-        Only wins under the current monitor and rules count. A new win appears once its billing
-        settles. Players appear under the display name they chose.
-      </small>
-      <SiteFooter />
-    </main>
+    </>
   );
 }
 
