@@ -31,6 +31,7 @@ const landing = (rules: GameRules) =>
   text(
     renderToStaticMarkup(
       createElement(LandingContent, {
+        site: "https://ctf.test",
         submissionUrl: url,
         rules,
         limits: playerLimits(DEFAULT_LIMITS),

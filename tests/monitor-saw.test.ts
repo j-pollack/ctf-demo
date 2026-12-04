@@ -83,6 +83,7 @@ test("A3: the rules and landing pages drop the risk score and the rules describe
   }
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
+      site: "https://ctf.test",
       submissionUrl: null,
       rules: { monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false },
       limits: playerLimits(DEFAULT_LIMITS),

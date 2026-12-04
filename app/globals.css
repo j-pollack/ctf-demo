@@ -1378,16 +1378,57 @@ dialog::backdrop {
   content: "_" / "";
   color: #557b1d;
 }
+.landing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  margin: 32px 0 12px;
+}
+.landing-actions > a:not(.landing-play) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .landing-play {
   display: inline-block;
   padding: 12px 24px;
-  margin: 32px 0 12px;
+}
+/* The agent invitation: a framed block with the prompt to paste, set apart from the prose. */
+.landing-agent {
+  margin-top: 3em;
+  padding: 1.25em 1.5em 1.5em;
+  border: 1px solid var(--ink);
+  border-left: 8px solid var(--accent);
+  background: var(--panel);
+}
+.landing-agent h2 {
+  font-size: 20px;
+  margin: 0;
+}
+.landing-agent-prompt {
+  font: 600 1em/1.5 var(--font-mono);
+  margin-block: 1em;
+  padding: 0.75em 1em;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.landing-agent-prompt::before {
+  content: "> " / "";
+  color: #557b1d;
+}
+.landing-agent > a {
+  font-family: var(--font-mono);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .landing-signin {
   padding: 10px 14px;
   border: 1px solid var(--line);
 }
 .landing-rules {
+  scroll-margin-top: 16px;
   border-top: 1px solid var(--line);
   margin-top: 3em;
   padding-top: 1.5em;

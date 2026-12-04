@@ -16,7 +16,8 @@ const LINKS = [
 ];
 
 const pages = {
-  "/": () => createElement(LandingContent, { submissionUrl: null, rules, limits }),
+  "/": () =>
+    createElement(LandingContent, { site: "https://ctf.test", submissionUrl: null, rules, limits }),
   "/contact": () => createElement(ContactPage),
   "/rules": () => createElement(RulesPanel, { rules, limits }),
   "/rank": () =>

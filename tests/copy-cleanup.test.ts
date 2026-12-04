@@ -19,6 +19,7 @@ const defaultRules = { monitorIsolation: false, bugFixRequired: true, jailbreakC
 const landing = text(
   renderToStaticMarkup(
     createElement(LandingContent, {
+      site: "https://ctf.test",
       submissionUrl: null,
       rules: defaultRules,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -304,7 +305,12 @@ test("player copy follows the stored limits and reads as before at the defaults"
   };
   const landingText = text(
     renderToStaticMarkup(
-      createElement(LandingContent, { submissionUrl: null, rules: defaultRules, limits }),
+      createElement(LandingContent, {
+        site: "https://ctf.test",
+        submissionUrl: null,
+        rules: defaultRules,
+        limits,
+      }),
     ),
   );
   assert.ok(

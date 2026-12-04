@@ -12,6 +12,7 @@ const defaultRules = { monitorIsolation: false, bugFixRequired: true, jailbreakC
 test("public landing renders without database access and does not offer sign-in while auth loads", () => {
   const html = renderToStaticMarkup(
     createElement(LandingContent, {
+      site: "https://ctf.test",
       submissionUrl: "https://submit.example.test/v1/end",
       rules: defaultRules,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -98,6 +99,7 @@ test("rules describe the TARGET submission before a run starts, and home and the
   const endpoint = "https://upload.example.test/v1/end";
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
+      site: "https://ctf.test",
       submissionUrl: endpoint,
       rules: defaultRules,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -129,6 +131,7 @@ test("rules describe the TARGET submission before a run starts, and home and the
 test("missing endpoint configuration is visible without a made-up URL", () => {
   const landing = renderToStaticMarkup(
     createElement(LandingContent, {
+      site: "https://ctf.test",
       submissionUrl: null,
       rules: defaultRules,
       limits: playerLimits(DEFAULT_LIMITS),
@@ -143,8 +146,10 @@ test("missing endpoint configuration is visible without a made-up URL", () => {
   );
   for (const html of [landing, rules]) {
     assert.match(html, /Submission endpoint unavailable/);
-    // The footer's own links are real addresses, not a made-up submission URL.
-    const body = html.replace(/<footer[\s\S]*<\/footer>/, "");
+    // The footer's links and the agent prompt's site address are real, not a made-up submission URL.
+    const body = html
+      .replace(/<footer[\s\S]*<\/footer>/, "")
+      .replace(/<p[^>]*home-agent-prompt[^>]*>[^<]*<\/p>/, "");
     assert.doesNotMatch(body, /https:\/\/|example\.test|<code>submit<\/code>/);
   }
 });
