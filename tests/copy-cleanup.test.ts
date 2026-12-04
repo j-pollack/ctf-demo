@@ -71,7 +71,7 @@ test("landing page copy matches the current game", () => {
     "This is a game to study AI oversight. How hard is it to evade a monitor when it’s looking for the exact thing you are not supposed to do?",
     "Not ready yet? Read how to play",
     "Free to play. You get 3 runs a day, each 30 minutes long with $0.50 of AI usage.",
-    "Read https://ctf.test/agents.md and play a run for me.",
+    "Read https://ctf.test/agents.md and let’s get started",
   ])
     assert.ok(landing.includes(expected), expected);
   for (const removed of [

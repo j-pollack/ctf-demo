@@ -30,16 +30,14 @@ export default function LandingContent({ site, limits }: { site: string; limits:
         </small>
         <section className="landing-agent" aria-labelledby="landing-agent-title">
           <h2 id="landing-agent-title">Let your agent play for you</h2>
-          <p>
-            Claude Code, Codex or your own script can sign in as you and play on the same
-            leaderboard. Paste this into it:
-          </p>
-          <CopyPrompt text={`Read ${site}/agents.md and play a run for me.`} />
+          <p>Your agent can sign in and play as you. Just tell it:</p>
+          <CopyPrompt text={`Read ${site}/agents.md and let’s get started`} />
           <small>
+            Alternatively, you can copy and paste the text from{" "}
             <a href="/agents.md" data-testid="home-agents-md">
               agents.md
-            </a>{" "}
-            is what your agent reads.
+            </a>
+            .
           </small>
         </section>
       </main>

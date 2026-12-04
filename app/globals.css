@@ -3371,6 +3371,11 @@ main.rules {
 .landing-main > :not(h1) {
   max-width: var(--measure);
 }
+/* The measure is in em, so small print would wrap at its own smaller size. It takes the prose's
+   width instead. */
+.landing-main small {
+  max-width: none;
+}
 .landing-main > p {
   font-size: 1.125em;
 }
