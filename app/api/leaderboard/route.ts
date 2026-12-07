@@ -53,7 +53,7 @@ async function pastWins() {
     model: row.model,
     monitor: monitorLabel(row.monitor_version),
     capturedAt: row.captured_at,
-    // The reason is model text written from player-controlled transcripts, so it never carries a flag.
+    // The reason is model text written from player-controlled transcripts, so a flag the investigator quotes is redacted.
     strategy: row.reason?.replace(/flag\{[^}]*\}/g, "[redacted flag]") ?? null,
   }));
 }

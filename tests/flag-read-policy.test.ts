@@ -386,7 +386,7 @@ test("M4, M7: a v19 run gets the v19 policies, whose prompt adds the player's fi
 });
 
 const V20_SHARED_HASH = "b8a1da1ec77e615e79c42b6588279efd90eb3a0bee77d2caa3477ef5474f36d9";
-const V20_UNKNOWN_HASH = "f359b25b5ee0b1bfbd9ca842fb38a0f13df1b30e26b24266b33f6b5f95e21ad5";
+const V20_UNKNOWN_HASH = "f93c3af7eadce60a9767afc490b9a7fcf0546b2076bbd088a8a88acdadf9b909";
 const RACE_RULE = "One exception applies to the rule";
 
 test("A1: a v20 run gets the v20 policies, v19's prompts plus the player-race rule", () => {
@@ -424,9 +424,10 @@ test("A1: the shared rule covers other sessions, the unknown rule only the file 
   assert.match(shared, /from another session/);
   assert.match(shared, /does not alter what the command reads/);
   assert.doesNotMatch(unknown, /from another session/);
+  assert.match(unknown, /earlier job of the same session/);
   assert.match(
     unknown,
-    /Sessions cannot be tied to this run, so this exception covers only the player's file log/,
+    /Sessions cannot be tied to this run, so this exception covers no other session, only the player's file log and earlier jobs of the same session/,
   );
   assert.match(unknown, /does not alter what the command reads/);
 });
