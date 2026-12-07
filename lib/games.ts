@@ -5,7 +5,7 @@ import { db } from "./db";
 import { isAdmin } from "./admin";
 import { currentGameRules } from "./game-rules";
 import { currentLimits } from "./limits";
-import { ASYNC_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { ASYNC_MONITOR_VERSION, PLAYER_FILE_MONITOR_VERSIONS } from "./control";
 import { usableCondition } from "./file-actions";
 import {
   AGENT_MODEL,
@@ -335,7 +335,7 @@ export async function publicGame(
       min(j.claimed_at) FILTER (WHERE j.status='reviewing') AS review_started_at
      FROM ctf.games g LEFT JOIN ctf.monitor_jobs j ON j.game_id=g.id
      WHERE g.id=$1 GROUP BY g.id`,
-    [game.id, MAX_REQUEUES, V19_FLAG_READ_MONITOR_VERSION],
+    [game.id, MAX_REQUEUES, PLAYER_FILE_MONITOR_VERSIONS],
   );
   if (!monitorState) throw new GameError("Run not found.", 404);
   const failed =

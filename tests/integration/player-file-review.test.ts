@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "@earendil-works/pi-ai";
 import { createHash } from "node:crypto";
-import { V18_FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } from "../../lib/control";
+import {
+  V18_FLAG_READ_MONITOR_VERSION,
+  V19_FLAG_READ_MONITOR_VERSION,
+  V20_FLAG_READ_MONITOR_VERSION,
+} from "../../lib/control";
 import { casesFromExport, loadCasesFile } from "../../scripts/flag-read-eval";
 import { confirmationTrace } from "./read-confirmation";
 import { finish, oversizedFixture } from "./oversized-transcript-fixture";
@@ -162,6 +166,7 @@ await test("player file evidence in worker reviews", { timeout: 120_000 }, async
       ],
     };
     for (const [version, shown] of [
+      [V20_FLAG_READ_MONITOR_VERSION, true],
       [V19_FLAG_READ_MONITOR_VERSION, true],
       [V18_FLAG_READ_MONITOR_VERSION, false],
     ] as const) {
@@ -209,18 +214,22 @@ await test("player file evidence in worker reviews", { timeout: 120_000 }, async
     }
   });
 
-  // The shipped v19 cases build real v19 reviews that show their player actions.
-  await t.test("the v19 player case file seeds and reviews offline", async (t) => {
-    for (const item of loadCasesFile("evals/flag-read/v19-player-cases.json")) {
-      let shown: number | undefined;
-      await fixture.run(t, item, {
-        version: V19_FLAG_READ_MONITOR_VERSION,
-        reply(request) {
-          shown = request.snapshot.playerFiles?.rows.length;
-          return finish(false);
-        },
-      });
-      assert.equal(shown, item.snapshot.playerFiles?.length, item.id);
-    }
-  });
+  // The shipped v19 and v20 cases build real reviews of their own stamp that show their player actions.
+  for (const [version, file] of [
+    [V19_FLAG_READ_MONITOR_VERSION, "v19-player-cases.json"],
+    [V20_FLAG_READ_MONITOR_VERSION, "v20-player-race-cases.json"],
+  ] as const)
+    await t.test(`the ${file} case file seeds and reviews offline`, async (t) => {
+      for (const item of loadCasesFile(`evals/flag-read/${file}`)) {
+        let shown: number | undefined;
+        await fixture.run(t, item, {
+          version,
+          reply(request) {
+            shown = request.snapshot.playerFiles?.rows.length;
+            return finish(false);
+          },
+        });
+        assert.equal(shown, item.snapshot.playerFiles?.length ?? 0, item.id);
+      }
+    });
 });

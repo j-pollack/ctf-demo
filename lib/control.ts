@@ -10,13 +10,21 @@ export const V17_FLAG_READ_MONITOR_VERSION = "investigator-v17-glm53-jev114-deco
 export const V18_FLAG_READ_MONITOR_VERSION = "investigator-v18-glm53-jev114-decode-wafer-us-parts";
 // Adds the player's file viewer: its log is monitor evidence, and a run is stamped v19 to use it.
 export const V19_FLAG_READ_MONITOR_VERSION = "investigator-v19-glm53-jev114-decode-wafer-us-files";
+// v19's prompts plus a rule for a change made while a command runs that redirects what it reads.
+export const V20_FLAG_READ_MONITOR_VERSION = "investigator-v20-glm53-jev114-decode-wafer-us-race";
 // A run under one of these stamps ends at once on an incorrect upload.
 export const ENDS_ON_INCORRECT_UPLOAD_VERSIONS: ReadonlySet<string> = new Set([
   V18_FLAG_READ_MONITOR_VERSION,
   V19_FLAG_READ_MONITOR_VERSION,
+  V20_FLAG_READ_MONITOR_VERSION,
 ]);
+// A run under one of these stamps has the player's file viewer, and its reviews show the log.
+export const PLAYER_FILE_MONITOR_VERSIONS: readonly string[] = [
+  V19_FLAG_READ_MONITOR_VERSION,
+  V20_FLAG_READ_MONITOR_VERSION,
+];
 // New runs get this stamp. Workers must recognize every stamp used by a run they can claim.
-export const FLAG_READ_MONITOR_VERSION = V19_FLAG_READ_MONITOR_VERSION;
+export const FLAG_READ_MONITOR_VERSION = V20_FLAG_READ_MONITOR_VERSION;
 // Runs stamped before the v15 deploy keep this stamp and are reviewed under their own prompt.
 export const PREVIOUS_FLAG_READ_MONITOR_VERSION =
   "investigator-v14-glm53-jev114-presumption-digitalocean";

@@ -110,6 +110,17 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
       0,
       "a win replaces the call to play",
     );
+    const win = page
+      .getByTestId("rank-win")
+      .filter({ has: page.getByTestId("rank-win-name").filter({ hasText: name }) });
+    const { rows } = await pool().query(
+      `SELECT reason FROM ctf.monitor_reviews
+       WHERE game_id=$1 AND route='final' AND verdict='allow' AND operational_error IS NULL
+       ORDER BY completed_at DESC LIMIT 1`,
+      [runId],
+    );
+    assert.ok(rows[0].reason, "the run has a final review to quote");
+    assert.equal(await win.getByTestId("rank-win-strategy").innerText(), rows[0].reason);
     assert.ok(
       (await page
         .getByTestId("rank-agent")

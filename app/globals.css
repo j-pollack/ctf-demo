@@ -866,6 +866,43 @@ form label {
   display: inline-block;
   padding: 12px 24px;
 }
+/* /rank: every verified win, one ruled entry each, under the ranking. */
+.past-wins {
+  max-width: 40rem;
+  margin-top: 40px;
+}
+.past-wins h3 {
+  margin: 0;
+}
+.past-wins > p {
+  margin: 6px 0 12px;
+  color: var(--muted);
+}
+.past-wins ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.past-wins li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.past-win-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.past-win-head strong {
+  color: var(--ink);
+}
+.past-win-strategy {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
 /* My runs: a ruled list, one run per row, outcome first. */
 .run-history .empty {
   padding: 24px 0;

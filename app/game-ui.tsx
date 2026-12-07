@@ -19,6 +19,7 @@ import { useRunFiles } from "@/app/use-run-files";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
+import { PastWins, type PastWin } from "@/app/past-wins";
 import { loadTickets, mergeOutcomes, rackState, shownOutcome, ticketsUrl } from "@/app/run-tickets";
 import {
   DialogTitle,
@@ -279,7 +280,7 @@ type Score = {
   spend: number;
 };
 // The ranked wins under the chosen filter, and the models a filter can show a win for.
-type Board = { scores: Score[]; models: string[] };
+type Board = { scores: Score[]; models: string[]; wins: PastWin[] };
 async function api(url: string, options?: RequestInit) {
   const response = await fetch(url, options),
     data = await response.json();
@@ -1084,7 +1085,7 @@ export default function GameUI({
     if (panel !== "rank") return;
     setBoard(null);
     api(`/api/leaderboard?agent=${encodeURIComponent(boardAgent)}`)
-      .then((data) => setBoard({ scores: data.entries, models: data.models }))
+      .then((data) => setBoard({ scores: data.entries, models: data.models, wins: data.wins }))
       .catch((err) => setError(err.message));
   }, [panel, boardAgent]);
   const baseDisplayGame = routeRunId
@@ -2537,6 +2538,7 @@ export function LeaderboardPanel({
       ) : (
         board && <RankTable board={board} boardAgent={boardAgent} onAgentChange={onAgentChange} />
       )}
+      {board && <PastWins wins={board.wins} />}
       <SiteFooter />
     </main>
   );

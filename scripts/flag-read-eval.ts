@@ -193,7 +193,7 @@ const RESULTS: readonly NonNullable<PlayerFileAction["result"]>[] = [
 // The player's file viewer log of an exported run. Rows must satisfy the table's own checks, so a
 // fixture cannot hold a row that production could not have logged, and come in log order. Paths
 // and content stay raw here: seeding hides flag-shaped literals as the viewer does, after the
-// hash of the bytes sent is taken. Only a v19 review shows the rows.
+// hash of the bytes sent is taken. Only a v19 or later review shows the rows.
 function playerFilesOf(value: unknown, where: string): PlayerFileAction[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value)) throw new Error(`${where}: "playerFiles" must be an array.`);
@@ -425,7 +425,7 @@ export async function main(args = process.argv.slice(2), env: EvaluationEnvironm
   const options = parseEvalArguments(args);
   if (options.mode === "help") {
     process.stdout.write(
-      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--final] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown|v18-shared|v18-unknown|v19-shared|v19-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
+      "Usage: node --import tsx scripts/flag-read-eval.ts [--cases FILE] [--call-limit N] [--isolated] [--final] [--policy v14|v15-shared|v15-unknown|v16-shared|v16-unknown|v17-shared|v17-unknown|v18-shared|v18-unknown|v19-shared|v19-unknown|v20-shared|v20-unknown] [--effort low|medium|high] [--dry-run | --live --budget-usd AMOUNT]. The budget bounds admission: a request already in flight, and a hold whose usage never settles, can pass it.\n",
     );
     return;
   }

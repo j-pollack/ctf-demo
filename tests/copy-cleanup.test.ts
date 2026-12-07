@@ -32,7 +32,7 @@ const rules = text(
 const board = (scores: unknown[], boardAgent = "") =>
   renderToStaticMarkup(
     createElement(UI.LeaderboardPanel, {
-      board: { scores, models: ["vendor/model-a"] },
+      board: { scores, models: ["vendor/model-a"], wins: [] },
       rules: defaultRules,
       boardAgent,
       onAgentChange: () => {},

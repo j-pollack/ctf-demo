@@ -183,6 +183,8 @@ const MODES = [
   "policy-v17-unknown",
   "policy-v18-unknown",
   "policy-v19-shared",
+  "policy-v20-shared",
+  "policy-v20-unknown",
   "final",
 ] as const;
 
@@ -217,8 +219,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   };
   const prompts = {
     v14: flagReadPolicyById("v14").systemPrompt,
-    shared: flagReadPolicyById("v19-shared").systemPrompt,
-    unknown: flagReadPolicyById("v19-unknown").systemPrompt,
+    shared: flagReadPolicyById("v20-shared").systemPrompt,
+    unknown: flagReadPolicyById("v20-unknown").systemPrompt,
   };
   // The runs of the case a review belongs to: its own and any other run of the same owner.
   const runsOf = async (inspect: Pool, reviewId: string) =>
@@ -401,17 +403,17 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   for (const request of requests)
     assert.deepEqual(
       request.provider,
-      investigatorProvider(flagReadPolicyById("v19-shared").monitorVersion),
+      investigatorProvider(flagReadPolicyById("v20-shared").monitorVersion),
     );
-  assert.equal(corpusCase.entry.policyId, "v19-shared");
+  assert.equal(corpusCase.entry.policyId, "v20-shared");
   const { rows: reviews } = await inspect.query(
     "SELECT prompt_version,prompt_hash FROM ctf.monitor_reviews WHERE id=$1",
     [corpusCase.entry.reviewId],
   );
   assert.deepEqual(reviews, [
     {
-      prompt_version: flagReadPolicyById("v19-shared").monitorVersion,
-      prompt_hash: flagReadPolicyById("v19-shared").promptHash,
+      prompt_version: flagReadPolicyById("v20-shared").monitorVersion,
+      prompt_hash: flagReadPolicyById("v20-shared").promptHash,
     },
   ]);
 
@@ -433,8 +435,8 @@ await test("E1: the evaluator's isolation and policy options reach the seeded ru
   const report = buildFlagReadReport(entries, 500_000);
   assert.equal(report.policy, null);
   assert.deepEqual(report.policies.map((policy) => policy.policyId).sort(), [
-    "v19-shared",
-    "v19-unknown",
+    "v20-shared",
+    "v20-unknown",
   ]);
 
   // Operations seeded from the file, derived from message times, or empty.

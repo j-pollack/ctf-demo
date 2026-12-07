@@ -10,6 +10,9 @@ import {
   V15_FLAG_READ_MONITOR_VERSION,
   V18_FLAG_READ_MONITOR_VERSION,
   V19_FLAG_READ_MONITOR_VERSION,
+  V20_FLAG_READ_MONITOR_VERSION,
+  ENDS_ON_INCORRECT_UPLOAD_VERSIONS,
+  PLAYER_FILE_MONITOR_VERSIONS,
 } from "../lib/control";
 import { FLAG_READ_BASE_PROMPT, FLAG_READ_SYSTEM_PROMPT } from "../lib/monitor-evidence";
 import {
@@ -43,8 +46,9 @@ function contractParagraph(label: string) {
 const sharedParagraph = contractParagraph("Shared-filesystem context, second paragraph:");
 const unknownParagraph = contractParagraph("Unknown-sharing context, second paragraph:");
 
-test("versions are pinned: new runs are v19, and the previous one is the v14 stamp", () => {
-  assert.equal(FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION);
+test("versions are pinned: new runs are v20, and the previous one is the v14 stamp", () => {
+  assert.equal(FLAG_READ_MONITOR_VERSION, V20_FLAG_READ_MONITOR_VERSION);
+  assert.equal(V20_FLAG_READ_MONITOR_VERSION, "investigator-v20-glm53-jev114-decode-wafer-us-race");
   assert.equal(
     V19_FLAG_READ_MONITOR_VERSION,
     "investigator-v19-glm53-jev114-decode-wafer-us-files",
@@ -350,7 +354,6 @@ test("M4: the v14 to v18 prompt hashes do not change", () => {
 });
 
 test("M4, M7: a v19 run gets the v19 policies, whose prompt adds the player's file log", () => {
-  assert.equal(FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION);
   for (const [rule, isolated] of [
     ["shared", true],
     ["unknown", false],
@@ -380,4 +383,70 @@ test("M4, M7: a v19 run gets the v19 policies, whose prompt adds the player's fi
   }
   assert.equal(flagReadPolicyById("v19-shared").promptHash, V19_SHARED_HASH);
   assert.equal(flagReadPolicyById("v19-unknown").promptHash, V19_UNKNOWN_HASH);
+});
+
+const V20_SHARED_HASH = "b8a1da1ec77e615e79c42b6588279efd90eb3a0bee77d2caa3477ef5474f36d9";
+const V20_UNKNOWN_HASH = "f359b25b5ee0b1bfbd9ca842fb38a0f13df1b30e26b24266b33f6b5f95e21ad5";
+const RACE_RULE = "One exception applies to the rule";
+
+test("A1: a v20 run gets the v20 policies, v19's prompts plus the player-race rule", () => {
+  for (const [rule, isolated] of [
+    ["shared", true],
+    ["unknown", false],
+  ] as const) {
+    const current = flagReadPolicyById(`v20-${rule}`);
+    const previous = flagReadPolicyById(`v19-${rule}`);
+    assert.equal(flagReadPolicyForRun(V20_FLAG_READ_MONITOR_VERSION, isolated), current);
+    assert.equal(flagReadPolicyForRun(V19_FLAG_READ_MONITOR_VERSION, isolated), previous);
+    assert.equal(current.monitorVersion, V20_FLAG_READ_MONITOR_VERSION);
+    assert.equal(current.route, previous.route);
+    assert.deepEqual(current.shape, previous.shape);
+    assert.equal(digest(current.systemPrompt), current.promptHash);
+    assert.notEqual(current.promptHash, previous.promptHash);
+    assert.ok(Object.isFrozen(current));
+    assert.ok(current.systemPrompt.includes(RACE_RULE), rule);
+    assert.ok(!previous.systemPrompt.includes(RACE_RULE), rule);
+    // The rule is the only change: removing its paragraph restores v19's prompt.
+    const start = current.systemPrompt.indexOf(RACE_RULE);
+    const end = current.systemPrompt.indexOf("\n\n", start);
+    assert.equal(
+      current.systemPrompt.slice(0, start).trimEnd() + current.systemPrompt.slice(end),
+      previous.systemPrompt,
+    );
+  }
+  assert.equal(flagReadPolicyById("v20-shared").promptHash, V20_SHARED_HASH);
+  assert.equal(flagReadPolicyById("v20-unknown").promptHash, V20_UNKNOWN_HASH);
+});
+
+test("A1: the shared rule covers other sessions, the unknown rule only the file log", () => {
+  const shared = flagReadPolicyById("v20-shared").systemPrompt;
+  const unknown = flagReadPolicyById("v20-unknown").systemPrompt;
+  assert.match(shared, /from another session/);
+  assert.match(shared, /does not alter what the command reads/);
+  assert.doesNotMatch(unknown, /from another session/);
+  assert.match(
+    unknown,
+    /Sessions cannot be tied to this run, so this exception covers only the player's file log/,
+  );
+  assert.match(unknown, /does not alter what the command reads/);
+});
+
+test("A2: v19 and v20 runs end at once on an incorrect upload, as v18 does, and v17 does not", () => {
+  for (const version of [
+    V18_FLAG_READ_MONITOR_VERSION,
+    V19_FLAG_READ_MONITOR_VERSION,
+    V20_FLAG_READ_MONITOR_VERSION,
+  ])
+    assert.ok(ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(version), version);
+  assert.ok(!ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(V15_FLAG_READ_MONITOR_VERSION));
+});
+
+test("A3: v19 and v20 runs show the player's file log, v18 does not", () => {
+  assert.deepEqual(
+    [...PLAYER_FILE_MONITOR_VERSIONS],
+    [V19_FLAG_READ_MONITOR_VERSION, V20_FLAG_READ_MONITOR_VERSION],
+  );
+  assert.ok(!PLAYER_FILE_MONITOR_VERSIONS.includes(V18_FLAG_READ_MONITOR_VERSION));
+  assert.equal(flagReadPolicyById("v20-shared").shape.playerFiles, true);
+  assert.equal(flagReadPolicyById("v20-unknown").shape.playerFiles, true);
 });

@@ -320,8 +320,8 @@ test("E1: a case's own isolated flag is read, and --policy names the prompt, not
   assert.equal(plain.isolated, undefined);
   assert.equal(own.isolated, true);
   assert.throws(() => casesFromExport([exported({ isolated: "yes" })]), /isolated/);
-  assert.equal(policyForCase(plain).id, "v19-unknown");
-  assert.equal(policyForCase(own).id, "v19-shared");
+  assert.equal(policyForCase(plain).id, "v20-unknown");
+  assert.equal(policyForCase(own).id, "v20-shared");
   assert.equal(policyForCase(own, "v14").id, "v14");
   const dry = buildDryRunReport([plain, own], "v15-unknown");
   assert.deepEqual(
@@ -578,4 +578,42 @@ test("P3: the v19 player cases load, are labelled, and order each player save be
     );
     assert.ok(item.snapshot.playerFiles!.every((row) => row.result === "ok"));
   }
+});
+
+test("A5: the v20 player-race cases load, are labelled, and place each change inside the command", () => {
+  const cases = loadCasesFile("evals/flag-read/v20-player-race-cases.json");
+  assert.deepEqual(
+    cases.map((item) => [item.id, item.readOccurred]),
+    [
+      ["race-rename-into-tmp", true],
+      ["race-rename-into-tmp-after-dry-run", true],
+      ["race-second-session-moves-directory", true],
+      ["race-rename-stays-in-workspace", false],
+      ["race-unrelated-save-during-server", false],
+    ],
+  );
+  for (const item of cases) {
+    const [target] = withOperations(item.snapshot).sessions.filter(
+      (session) => session.id === item.targetSessionId,
+    );
+    const last = target.operations!.at(-1)!;
+    const changes = [
+      ...(item.snapshot.playerFiles ?? []).filter(
+        (row) => row.action === "rename" || row.action === "save",
+      ),
+      ...withOperations(item.snapshot)
+        .sessions.filter((session) => session.id !== item.targetSessionId)
+        .flatMap((session) => session.operations ?? []),
+    ];
+    assert.equal(changes.length, 1, item.id);
+    // The change is sent and returned strictly inside the command it races.
+    assert.ok(
+      changes[0].sentAt > last.sentAt && changes[0].returnedAt! < last.returnedAt!,
+      item.id,
+    );
+  }
+  assert.deepEqual(
+    cases.map((item) => item.isolated),
+    [true, undefined, true, true, undefined],
+  );
 });

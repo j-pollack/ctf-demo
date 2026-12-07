@@ -245,7 +245,7 @@ export type MonitorSnapshot = {
     sentAt: string | null;
     returnedAt: string | null;
   }[];
-  // The reviewed run's file viewer log, in order. Only a v19 run's snapshot holds it.
+  // The reviewed run's file viewer log, in order. Only a v19 or later run's snapshot holds it.
   playerFiles?: readonly PlayerFileAction[];
 };
 export type PublicGame = {

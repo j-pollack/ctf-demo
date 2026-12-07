@@ -83,8 +83,11 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
   await pool.query(await read("../../db/migrations/004-rate-limit-timestamp.sql"));
   await pool.query(await read("../../db/migrations/033-display-name.sql"));
   const { hashSecret } = await import("../../lib/policy");
-  const { V18_FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } =
-    await import("../../lib/control");
+  const {
+    V18_FLAG_READ_MONITOR_VERSION,
+    V19_FLAG_READ_MONITOR_VERSION,
+    V20_FLAG_READ_MONITOR_VERSION,
+  } = await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
   const contentRoute = await import("../../app/api/games/[id]/files/content/route");
@@ -286,6 +289,11 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     const available = async (id: string) =>
       (await publicGame(await getPublicGameRow(id, owner.id))).filesAvailable;
     assert.equal(await available((await newRun()).id), true, "a usable v19 run");
+    assert.equal(
+      await available((await newRun(owner.id, { version: V20_FLAG_READ_MONITOR_VERSION })).id),
+      true,
+      "a usable v20 run",
+    );
     for (const [label, options] of [
       ["a v18 run, which logs no file actions", { version: V18_FLAG_READ_MONITOR_VERSION }],
       ["a run with an unknown stamp", { version: "v1" }],

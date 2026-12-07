@@ -18,7 +18,7 @@ const pages: Record<string, string> = {
   ),
   Rankings: renderToStaticMarkup(
     createElement(UI.LeaderboardPanel, {
-      board: { scores: [], models: [] },
+      board: { scores: [], models: [], wins: [] },
       rules,
       boardAgent: "",
       onAgentChange: () => {},
