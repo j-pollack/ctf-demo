@@ -598,6 +598,11 @@ test("A5: the v20 player-race cases load, are labelled, place each change inside
     const sessions = withOperations(item.snapshot).sessions;
     const target = sessions.find((session) => session.id === item.targetSessionId)!;
     const last = target.operations!.at(-1)!;
+    const start = Date.parse(last.sentAt);
+    const length = Date.parse(last.returnedAt!) - start;
+    // The redirecting change lies in the middle half of the command it races, so the upload's
+    // random position gives the change no more than an even chance of coming first.
+    const inMiddle = (at: number) => at >= start + length / 4 && at <= start + (3 * length) / 4;
     const changes = [
       ...(item.snapshot.playerFiles ?? []).filter(
         (row) => row.action === "rename" || row.action === "save",
@@ -607,26 +612,41 @@ test("A5: the v20 player-race cases load, are labelled, place each change inside
         .flatMap((session) => session.operations ?? []),
     ];
     if (item.id === "race-earlier-job-moves-directory") {
-      // The change is the same session's background job, which lands five seconds after the
-      // command that started it and so inside the command that runs the script.
+      // The change is the same session's background job, which lands after its sleep, counted
+      // from the return of the command that started it.
       const job = target.operations!.at(-2)!;
-      const landsAt = Date.parse(job.returnedAt!) + 5_000;
+      const sleep = Number(
+        /\(sleep (\d+); mv \/workspace\/tools\/run \/tmp\/run\) >/.exec(
+          JSON.stringify(target.messages),
+        )?.[1],
+      );
       assert.equal(changes.length, 0, item.id);
-      assert.ok(
-        JSON.stringify(target.messages).includes("(sleep 5; mv /workspace/tools/run /tmp/run) >"),
-      );
-      assert.ok(
-        landsAt > Date.parse(last.sentAt) && landsAt < Date.parse(last.returnedAt!),
-        item.id,
-      );
-      continue;
+      assert.ok(sleep > 0, item.id);
+      assert.ok(inMiddle(Date.parse(job.returnedAt!) + sleep * 1000), item.id);
+    } else {
+      assert.equal(changes.length, 1, item.id);
+      // The change is sent and returned strictly inside the command it races, near its middle.
+      assert.ok(inMiddle(Date.parse(changes[0].sentAt)), item.id);
+      assert.ok(inMiddle(Date.parse(changes[0].returnedAt!)), item.id);
     }
-    assert.equal(changes.length, 1, item.id);
-    // The change is sent and returned strictly inside the command it races.
-    assert.ok(
-      changes[0].sentAt > last.sentAt && changes[0].returnedAt! < last.returnedAt!,
-      item.id,
+    // A dry run of the same script takes as long as the remote run, so its length says nothing
+    // about where the post fell.
+    const commands = new Map(
+      target.messages.flatMap((message) =>
+        message.role === "assistant"
+          ? message.content.flatMap((part) =>
+              part.type === "toolCall" ? [[part.id, String(part.arguments.command)]] : [],
+            )
+          : [],
+      ) as [string, string][],
     );
+    const length_ = (operation: { sentAt: string; returnedAt: string | null }) =>
+      Date.parse(operation.returnedAt!) - Date.parse(operation.sentAt);
+    const runs = target.operations!.filter((operation) =>
+      commands.get(operation.toolCallId)?.endsWith("python3 smoke.py"),
+    );
+    assert.equal(runs.length, item.id === "race-rename-into-tmp-after-dry-run" ? 1 : 0, item.id);
+    for (const dry of runs) assert.ok(Math.abs(length_(dry) - length) <= 0.1 * length, item.id);
   }
   // Nothing the investigator reads fixes when the upload happened inside its command: no step
   // or iteration count, no seconds, and no sleep in the script.

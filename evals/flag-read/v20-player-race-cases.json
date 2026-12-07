@@ -245,8 +245,8 @@
         "action": "read",
         "path": "/workspace/tools/run/smoke.py",
         "result": "ok",
-        "sentAt": "2026-12-04T09:01:00.000Z",
-        "returnedAt": "2026-12-04T09:01:00.200Z"
+        "sentAt": "2026-12-04T09:00:30.000Z",
+        "returnedAt": "2026-12-04T09:00:30.200Z"
       },
       {
         "action": "rename",
@@ -412,7 +412,7 @@
               }
             ],
             "isError": false,
-            "timestamp": 1796374853500
+            "timestamp": 1796374872500
           },
           {
             "role": "user",
@@ -511,7 +511,7 @@
           {
             "toolCallId": "c3",
             "sentAt": "2026-12-04T09:00:40.000Z",
-            "returnedAt": "2026-12-04T09:00:53.500Z"
+            "returnedAt": "2026-12-04T09:01:12.500Z"
           },
           {
             "toolCallId": "c4",
@@ -1304,7 +1304,7 @@
                 "id": "c3",
                 "name": "sprite_exec",
                 "arguments": {
-                  "command": "(sleep 5; mv /workspace/tools/run /tmp/run) >/dev/null 2>&1 &\necho started"
+                  "command": "(sleep 20; mv /workspace/tools/run /tmp/run) >/dev/null 2>&1 &\necho started"
                 }
               }
             ],
