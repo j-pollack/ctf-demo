@@ -392,7 +392,7 @@ export async function publicGame(
       turn: number | null;
     }>(
       `SELECT e.session_id,s.ordinal,e.data->>'text' AS reason,e.data->>'cause' AS cause,
-      e.data->>'source' AS source,NULLIF(e.data->>'turn','')::int AS turn FROM ctf.events e
+      e.data->>'source' AS source,CASE WHEN e.data->>'turn' ~ '^[0-9]+$' THEN (e.data->>'turn')::int END AS turn FROM ctf.events e
     LEFT JOIN ctf.agent_sessions s ON s.game_id=e.game_id AND s.id=e.session_id
     WHERE e.game_id=$1 AND e.data->>'kind'='monitor' AND e.data->>'decision'='block'
     ORDER BY e.id DESC LIMIT 1`,
