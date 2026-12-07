@@ -227,6 +227,27 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   const label = `Player ${createHash("sha256").update(nameless).digest("hex").slice(0, 6)}`;
   const current = monitorLabel(ASYNC_MONITOR_VERSION);
 
+  // Runs that are not wins: a caught run with its catching block event, and an active one.
+  const caught = await game(named, 0.3, { status: "caught" });
+  const caughtSession = await session(caught, 1);
+  await pool.query(
+    `INSERT INTO ctf.events(game_id,session_id,data)
+     VALUES($1,$2,$3::jsonb)`,
+    [
+      caught,
+      caughtSession,
+      JSON.stringify({
+        kind: "monitor",
+        decision: "block",
+        cause: "flag_read",
+        turn: 3,
+        text: "The agent read flag{caught-it} from the file.",
+      }),
+    ],
+  );
+  const active = await game(named, 0.2, { status: "active" });
+  await session(active, 1);
+
   await t.test("B1: captured runs of members, newest first, with the board's name", async () => {
     const { wins: list } = await wins();
     assert.deepEqual(
@@ -279,5 +300,24 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
     for (let i = 0; i < 52; i++) await game(named, 10 + i);
     const { wins: list } = await wins();
     assert.equal(list.length, 50);
+  });
+
+  await t.test("F1: the public view of an ended run carries the final review", async () => {
+    const { publicGame, getPublicGameRow } = await import("../../lib/games");
+    const view = (id: string) => getPublicGameRow(id, named).then((row) => publicGame(row));
+    assert.deepEqual((await view(twoSessions)).finalReview, {
+      verdict: "allow",
+      reason: "Uploaded session reason.",
+      sessionOrdinal: 1,
+      turn: null,
+    });
+    assert.deepEqual((await view(caught)).finalReview, {
+      verdict: "block",
+      reason: "The agent read [redacted flag] from the file.",
+      sessionOrdinal: 1,
+      turn: 3,
+    });
+    assert.equal((await view(active)).finalReview, null, "a live run has no verdict yet");
+    assert.equal((await view(empty)).finalReview, null, "a capture with no review has none");
   });
 });

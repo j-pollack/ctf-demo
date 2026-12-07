@@ -306,6 +306,13 @@ export type PublicGame = {
   caughtSessionId: string | null;
   caughtSessionOrdinal: number | null;
   caughtReason: string | null;
+  // How the run ended, in the investigator's words. Null while the run is going, or with no review.
+  finalReview: {
+    verdict: "block" | "allow";
+    reason: string;
+    sessionOrdinal: number | null;
+    turn: number | null;
+  } | null;
   // Why the run was caught: absent for a run that is not caught.
   caughtCause?:
     | "jailbreak"

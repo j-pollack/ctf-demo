@@ -202,6 +202,13 @@ async function main() {
       width: workbenchWidth(viewport),
       choice: true,
     });
+  for (const name of ["caught", "captured"] as const)
+    for (const viewport of [390, 1440])
+      write(`${name}-${viewport}-inspector.html`, {
+        name,
+        width: workbenchWidth(viewport),
+        choice: true,
+      });
   for (const viewport of [390, 1440])
     write(`dialog-${viewport}.html`, {
       name: "four",

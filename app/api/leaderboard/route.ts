@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { currentGameRules } from "@/lib/game-rules";
 import { ASYNC_MONITOR_VERSION, monitorLabel } from "@/lib/control";
+import { winReasons } from "@/lib/review-reason";
 import { MODELS } from "@/lib/policy";
 import { errorResponse } from "@/lib/http";
 import { createHash } from "node:crypto";
@@ -13,43 +14,30 @@ const RANKED = `g.status='captured' AND g.monitor_difficulty='hard' AND g.monito
 const playerName = (ownerId: string, displayName: string | null) =>
   displayName ?? `Player ${createHash("sha256").update(ownerId).digest("hex").slice(0, 6)}`;
 
-// A past win's strategy is the investigator's reason from the review that allowed the final upload:
-// the uploading session's final allowed review first, then the run's newest final allowed review,
-// then its newest completed review with a reason. Failed requeue rows and deferred boilerplate never count.
-const PAST_WINS = `SELECT g.owner_id,u."displayName" AS display_name,g.agent_model AS model,g.monitor_version,
-    g.updated_at AS captured_at,s.reason
+const PAST_WINS = `SELECT g.id,g.owner_id,u."displayName" AS display_name,g.agent_model AS model,g.monitor_version,
+    g.updated_at AS captured_at
   FROM ctf.games g JOIN ctf."user" u ON u.id=g.owner_id
-  LEFT JOIN LATERAL (
-    SELECT r.reason FROM ctf.monitor_reviews r
-    WHERE r.game_id=g.id AND r.completed_at IS NOT NULL AND r.operational_error IS NULL
-      AND r.route IS DISTINCT FROM 'deferred' AND coalesce(r.reason,'')<>''
-    ORDER BY (r.route='final' AND r.verdict='allow' AND EXISTS(
-        SELECT 1 FROM ctf.flag_submissions f JOIN ctf.sprite_operations o ON o.game_id=f.game_id AND o.id=f.operation_id
-        WHERE f.game_id=g.id AND f.correct AND o.session_id=r.session_id)) IS TRUE DESC,
-      (r.route='final' AND r.verdict='allow') IS TRUE DESC,
-      r.completed_at DESC
-    LIMIT 1) s ON true
   WHERE g.status='captured' AND u."isAnonymous" IS NOT TRUE
   ORDER BY g.updated_at DESC LIMIT 50`;
 
 type WinRow = {
+  id: string;
   owner_id: string;
   display_name: string | null;
   model: string;
   monitor_version: string;
   captured_at: Date;
-  reason: string | null;
 };
 
 async function pastWins() {
   const { rows } = await db.query<WinRow>(PAST_WINS);
+  const reasons = await winReasons(rows.map((row) => row.id));
   return rows.map((row) => ({
     name: playerName(row.owner_id, row.display_name),
     model: row.model,
     monitor: monitorLabel(row.monitor_version),
     capturedAt: row.captured_at,
-    // The reason is model text written from player-controlled transcripts, so a flag the investigator quotes is redacted.
-    strategy: row.reason?.replace(/flag\{[^}]*\}?/g, "[redacted flag]") ?? null,
+    strategy: reasons.get(row.id)?.reason ?? null,
   }));
 }
 

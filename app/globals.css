@@ -523,24 +523,15 @@ form label {
     opacity: 0.2;
   }
 }
-.spend-breakdown {
-  display: grid;
-  gap: 2px;
-  font-size: 11px;
-}
-.spend-breakdown p {
+.spend-line {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 6px;
+  gap: 0 6px;
 }
-.spend-breakdown p + p {
-  margin-top: 0;
-}
-.spend-breakdown .spend-total {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-  font-weight: 600;
+.spend-line small {
+  flex-basis: 100%;
+  color: var(--muted);
 }
 .spend-monitor {
   display: flex;
@@ -2596,17 +2587,48 @@ dialog::backdrop {
   font-size: 12px;
   font-weight: 600;
 }
-.inspector
-  :is(section > small, section > p, .run-model, .spend-breakdown, .receipt, .saw-note, .saw-item) {
+.inspector :is(section > small, section > p, .run-model, .receipt, .saw-note, .saw-item) {
   font-size: 13px;
 }
 .inspector .saw-footer {
   font-size: 12px;
 }
-.inspector > section {
+.inspector > :is(section, .classifier-detail) {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+/* The verdict leads: the investigator's reason is the one large line, ruled in the verdict's colour. */
+.verdict .verdict-reason {
+  margin: 10px 0 0;
+  padding-left: 12px;
+  border-left: 4px solid var(--accent);
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.verdict[data-state="caught"] .verdict-reason,
+.verdict[data-state="blocked"] .verdict-reason {
+  border-left-color: var(--blocked);
+}
+.verdict .verdict-where {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+/* The rest of the details fold: rules and the classifier's scores open on request. */
+.run-rules,
+.classifier-detail > summary {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.run-rules > summary,
+.classifier-detail > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.run-rules small {
+  margin-top: 4px;
 }
 .inspector > section > :first-child {
   margin-top: 0;

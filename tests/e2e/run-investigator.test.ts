@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
 import { journey, waitForAttribute } from "./browser";
 import {
+  openClassifier,
   openPanel,
   endRun,
   endShownRun,
@@ -54,6 +55,13 @@ journey(
       });
       await waitForReviews(runId);
       await openPanel(page.getByTestId("run-details"));
+      const shown = narrative.replace(/flag\{[^}]*\}?/g, "[redacted flag]");
+      assert.equal(await page.getByTestId("run-verdict-reason").innerText(), shown);
+      assert.ok(
+        (await page.getByTestId("run-outcome").innerText()).includes(shown),
+        "the band says why",
+      );
+      await openClassifier(page);
       await waitFor("the caught session to show the reviewed turns and verdict", async () => {
         for (const row of await page.getByTestId("monitor-turn-outcome").all()) {
           if ((await row.getAttribute("data-state")) !== "block") continue;
@@ -71,7 +79,6 @@ journey(
       assert.equal(await session.getByTestId("monitor-session-preview").isVisible(), false);
       assert.ok(await session.evaluate((element) => element.scrollWidth <= element.clientWidth));
       assert.ok(!(await session.innerText()).includes(narrative));
-      assert.ok(!(await page.getByTestId("run-outcome").innerText()).includes(narrative));
     } finally {
       await endRun(runId);
     }
@@ -99,6 +106,7 @@ journey(
       await page.reload();
       await waitStatus(page, "ended");
       await openPanel(page.getByTestId("run-details"));
+      await openClassifier(page);
       await page.getByTestId("monitor-session-summary").click();
       const outcome = page.getByTestId("monitor-turn-outcome").last();
       await waitForAttribute(outcome, "data-state", "screened");

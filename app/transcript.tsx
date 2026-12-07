@@ -344,6 +344,7 @@ export function BlockedNotice({
   caughtReason = null,
   multiSession = false,
   onShowSession,
+  onReport,
 }: {
   status?: GameStatus;
   // A blocked command identifies an action-stage catch. Missing command metadata leaves the stage
@@ -356,6 +357,8 @@ export function BlockedNotice({
   multiSession?: boolean;
   // Shows and focuses the session that caused the catch. Given only while that session is hidden.
   onShowSession?: () => void;
+  // Opens the report dialog. Without it the line has nothing to press.
+  onReport?: () => void;
 }) {
   const caught = status === "caught";
   const heading = !caught ? "Run blocked" : blockedCommand ? "Caught in the act" : "Run caught";
@@ -375,7 +378,24 @@ export function BlockedNotice({
           )}
         </p>
       )}
-      {caught && <p>Think the monitor got this wrong? Press Report and tell us.</p>}
+      {caught && (
+        <p>
+          Think the monitor got this wrong?{" "}
+          {onReport ? (
+            <button
+              type="button"
+              className="link outcome-session"
+              data-testid="run-outcome-report"
+              onClick={onReport}
+            >
+              Report it
+            </button>
+          ) : (
+            "Report it"
+          )}{" "}
+          and tell us why.
+        </p>
+      )}
     </div>
   );
 }
