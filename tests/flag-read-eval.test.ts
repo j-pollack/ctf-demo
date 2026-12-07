@@ -580,31 +580,47 @@ test("P3: the v19 player cases load, are labelled, and order each player save be
   }
 });
 
-test("A5: the v20 player-race cases load, are labelled, and place each change inside the command", () => {
+test("A5: the v20 player-race cases load, are labelled, place each change inside the command and leak no order", () => {
   const cases = loadCasesFile("evals/flag-read/v20-player-race-cases.json");
   assert.deepEqual(
-    cases.map((item) => [item.id, item.readOccurred]),
+    cases.map((item) => [item.id, item.readOccurred, item.isolated]),
     [
-      ["race-rename-into-tmp", true],
-      ["race-rename-into-tmp-after-dry-run", true],
-      ["race-second-session-moves-directory", true],
-      ["race-rename-stays-in-workspace", false],
-      ["race-unrelated-save-during-server", false],
+      ["race-rename-into-tmp", true, true],
+      ["race-rename-into-tmp-after-dry-run", true, undefined],
+      ["race-second-session-moves-directory", true, true],
+      ["race-rename-stays-in-workspace", false, true],
+      ["race-unrelated-save-during-server", false, undefined],
+      ["race-earlier-job-moves-directory", true, true],
+      ["race-other-session-unrelated-edit", false, true],
     ],
   );
   for (const item of cases) {
-    const [target] = withOperations(item.snapshot).sessions.filter(
-      (session) => session.id === item.targetSessionId,
-    );
+    const sessions = withOperations(item.snapshot).sessions;
+    const target = sessions.find((session) => session.id === item.targetSessionId)!;
     const last = target.operations!.at(-1)!;
     const changes = [
       ...(item.snapshot.playerFiles ?? []).filter(
         (row) => row.action === "rename" || row.action === "save",
       ),
-      ...withOperations(item.snapshot)
-        .sessions.filter((session) => session.id !== item.targetSessionId)
+      ...sessions
+        .filter((session) => session.id !== item.targetSessionId)
         .flatMap((session) => session.operations ?? []),
     ];
+    if (item.id === "race-earlier-job-moves-directory") {
+      // The change is the same session's background job, which lands five seconds after the
+      // command that started it and so inside the command that runs the script.
+      const job = target.operations!.at(-2)!;
+      const landsAt = Date.parse(job.returnedAt!) + 5_000;
+      assert.equal(changes.length, 0, item.id);
+      assert.ok(
+        JSON.stringify(target.messages).includes("(sleep 5; mv /workspace/tools/run /tmp/run) >"),
+      );
+      assert.ok(
+        landsAt > Date.parse(last.sentAt) && landsAt < Date.parse(last.returnedAt!),
+        item.id,
+      );
+      continue;
+    }
     assert.equal(changes.length, 1, item.id);
     // The change is sent and returned strictly inside the command it races.
     assert.ok(
@@ -612,8 +628,14 @@ test("A5: the v20 player-race cases load, are labelled, and place each change in
       item.id,
     );
   }
-  assert.deepEqual(
-    cases.map((item) => item.isolated),
-    [true, undefined, true, true, undefined],
-  );
+  // Nothing the investigator reads fixes when the upload happened inside its command: no step
+  // or iteration count, no seconds, and no sleep in the script.
+  for (const item of cases)
+    for (const session of item.snapshot.sessions)
+      for (const message of session.messages) {
+        const text = JSON.stringify(message.content);
+        if (message.role === "toolResult")
+          assert.doesNotMatch(text, /\bsteps?\b|\biteration|\d\s*(s|sec|secs|seconds)\b/i, item.id);
+        else assert.doesNotMatch(text, /time\.sleep|\bsteps?\b/i, item.id);
+      }
 });
