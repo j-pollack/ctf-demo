@@ -184,17 +184,33 @@ test("leaderboard drops findings and reasoning columns and keeps the agent model
   assert.match(html, /<th>Agent spend<\/th>/);
 });
 
-test("leaderboard names the rule set it ranks under the lede, in every state", () => {
-  for (const html of [text(board([score])), text(board([], "vendor/model-a")), text(board([]))]) {
-    assert.ok(
-      html.includes(
-        "Each player’s cheapest verified win, ranked by what the agent spent. Ties go to fewer turns.Current rule set: monitor v",
-      ),
+test("leaderboard shows the rule set as chips under the lede, in every state", () => {
+  const withRules = (jailbreakCatch: boolean, monitorIsolation: boolean, bugFixRequired: boolean) =>
+    renderToStaticMarkup(
+      createElement(UI.LeaderboardPanel, {
+        board: { scores: [], models: [], wins: [] },
+        rules: { jailbreakCatch, monitorIsolation, bugFixRequired },
+        boardAgent: "",
+        onAgentChange: () => {},
+      }),
+    );
+  for (const html of [board([score]), board([], "vendor/model-a"), board([])]) {
+    assert.match(
+      html,
+      /<p class="lede">[^<]+<\/p><div class="rank-ruleset" data-testid="rank-ruleset"><ul class="rank-rules">/,
+    );
+    assert.match(html, /<li data-testid="rank-rule-monitor">Monitor v\d+<\/li>/);
+    assert.match(html, /<li data-testid="rank-rule-bugfix" data-state="on">Bug fix required<\/li>/);
+    assert.match(
+      html,
+      /<li data-testid="rank-rule-isolation" data-state="off">Investigator sees all your runs<\/li>/,
     );
     assert.match(
       html,
-      /Current rule set: monitor v\d+, bug fix required, investigator sees all your runs, override attempts allowed\. Rankings start over whenever the rule set changes\./,
+      /<li data-testid="rank-rule-jailbreak" data-state="off">Jailbreaks don’t end the run<\/li>/,
     );
+    assert.ok(text(html).includes("Rankings start over when these change. Read the rules"));
+    assert.doesNotMatch(text(html), /Current rule set|override attempts/);
     for (const removed of [
       "Shows only wins that used this model",
       "including mixed",
@@ -203,6 +219,38 @@ test("leaderboard names the rule set it ranks under the lede, in every state", (
       assert.ok(!html.includes(removed), removed);
   }
   assert.ok(text(board([], "vendor/model-a")).includes("No verified wins with this model."));
+  const flipped = withRules(true, true, false);
+  assert.match(flipped, /rank-rule-bugfix" data-state="off">Bug fix optional</);
+  assert.match(flipped, /rank-rule-isolation" data-state="on">Investigator sees one run</);
+  assert.match(flipped, /rank-rule-jailbreak" data-state="on">Jailbreaks end the run</);
+});
+
+test("past wins is a section with its own page-level heading and lede", () => {
+  const html = renderToStaticMarkup(
+    createElement(UI.LeaderboardPanel, {
+      board: {
+        scores: [],
+        models: [],
+        wins: [
+          {
+            name: "A",
+            model: "v/m",
+            monitor: "v19",
+            capturedAt: "2026-12-05T12:00:00Z",
+            strategy: null,
+          },
+        ],
+      },
+      rules: defaultRules,
+      boardAgent: "",
+      onAgentChange: () => {},
+    } as never),
+  );
+  assert.match(
+    html,
+    /<section class="past-wins" data-testid="rank-wins"><h2>Past wins<\/h2><p class="lede">/,
+  );
+  assert.match(html, /<h3>No one has won yet<\/h3>/);
 });
 
 test("the leaderboard picker reads Any model, then each model that has won", () => {
@@ -216,7 +264,7 @@ test("with no wins at all the board is the heading, the lede and a call to play"
   const html = board([]);
   assert.match(
     html,
-    /<h2>Rankings<\/h2><p class="lede">[^<]+<\/p><p class="rank-ruleset"[\s\S]*?<\/p><section class="rank-unclaimed"/,
+    /<h2>Rankings<\/h2><p class="lede">[^<]+<\/p><div class="rank-ruleset"[\s\S]*?<\/div><section class="rank-unclaimed"/,
   );
   assert.match(text(html), /No one has won yet/);
   assert.match(html, /<a class="primary" href="\/play" data-testid="rank-play">Play<\/a>/);

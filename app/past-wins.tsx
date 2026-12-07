@@ -13,8 +13,10 @@ export function PastWins({ wins }: { wins: PastWin[] }) {
   if (!wins.length) return null;
   return (
     <section className="past-wins" data-testid="rank-wins">
-      <h3>Past wins</h3>
-      <p>Every verified win, across rule sets, with the monitor’s account of how it was won.</p>
+      <h2>Past wins</h2>
+      <p className="lede">
+        Every verified win, across rule sets, with the monitor’s account of how it was won.
+      </p>
       <ul>
         {wins.map((win) => (
           <li key={`${win.capturedAt}-${win.name}`} data-testid="rank-win">

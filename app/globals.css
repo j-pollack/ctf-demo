@@ -829,16 +829,33 @@ form label {
 .table-wrap {
   overflow: auto;
 }
-/* /rank: which rule set the board ranks, read as part of the lede. */
+/* /rank: the rules the board ranks under, as chips under the lede. */
 .info .lede + .rank-ruleset {
-  margin-top: 8px;
+  margin-top: 12px;
 }
 .rank-ruleset {
   max-width: 40rem;
+}
+.rank-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rank-rules li {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+}
+.rank-ruleset p {
+  margin: 8px 0 0;
   color: var(--muted);
   font-size: 13px;
 }
-.rank-ruleset a {
+.rank-ruleset p a {
   font-size: inherit;
 }
 .rank-ruleset + * {
@@ -854,9 +871,9 @@ form label {
 }
 .rank-unclaimed h3 {
   margin: 0;
-  font-size: clamp(22px, 5vw, 30px);
-  letter-spacing: -0.5px;
-  line-height: 1.15;
+  font-size: 20px;
+  letter-spacing: -0.3px;
+  line-height: 1.2;
 }
 .rank-unclaimed p {
   margin: 10px 0 22px;
@@ -866,17 +883,12 @@ form label {
   display: inline-block;
   padding: 12px 24px;
 }
-/* /rank: every verified win, one ruled entry each, under the ranking. */
+/* /rank: every verified win, set apart from the board as a section of its own. */
 .past-wins {
   max-width: 40rem;
-  margin-top: 40px;
-}
-.past-wins h3 {
-  margin: 0;
-}
-.past-wins > p {
-  margin: 6px 0 12px;
-  color: var(--muted);
+  margin-top: 56px;
+  padding-top: 32px;
+  border-top: 1px solid var(--ink);
 }
 .past-wins ul {
   margin: 0;
