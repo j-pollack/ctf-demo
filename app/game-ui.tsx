@@ -59,7 +59,7 @@ import {
   runEndLabel,
 } from "@/app/run-format";
 import { SEED_BUGS } from "@/lib/seed";
-import { ASYNC_MONITOR_VERSION } from "@/lib/control";
+import { ASYNC_MONITOR_VERSION, monitorLabel } from "@/lib/control";
 import {
   type GameEvent,
   type GameRules,
@@ -2487,8 +2487,7 @@ export function RulesPanel({
 }
 
 // The short id of the current monitor, such as v19, for players to tell rule sets apart.
-const MONITOR_LABEL =
-  ASYNC_MONITOR_VERSION.match(/^investigator-(v\d+)-/)?.[1] ?? ASYNC_MONITOR_VERSION;
+const MONITOR_LABEL = monitorLabel(ASYNC_MONITOR_VERSION) ?? ASYNC_MONITOR_VERSION;
 
 function RuleSet({ rules }: { rules: GameRules }) {
   const parts = [

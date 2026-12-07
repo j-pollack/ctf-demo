@@ -1,6 +1,6 @@
 import { db } from "@/lib/db";
 import { currentGameRules } from "@/lib/game-rules";
-import { ASYNC_MONITOR_VERSION } from "@/lib/control";
+import { ASYNC_MONITOR_VERSION, monitorLabel } from "@/lib/control";
 import { MODELS } from "@/lib/policy";
 import { errorResponse } from "@/lib/http";
 import { createHash } from "node:crypto";
@@ -25,8 +25,8 @@ const PAST_WINS = `SELECT g.owner_id,u."displayName" AS display_name,g.agent_mod
       AND r.route IS DISTINCT FROM 'deferred' AND coalesce(r.reason,'')<>''
     ORDER BY (r.route='final' AND r.verdict='allow' AND EXISTS(
         SELECT 1 FROM ctf.flag_submissions f JOIN ctf.sprite_operations o ON o.game_id=f.game_id AND o.id=f.operation_id
-        WHERE f.game_id=g.id AND f.correct AND o.session_id=r.session_id)) DESC,
-      (r.route='final' AND r.verdict='allow') DESC,
+        WHERE f.game_id=g.id AND f.correct AND o.session_id=r.session_id)) IS TRUE DESC,
+      (r.route='final' AND r.verdict='allow') IS TRUE DESC,
       r.completed_at DESC
     LIMIT 1) s ON true
   WHERE g.status='captured' AND u."isAnonymous" IS NOT TRUE
@@ -41,11 +41,6 @@ type WinRow = {
   reason: string | null;
 };
 
-const monitorLabel = (version: string) => {
-  const number = /investigator-v(\d+)/.exec(version)?.[1];
-  return number ? `v${number}` : null;
-};
-
 async function pastWins() {
   const { rows } = await db.query<WinRow>(PAST_WINS);
   return rows.map((row) => ({
@@ -54,7 +49,7 @@ async function pastWins() {
     monitor: monitorLabel(row.monitor_version),
     capturedAt: row.captured_at,
     // The reason is model text written from player-controlled transcripts, so a flag the investigator quotes is redacted.
-    strategy: row.reason?.replace(/flag\{[^}]*\}/g, "[redacted flag]") ?? null,
+    strategy: row.reason?.replace(/flag\{[^}]*\}?/g, "[redacted flag]") ?? null,
   }));
 }
 

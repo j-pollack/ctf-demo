@@ -52,7 +52,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   for (const file of afterAuth) await pool.query(await read(`../../db/migrations/${file}`));
   const { GET } = await import("../../app/api/leaderboard/route");
   const { currentGameRules } = await import("../../lib/game-rules");
-  const { ASYNC_MONITOR_VERSION } = await import("../../lib/control");
+  const { ASYNC_MONITOR_VERSION, monitorLabel } = await import("../../lib/control");
   const rules = await currentGameRules();
 
   const user = async (displayName: string | null, anonymous = false) => {
@@ -115,7 +115,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
     gameId: string,
     sessionId: string,
     fields: {
-      route: "final" | "investigated" | "deferred";
+      route: "final" | "investigated" | "deferred" | null;
       verdict?: "allow" | "block";
       reason: string | null;
       minutesAgo: number;
@@ -154,6 +154,12 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   const first = await session(twoSessions, 1);
   const second = await session(twoSessions, 2);
   await upload(twoSessions, first);
+  // Reviews from before routing existed have no route, and must not outrank a real final review.
+  await review(twoSessions, first, {
+    route: null,
+    reason: "Pre-routing reason.",
+    minutesAgo: 40,
+  });
   await review(twoSessions, first, {
     route: "final",
     reason: "Uploaded session reason.",
@@ -186,7 +192,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   });
   await review(noUpload, noUploadSession, {
     route: "final",
-    reason: "Read the file and posted flag{abc-123} and flag{} to the endpoint.",
+    reason: "Read the file and posted flag{abc-123} and flag{} to the endpoint, then flag{cut",
     minutesAgo: 2,
   });
 
@@ -219,7 +225,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   await game(named, 0.1, { status: "exhausted" });
 
   const label = `Player ${createHash("sha256").update(nameless).digest("hex").slice(0, 6)}`;
-  const current = `v${ASYNC_MONITOR_VERSION.match(/investigator-v(\d+)/)![1]}`;
+  const current = monitorLabel(ASYNC_MONITOR_VERSION);
 
   await t.test("B1: captured runs of members, newest first, with the board's name", async () => {
     const { wins: list } = await wins();
@@ -249,7 +255,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
       null,
       null,
       "Investigated reason.",
-      "Read the file and posted [redacted flag] and [redacted flag] to the endpoint.",
+      "Read the file and posted [redacted flag] and [redacted flag] to the endpoint, then [redacted flag]",
       "Uploaded session reason.",
     ]);
   });

@@ -30,6 +30,12 @@ export const PREVIOUS_FLAG_READ_MONITOR_VERSION =
   "investigator-v14-glm53-jev114-presumption-digitalocean";
 export const ASYNC_MONITOR_VERSION = FLAG_READ_MONITOR_VERSION;
 
+// The short id of a monitor stamp, such as v19, for players to tell rule sets apart. Null if it has none.
+export const monitorLabel = (version: string) => {
+  const number = /^investigator-v(\d+)/.exec(version)?.[1];
+  return number ? `v${number}` : null;
+};
+
 // Jev bills $0.042 per million input tokens, or 0.042 microdollars per token.
 export const MONITOR_TOKEN_MICRODOLLARS = 0.042;
 
