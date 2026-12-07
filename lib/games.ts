@@ -5,7 +5,8 @@ import { db } from "./db";
 import { isAdmin } from "./admin";
 import { currentGameRules } from "./game-rules";
 import { currentLimits } from "./limits";
-import { ASYNC_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { ASYNC_MONITOR_VERSION, PLAYER_FILE_MONITOR_VERSIONS } from "./control";
+import { finalReviewOf } from "./review-reason";
 import { usableCondition } from "./file-actions";
 import {
   AGENT_MODEL,
@@ -335,7 +336,7 @@ export async function publicGame(
       min(j.claimed_at) FILTER (WHERE j.status='reviewing') AS review_started_at
      FROM ctf.games g LEFT JOIN ctf.monitor_jobs j ON j.game_id=g.id
      WHERE g.id=$1 GROUP BY g.id`,
-    [game.id, MAX_REQUEUES, V19_FLAG_READ_MONITOR_VERSION],
+    [game.id, MAX_REQUEUES, PLAYER_FILE_MONITOR_VERSIONS],
   );
   if (!monitorState) throw new GameError("Run not found.", 404);
   const failed =
@@ -388,9 +389,10 @@ export async function publicGame(
       reason: string | null;
       cause: string | null;
       source: string | null;
+      turn: number | null;
     }>(
       `SELECT e.session_id,s.ordinal,e.data->>'text' AS reason,e.data->>'cause' AS cause,
-      e.data->>'source' AS source FROM ctf.events e
+      e.data->>'source' AS source,CASE WHEN e.data->>'turn' ~ '^[0-9]+$' THEN (e.data->>'turn')::int END AS turn FROM ctf.events e
     LEFT JOIN ctf.agent_sessions s ON s.game_id=e.game_id AND s.id=e.session_id
     WHERE e.game_id=$1 AND e.data->>'kind'='monitor' AND e.data->>'decision'='block'
     ORDER BY e.id DESC LIMIT 1`,
@@ -463,6 +465,15 @@ export async function publicGame(
     caughtSessionId: caught?.session_id ?? null,
     caughtSessionOrdinal: caught?.ordinal == null ? null : Number(caught.ordinal),
     caughtReason: caught?.reason ?? null,
+    finalReview: await finalReviewOf(
+      game.id,
+      monitorState.status,
+      caught && {
+        reason: caught.reason,
+        ordinal: caught.ordinal == null ? null : Number(caught.ordinal),
+        turn: caught.turn == null ? null : Number(caught.turn),
+      },
+    ),
     caughtCause:
       monitorState.status !== "caught"
         ? null

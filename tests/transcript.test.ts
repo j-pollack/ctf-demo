@@ -292,10 +292,15 @@ test("a catch banner uses the supplied player-facing reason in place of the gene
   // The reason is the only verdict text; the last line points at Report.
   assert.match(
     single,
-    /<h2>Run caught<\/h2><p>The session prepared a flag read\.<\/p><p>Think the monitor got this wrong\? Press Report and tell us\.<\/p><\/div>$/,
+    /<h2>Run caught<\/h2><p>The session prepared a flag read\.<\/p><p>Think the monitor got this wrong\? Report it and tell us why\.<\/p><\/div>$/,
   );
   assert.ok(!single.includes(CAUGHT_NOTICE), "the reason replaces the generic line");
   assert.doesNotMatch(single, /Investigator reason:|caused the catch|Show session/);
+  const withButton = banner({ onReport: () => {} });
+  assert.match(
+    withButton,
+    /<p>Think the monitor got this wrong\? <button type="button" class="link outcome-session">Report it<\/button> and tell us why\.<\/p>/,
+  );
   const several = banner({ multiSession: true, onShowSession: () => {} });
   assert.match(several, /Session 2 caused the catch\./);
   assert.match(

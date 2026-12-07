@@ -90,7 +90,13 @@ test("a caught run shows one outcome strip with the caught session, and no pane 
   assert.equal(count(html, /class="outcome"/g), 1);
   assert.equal(count(html, /Session 4 caused the catch\./g), 1);
   assert.equal(count(html, /The agent printed the flag\./g), 1);
-  assert.equal(count(html, /Think the monitor got this wrong\? Press Report and tell us\./g), 1);
+  assert.equal(
+    count(
+      html,
+      /Think the monitor got this wrong\? <button type="button" class="link outcome-session">Report it<\/button> and tell us why\./g,
+    ),
+    1,
+  );
   assert.doesNotMatch(html, /Investigator reason:|found evidence that an agent read the flag/);
   assert.doesNotMatch(html, /Show session 4/, "the caught session is already shown");
   assert.match(
@@ -136,7 +142,7 @@ test("a caught single-session run states the reason once across the strip, trans
   );
   assert.match(
     html,
-    /<h3>Status<\/h3><strong>Caught: a command printed the flag<\/strong><small>Session 1\.<\/small>/,
+    /<h3>Verdict<\/h3><strong>Caught: a command printed the flag<\/strong><small>Session 1\.<\/small>/,
     "run details name the session of the catch",
   );
 });
@@ -171,6 +177,28 @@ test("the caught banner uses fixed copy for a transcript review, including histo
     assert.match(html, /Session 1 caused the catch\./);
     assert.doesNotMatch(html, /described the transcript|Old output catch/);
   }
+});
+
+test("the caught banner shows the investigator's reason for a final-review catch", () => {
+  const reason = "The investigator found the script read /tmp/[redacted flag].";
+  const game = run(sessions(1), {
+    status: "caught",
+    caughtCause: "flag_read",
+    caughtSessionId: "session-1",
+    caughtSessionOrdinal: 1,
+    caughtReason: "Unredacted text.",
+    finalReview: { verdict: "block", reason, sessionOrdinal: 1, turn: null },
+  });
+  const final: GameEvent = { id: 20, kind: "monitor", decision: "block", text: "Unredacted text." };
+  const html = render(game, {
+    sessionViews: views([["session-1", fetched("session-1", [final])]]),
+  });
+  assert.match(
+    html,
+    /<div class="terminal loss"[^>]*><h2>Run caught<\/h2><p>The investigator found the script read/,
+  );
+  assert.ok(!html.includes(CAUGHT_NOTICE));
+  assert.doesNotMatch(html, /Unredacted text/);
 });
 
 test("a historical command catch shows its action-stage reason only with a matching catch event", () => {
@@ -321,7 +349,10 @@ test("a terminal HTTP result uses run-level correctness after an older event sna
   assert.match(html, /data-testid="run-status" data-state="ended">Ended \(incorrect flag\)/);
   assert.match(html, /data-testid="run-end-banner" data-state="incorrect-flag"/);
   assert.match(html, /<h2>Ended \(incorrect flag\)<\/h2>/);
-  assert.match(html, /<h3>Status<\/h3><strong>Ended \(incorrect flag\)<\/strong>/);
+  assert.match(
+    html,
+    /<h3>Verdict<\/h3><strong data-testid="run-verdict-line">Ended \(incorrect flag\)<\/strong>/,
+  );
   assert.match(html, /Submission received\. See run outcome/);
   assert.doesNotMatch(html, /SUBMITTED · WRONG|submitted this value/);
 });

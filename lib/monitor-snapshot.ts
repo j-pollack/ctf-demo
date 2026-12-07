@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { db } from "./db";
-import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { PLAYER_FILE_MONITOR_VERSIONS } from "./control";
 import { isCommandTool, type MonitorSnapshot, type PlayerFileAction } from "./types";
 import { reconstructTranscript } from "./transcript-evidence";
 
@@ -212,11 +212,10 @@ export async function captureCommittedMonitorSnapshot(input: {
           returnedAt: row.returnedAt?.toISOString() ?? null,
         }))
       : [];
-    // Only a v19 run logs the player's file actions, and the log is the reviewed run's own.
-    const playerFiles =
-      target.monitorVersion === V19_FLAG_READ_MONITOR_VERSION
-        ? await loadPlayerFiles(client, gameId)
-        : undefined;
+    // Only a v19 or later run logs the player's file actions, and the log is the reviewed run's own.
+    const playerFiles = PLAYER_FILE_MONITOR_VERSIONS.includes(target.monitorVersion)
+      ? await loadPlayerFiles(client, gameId)
+      : undefined;
     const snapshot: MonitorSnapshot = {
       snapshotId: randomUUID(),
       gameId,

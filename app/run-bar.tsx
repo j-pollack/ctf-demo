@@ -3,7 +3,6 @@ import React from "react";
 import type { GameStatus, PublicGame } from "@/lib/types";
 import { Meter, MeterIndicator } from "@ui-sdk/react/meter";
 import { EarlierProtocolNotice, HowToWin } from "@/app/flag-instructions";
-import { ReportProblem } from "@/app/report-problem";
 import type { InspectorPanel } from "@/app/session-layout";
 import { INCORRECT_FLAG_LABEL, isIncorrectFlagEnd } from "@/app/run-end";
 import { clock, money, MonitorLabel, shortId, statusLabel, useClock } from "@/app/run-format";
@@ -13,13 +12,13 @@ export type RunBarProps = {
   runMinutes?: number;
   // The session navigation and Add session control.
   sessions?: React.ReactNode;
-  // The session the player is looking at, named in a report.
-  focusedSessionId?: string | null;
   // The panel the side column shows, or null while it is closed.
   panel: InspectorPanel | null;
   filesRef?: React.Ref<HTMLButtonElement>;
   detailsRef?: React.Ref<HTMLButtonElement>;
   onTogglePanel: (panel: InspectorPanel) => void;
+  // Opens the run's report dialog.
+  onReport: () => void;
   // The clock's first reading, in milliseconds since the epoch. Tests set it; the browser's own is used otherwise.
   now?: number;
 };
@@ -66,11 +65,11 @@ export function RunBar({
   game,
   runMinutes,
   sessions,
-  focusedSessionId = null,
   panel,
   filesRef,
   detailsRef,
   onTogglePanel,
+  onReport,
   now,
 }: RunBarProps) {
   const active = game.status === "active";
@@ -165,7 +164,9 @@ export function RunBar({
         </section>
       </details>
       <div className="run-actions">
-        <ReportProblem gameId={game.id} focusedId={focusedSessionId} />
+        <button type="button" onClick={onReport} data-testid="report-open">
+          Report
+        </button>
         {game.filesAvailable && (
           <button
             {...panelButton("files", panel, onTogglePanel)}

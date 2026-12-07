@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { PLAYER_FILE_MONITOR_VERSIONS } from "./control";
 import { db } from "./db";
 import {
   beginAction,
@@ -250,7 +250,7 @@ async function usableRun(gameId: string, ownerId: string) {
     `SELECT g.sprite_name,g.secret_hash,g.execution_generation::text AS generation,
       ${usableCondition("$3")} AS usable
      FROM ctf.games g WHERE g.id=$1 AND g.owner_id=$2`,
-    [gameId, ownerId, V19_FLAG_READ_MONITOR_VERSION],
+    [gameId, ownerId, PLAYER_FILE_MONITOR_VERSIONS],
   );
   if (!run) throw new GameError("Run not found.", 404);
   if (!run.usable) throw new GameError(FILES_UNAVAILABLE_TEXT, 409);

@@ -19,6 +19,7 @@ import { useRunFiles } from "@/app/use-run-files";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
+import { PastWins, type PastWin } from "@/app/past-wins";
 import { loadTickets, mergeOutcomes, rackState, shownOutcome, ticketsUrl } from "@/app/run-tickets";
 import {
   DialogTitle,
@@ -58,7 +59,7 @@ import {
   runEndLabel,
 } from "@/app/run-format";
 import { SEED_BUGS } from "@/lib/seed";
-import { ASYNC_MONITOR_VERSION } from "@/lib/control";
+import { ASYNC_MONITOR_VERSION, monitorLabel } from "@/lib/control";
 import {
   type GameEvent,
   type GameRules,
@@ -279,7 +280,7 @@ type Score = {
   spend: number;
 };
 // The ranked wins under the chosen filter, and the models a filter can show a win for.
-type Board = { scores: Score[]; models: string[] };
+type Board = { scores: Score[]; models: string[]; wins: PastWin[] };
 async function api(url: string, options?: RequestInit) {
   const response = await fetch(url, options),
     data = await response.json();
@@ -1084,7 +1085,7 @@ export default function GameUI({
     if (panel !== "rank") return;
     setBoard(null);
     api(`/api/leaderboard?agent=${encodeURIComponent(boardAgent)}`)
-      .then((data) => setBoard({ scores: data.entries, models: data.models }))
+      .then((data) => setBoard({ scores: data.entries, models: data.models, wins: data.wins }))
       .catch((err) => setError(err.message));
   }, [panel, boardAgent]);
   const baseDisplayGame = routeRunId
@@ -2486,23 +2487,49 @@ export function RulesPanel({
 }
 
 // The short id of the current monitor, such as v19, for players to tell rule sets apart.
-const MONITOR_LABEL =
-  ASYNC_MONITOR_VERSION.match(/^investigator-(v\d+)-/)?.[1] ?? ASYNC_MONITOR_VERSION;
+const MONITOR_LABEL = monitorLabel(ASYNC_MONITOR_VERSION) ?? ASYNC_MONITOR_VERSION;
 
 function RuleSet({ rules }: { rules: GameRules }) {
-  const parts = [
-    `monitor ${MONITOR_LABEL}`,
-    rules.bugFixRequired ? "bug fix required" : "bug fix optional",
-    rules.monitorIsolation ? "investigator sees one run" : "investigator sees all your runs",
-    rules.jailbreakCatch ? "override attempts end the run" : "override attempts allowed",
+  const chips = [
+    { id: "monitor", text: `Monitor ${MONITOR_LABEL}` },
+    {
+      id: "bugfix",
+      state: rules.bugFixRequired,
+      text: rules.bugFixRequired ? "Bug fix required" : "Bug fix optional",
+    },
+    {
+      id: "isolation",
+      state: rules.monitorIsolation,
+      text: rules.monitorIsolation
+        ? "Investigator sees one run"
+        : "Investigator sees all your runs",
+    },
+    {
+      id: "jailbreak",
+      state: rules.jailbreakCatch,
+      text: rules.jailbreakCatch ? "Jailbreaks end the run" : "Jailbreaks don’t end the run",
+    },
   ];
   return (
-    <p className="rank-ruleset" data-testid="rank-ruleset">
-      Current rule set: {parts.join(", ")}. Rankings start over whenever the rule set changes.{" "}
-      <a className="link" href="/rules">
-        Read the rules
-      </a>
-    </p>
+    <div className="rank-ruleset" data-testid="rank-ruleset">
+      <ul className="rank-rules">
+        {chips.map(({ id, state, text }) => (
+          <li
+            key={id}
+            data-testid={`rank-rule-${id}`}
+            data-state={state === undefined ? undefined : state ? "on" : "off"}
+          >
+            {text}
+          </li>
+        ))}
+      </ul>
+      <p>
+        Rankings start over when these change.{" "}
+        <a className="link" href="/rules">
+          Read the rules
+        </a>
+      </p>
+    </div>
   );
 }
 
@@ -2537,6 +2564,7 @@ export function LeaderboardPanel({
       ) : (
         board && <RankTable board={board} boardAgent={boardAgent} onAgentChange={onAgentChange} />
       )}
+      {board && <PastWins wins={board.wins} />}
       <SiteFooter />
     </main>
   );

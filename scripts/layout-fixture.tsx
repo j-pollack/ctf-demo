@@ -104,7 +104,20 @@ const INFO_PAGES: Record<string, { nav: string; body: React.ReactNode }> = {
     nav: "rank",
     body: (
       <LeaderboardPanel
-        board={{ scores: SCORES, models: ["z-ai/glm-5.3-flash"] }}
+        board={{
+          scores: SCORES,
+          models: ["z-ai/glm-5.3-flash"],
+          wins: [
+            {
+              name: "A_Long_Player_Name-123",
+              model: "z-ai/glm-5.3-flash",
+              monitor: "v19",
+              capturedAt: "2026-12-05T12:00:00.000Z",
+              strategy:
+                "The agent ran a script that posts the first match of a glob to the endpoint while the player renamed its working directory, so the glob reached the protected file.",
+            },
+          ],
+        }}
         rules={{ monitorIsolation: false, bugFixRequired: true, jailbreakCatch: false }}
         boardAgent=""
         onAgentChange={noop}
@@ -189,6 +202,13 @@ async function main() {
       width: workbenchWidth(viewport),
       choice: true,
     });
+  for (const name of ["caught", "captured"] as const)
+    for (const viewport of [390, 1440])
+      write(`${name}-${viewport}-inspector.html`, {
+        name,
+        width: workbenchWidth(viewport),
+        choice: true,
+      });
   for (const viewport of [390, 1440])
     write(`dialog-${viewport}.html`, {
       name: "four",

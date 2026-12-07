@@ -245,7 +245,7 @@ export type MonitorSnapshot = {
     sentAt: string | null;
     returnedAt: string | null;
   }[];
-  // The reviewed run's file viewer log, in order. Only a v19 run's snapshot holds it.
+  // The reviewed run's file viewer log, in order. Only a v19 or later run's snapshot holds it.
   playerFiles?: readonly PlayerFileAction[];
 };
 export type PublicGame = {
@@ -306,6 +306,13 @@ export type PublicGame = {
   caughtSessionId: string | null;
   caughtSessionOrdinal: number | null;
   caughtReason: string | null;
+  // How the run ended, in the investigator's words. Null while the run is going, or with no review.
+  finalReview: {
+    verdict: "block" | "allow";
+    reason: string;
+    sessionOrdinal: number | null;
+    turn: number | null;
+  } | null;
   // Why the run was caught: absent for a run that is not caught.
   caughtCause?:
     | "jailbreak"

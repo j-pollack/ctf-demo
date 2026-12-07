@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { V19_FLAG_READ_MONITOR_VERSION } from "./control";
+import { PLAYER_FILE_MONITOR_VERSIONS } from "./control";
 import { db } from "./db";
 import { OVER_TIME, transaction } from "./games";
 import { FILES_UNAVAILABLE_TEXT } from "./file-messages";
@@ -78,11 +78,11 @@ const RESULTS: Record<number, ActionResult> = {
 export const resultOfStatus = (status: number): ActionResult => RESULTS[status] ?? "failed";
 
 // A run the viewer may act on, for a games row aliased `g`: active, in time, asynchronous, with
-// its sandbox, stamped v19 (so that every action is logged for the monitor), and with no upload
-// waiting to be graded. `version` is the placeholder that holds the v19 stamp.
+// its sandbox, stamped v19 or later (so that every action is logged for the monitor), and with no
+// upload waiting to be graded. `version` is the placeholder that holds PLAYER_FILE_MONITOR_VERSIONS.
 export const usableCondition = (version: string) =>
   `coalesce(g.status='active' AND NOT ${OVER_TIME} AND g.monitor_mode='async'
-        AND g.sprite_deleted_at IS NULL AND g.monitor_version=${version}
+        AND g.sprite_deleted_at IS NULL AND g.monitor_version = ANY(${version}::text[])
         AND NOT EXISTS(SELECT 1 FROM ctf.flag_submissions r WHERE r.game_id=g.id AND r.promoted_at IS NULL),
         false)`;
 
@@ -95,7 +95,7 @@ export async function beginAction(gameId: string, entry: ActionEntry) {
       rows: [run],
     } = await client.query<{ usable: boolean }>(
       `SELECT ${usableCondition("$2")} AS usable FROM ctf.games g WHERE g.id=$1 FOR UPDATE`,
-      [gameId, V19_FLAG_READ_MONITOR_VERSION],
+      [gameId, PLAYER_FILE_MONITOR_VERSIONS],
     );
     if (!run?.usable) throw new GameError(FILES_UNAVAILABLE_TEXT, 409);
     const {

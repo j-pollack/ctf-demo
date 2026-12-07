@@ -14,6 +14,7 @@ const render = (game: PublicGame, extra: Partial<RunBarProps> = {}) =>
       game,
       panel: null,
       onTogglePanel: () => {},
+      onReport: () => {},
       ...extra,
     }),
   );
@@ -174,7 +175,13 @@ test("a finished run shows its outcome instead of risk", () => {
 
 const buttons = (extra: Partial<RunBarProps> = {}) =>
   renderWithTestIds(
-    createElement(RunBar, { game: active, panel: null, onTogglePanel: () => {}, ...extra }),
+    createElement(RunBar, {
+      game: active,
+      panel: null,
+      onTogglePanel: () => {},
+      onReport: () => {},
+      ...extra,
+    }),
   );
 const tag = (html: string, id: string) =>
   html.match(new RegExp(`<button[^>]*data-testid="${id}"[^>]*>`))?.[0] ?? "";
@@ -232,6 +239,7 @@ const timeLeft = (game: PublicGame) =>
           game,
           panel: null,
           onTogglePanel: () => {},
+          onReport: () => {},
           now: clockNow,
         }),
       ),
@@ -258,7 +266,7 @@ test("C8: a run with no end, or one that is no longer active, shows no clock", (
 test("D4: the run bar names the run and has neither New run nor End run", () => {
   for (const game of [active, { ...active, status: "ended" as const }]) {
     const html = renderWithTestIds(
-      createElement(RunBar, { game, panel: null, onTogglePanel: () => {} }),
+      createElement(RunBar, { game, panel: null, onTogglePanel: () => {}, onReport: () => {} }),
     );
     assert.match(html, /<span class="run-id">Run <strong>27EEA982<\/strong><\/span>/);
     assert.doesNotMatch(html, /run-new|run-end|run-switcher|New run|End run/);

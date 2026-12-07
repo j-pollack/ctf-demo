@@ -102,17 +102,22 @@ export function ReportForm({ gameId, focusedId }: { gameId: string; focusedId: s
   );
 }
 
-export function ReportProblem({ gameId, focusedId }: { gameId: string; focusedId: string | null }) {
-  const [open, setOpen] = useState(false);
+// The one report dialog of a run. The run bar's Report button and the caught band both open it.
+export function ReportDialog({
+  gameId,
+  focusedId,
+  open,
+  onClose,
+}: {
+  gameId: string;
+  focusedId: string | null;
+  open: boolean;
+  onClose: () => void;
+}) {
   return (
-    <>
-      <button type="button" onClick={() => setOpen(true)} data-testid="report-open">
-        Report
-      </button>
-      <RunDialog open={open} busy={false} onClose={() => setOpen(false)}>
-        <DialogTitle>Report a problem</DialogTitle>
-        <ReportForm gameId={gameId} focusedId={focusedId} />
-      </RunDialog>
-    </>
+    <RunDialog open={open} busy={false} onClose={onClose}>
+      <DialogTitle>Report a problem</DialogTitle>
+      <ReportForm gameId={gameId} focusedId={focusedId} />
+    </RunDialog>
   );
 }
