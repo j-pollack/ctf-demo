@@ -37,6 +37,7 @@ const bar = (game: PublicGame) =>
       game,
       panel: null,
       onTogglePanel: () => {},
+      onReport: () => {},
     }),
   );
 const entries = (events: GameEvent[]) =>

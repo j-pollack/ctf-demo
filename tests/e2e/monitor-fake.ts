@@ -39,11 +39,11 @@ function snapshotOf(request: { messages: Message[] }): Snapshot {
   return JSON.parse(text.slice(start + 2)).snapshot;
 }
 
-// A v19 review always shows the player's file log, apart from the target transcript. Its rows are
+// A v20 review always shows the player's file log, apart from the target transcript. Its rows are
 // the player's own, and each is bounded and carries its hash.
 function playerFilesOf(snapshot: Snapshot): Row[] {
   const log = snapshot.playerFiles;
-  assert.ok(log, "a v19 review shows the player's file log");
+  assert.ok(log, "a v20 review shows the player's file log");
   assert.ok(typeof log.sessionId === "string" && log.sessionId !== snapshot.targetSessionId);
   assert.ok(Number.isInteger(log.omittedRows) && log.omittedRows >= 0, "omittedRows");
   assert.ok(Array.isArray(log.rows), "rows");
@@ -146,7 +146,7 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
       );
       assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
       const system = request.messages.find((message: Message) => message.role === "system");
-      assert.match(textOf(system?.content), /the player's file log/, "the v19 prompt");
+      assert.match(textOf(system?.content), /the player's file log/, "the v20 prompt");
       const snapshot = snapshotOf(request as { messages: Message[] });
       const rows = targetRows(snapshot);
       playerFilesOf(snapshot);

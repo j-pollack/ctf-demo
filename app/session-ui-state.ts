@@ -90,6 +90,7 @@ export function preserveTerminalRunState(current: PublicGame, next: PublicGame):
     caughtSessionId: current.caughtSessionId,
     caughtSessionOrdinal: current.caughtSessionOrdinal,
     caughtReason: current.caughtReason,
+    finalReview: current.finalReview,
     caughtCause: current.caughtCause,
     refusedTexts: current.refusedTexts,
   };

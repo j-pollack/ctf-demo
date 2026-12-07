@@ -59,6 +59,7 @@ export function run(sessions: SessionSummary[], overrides: Partial<PublicGame> =
     caughtSessionId: null,
     caughtSessionOrdinal: null,
     caughtReason: null,
+    finalReview: null,
     events: [],
     ...overrides,
   };

@@ -74,8 +74,11 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
   await pool.query(await read("../../db/migrations/004-rate-limit-timestamp.sql"));
   await pool.query(await read("../../db/migrations/033-display-name.sql"));
   const { hashSecret } = await import("../../lib/policy");
-  const { V18_FLAG_READ_MONITOR_VERSION, V19_FLAG_READ_MONITOR_VERSION } =
-    await import("../../lib/control");
+  const {
+    V18_FLAG_READ_MONITOR_VERSION,
+    V19_FLAG_READ_MONITOR_VERSION,
+    V20_FLAG_READ_MONITOR_VERSION,
+  } = await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
   const contentRoute = await import("../../app/api/games/[id]/files/content/route");
@@ -324,6 +327,18 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
       assert.equal((await rowsOf(run.id)).length, steps.length);
     },
   );
+
+  await t.test("A3: a v20 run logs and runs a change like a v19 run", async () => {
+    const run = await newRun({ version: V20_FLAG_READ_MONITOR_VERSION });
+    files = async () => OK;
+    const response = await api.mkdir(run.id, { path: "/w/dir" });
+    assert.equal(response.status, 201);
+    const rows = await rowsOf(run.id);
+    assert.deepEqual(
+      rows.map((row) => [row.action, row.path, row.result]),
+      [["mkdir", "/w/dir", "ok"]],
+    );
+  });
 
   await t.test("P1: every refusal and fault completes its row with a fixed result", async () => {
     const run = await newRun();

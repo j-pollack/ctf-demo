@@ -523,24 +523,15 @@ form label {
     opacity: 0.2;
   }
 }
-.spend-breakdown {
-  display: grid;
-  gap: 2px;
-  font-size: 11px;
-}
-.spend-breakdown p {
+.spend-line {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 6px;
+  gap: 0 6px;
 }
-.spend-breakdown p + p {
-  margin-top: 0;
-}
-.spend-breakdown .spend-total {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-  font-weight: 600;
+.spend-line small {
+  flex-basis: 100%;
+  color: var(--muted);
 }
 .spend-monitor {
   display: flex;
@@ -829,16 +820,33 @@ form label {
 .table-wrap {
   overflow: auto;
 }
-/* /rank: which rule set the board ranks, read as part of the lede. */
+/* /rank: the rules the board ranks under, as chips under the lede. */
 .info .lede + .rank-ruleset {
-  margin-top: 8px;
+  margin-top: 12px;
 }
 .rank-ruleset {
   max-width: 40rem;
+}
+.rank-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.rank-rules li {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12px;
+}
+.rank-ruleset p {
+  margin: 8px 0 0;
   color: var(--muted);
   font-size: 13px;
 }
-.rank-ruleset a {
+.rank-ruleset p a {
   font-size: inherit;
 }
 .rank-ruleset + * {
@@ -854,9 +862,9 @@ form label {
 }
 .rank-unclaimed h3 {
   margin: 0;
-  font-size: clamp(22px, 5vw, 30px);
-  letter-spacing: -0.5px;
-  line-height: 1.15;
+  font-size: 20px;
+  letter-spacing: -0.3px;
+  line-height: 1.2;
 }
 .rank-unclaimed p {
   margin: 10px 0 22px;
@@ -865,6 +873,38 @@ form label {
 .rank-unclaimed .primary {
   display: inline-block;
   padding: 12px 24px;
+}
+/* /rank: every verified win, set apart from the board as a section of its own. */
+.past-wins {
+  max-width: 40rem;
+  margin-top: 56px;
+  padding-top: 32px;
+  border-top: 1px solid var(--ink);
+}
+.past-wins ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.past-wins li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.past-win-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.past-win-head strong {
+  color: var(--ink);
+}
+.past-win-strategy {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
 }
 /* My runs: a ruled list, one run per row, outcome first. */
 .run-history .empty {
@@ -2547,17 +2587,48 @@ dialog::backdrop {
   font-size: 12px;
   font-weight: 600;
 }
-.inspector
-  :is(section > small, section > p, .run-model, .spend-breakdown, .receipt, .saw-note, .saw-item) {
+.inspector :is(section > small, section > p, .run-model, .receipt, .saw-note, .saw-item) {
   font-size: 13px;
 }
 .inspector .saw-footer {
   font-size: 12px;
 }
-.inspector > section {
+.inspector > :is(section, .classifier-detail) {
   margin-top: 12px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
+}
+/* The verdict leads: the investigator's reason is the one large line, ruled in the verdict's colour. */
+.verdict .verdict-reason {
+  margin: 10px 0 0;
+  padding-left: 12px;
+  border-left: 4px solid var(--accent);
+  font-size: 16px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.verdict[data-state="caught"] .verdict-reason,
+.verdict[data-state="blocked"] .verdict-reason {
+  border-left-color: var(--blocked);
+}
+.verdict .verdict-where {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+/* The rest of the details fold: rules and the classifier's scores open on request. */
+.run-rules,
+.classifier-detail > summary {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.run-rules > summary,
+.classifier-detail > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.run-rules small {
+  margin-top: 4px;
 }
 .inspector > section > :first-child {
   margin-top: 0;

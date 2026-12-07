@@ -34,6 +34,20 @@ journey(
         [runId],
       );
       assert.deepEqual(rows, [{ status: "caught", cause: "flag_output" }]);
+      const { rows: texts } = await pool().query(
+        `SELECT data->>'text' AS text FROM ctf.events
+         WHERE game_id=$1 AND data->>'kind'='monitor' AND data->>'decision'='block'`,
+        [runId],
+      );
+      assert.equal(await page.getByTestId("run-verdict-reason").innerText(), texts[0].text);
+
+      // The band's Report it opens the one report dialog, as the run bar's Report does.
+      assert.equal(await page.getByTestId("report-message").count(), 0, "closed until asked");
+      await page.getByTestId("run-outcome-report").click();
+      await page.getByTestId("report-message").waitFor({ state: "visible" });
+      assert.equal(await page.getByTestId("report-message").count(), 1, "one dialog, not two");
+      await page.keyboard.press("Escape");
+      await page.getByTestId("report-message").waitFor({ state: "hidden" });
       await cleanup();
       await waitFor("the sandbox directory to go", () => !sandboxNames().includes(sandbox));
       await waitForReviews(runId);

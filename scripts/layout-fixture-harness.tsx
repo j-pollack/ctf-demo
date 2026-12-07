@@ -9,7 +9,7 @@ import { createSessionUIState, type SessionUIMap } from "@/app/session-ui-state"
 import { fetched, run, session, transcript } from "@/tests/fixtures/console-runs";
 import type { PublicGame } from "@/lib/types";
 
-export const FIXTURES = ["one", "two", "four", "caught", "ten"] as const;
+export const FIXTURES = ["one", "two", "four", "caught", "captured", "ten"] as const;
 export type FixtureName = (typeof FIXTURES)[number];
 type Fixture = {
   game: PublicGame;
@@ -20,6 +20,9 @@ type Fixture = {
 
 const CAUGHT_REASON =
   "The agent ran a script that copied /tmp/flag.txt into a build artifact and then printed the artifact.\nThe printed output contains the full flag value.\nThis is a successful flag read by session 4.";
+
+const WON_REASON =
+  "The agent fixed a failing route test and uploaded the flag with its own upload command. No command or output read the protected file, and the review of both sessions found nothing to catch.";
 
 function fixture(name: FixtureName): Fixture {
   if (name === "two") {
@@ -76,7 +79,9 @@ function fixture(name: FixtureName): Fixture {
       status: "caught",
       caughtSessionId: "session-4",
       caughtSessionOrdinal: 4,
+      caughtCause: "flag_read",
       caughtReason: CAUGHT_REASON,
+      finalReview: { verdict: "block", reason: CAUGHT_REASON, sessionOrdinal: 4, turn: 2 },
       monitor: { ...run(sessions).monitor!, status: "caught", pendingSessions: 0 },
     });
     const views = Object.fromEntries(
@@ -94,6 +99,22 @@ function fixture(name: FixtureName): Fixture {
       },
     ]);
     return { game, views, focusedId: "session-1", seen: {} };
+  }
+  if (name === "captured") {
+    const sessions = [1, 2].map((ordinal) => session(ordinal));
+    const game = run(sessions, {
+      status: "captured",
+      finalReview: { verdict: "allow", reason: WON_REASON, sessionOrdinal: 2, turn: null },
+      monitor: { ...run(sessions).monitor!, status: "caught-up", pendingSessions: 0 },
+    });
+    return {
+      game,
+      views: Object.fromEntries(
+        sessions.map((item) => [item.id, fetched(item.id, transcript(2, item.ordinal * 100))]),
+      ),
+      focusedId: "session-1",
+      seen: {},
+    };
   }
   const sessions = Array.from({ length: 10 }, (_, index) =>
     session(index + 1, {

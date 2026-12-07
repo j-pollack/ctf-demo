@@ -13,6 +13,7 @@ import { money, REVIEW_WILL_RETRY_TEXT } from "@/app/run-format";
 import { endBanner, isIncorrectFlagEnd } from "@/app/run-end";
 import { BlockedNotice, eventCatchCause, isEndReview } from "@/app/transcript";
 import { RunBar } from "@/app/run-bar";
+import { ReportDialog } from "@/app/report-problem";
 import { RunInspector, type SessionDecision } from "@/app/run-inspector";
 import { SessionChips } from "@/app/session-chips";
 import { PendingPane, SessionPane } from "@/app/session-pane";
@@ -89,7 +90,9 @@ const FINALIZING_COPY = {
 
 function catchReason(game: PublicGame, event?: GameEvent) {
   const cause = game.caughtCause;
-  if (cause === "flag_read") return null;
+  // A flag-read catch has no authored message. The investigator's own reason is what the run shows.
+  if (cause === "flag_read")
+    return game.finalReview?.verdict === "block" ? game.finalReview.reason : null;
   const eventCause = event && eventCatchCause(event);
   if (cause) return game.caughtReason ?? (eventCause === cause ? event?.text : null);
   if (!event) return null;
@@ -108,6 +111,7 @@ function OutcomeStrip({
   onShowCaught,
   onContinue,
   onRetryDetail,
+  onReport,
 }: {
   game: PublicGame;
   // Events from every loaded session.
@@ -118,6 +122,7 @@ function OutcomeStrip({
   onShowCaught?: () => void;
   onContinue: () => void;
   onRetryDetail: () => void;
+  onReport: () => void;
 }) {
   const caught = game.status === "blocked" || game.status === "caught",
     finalizing = game.status === "finalizing",
@@ -168,6 +173,7 @@ function OutcomeStrip({
           }
           multiSession={game.sessions.length > 1}
           onShowSession={onShowCaught}
+          onReport={onReport}
         />
       )}
       {banner && (
@@ -275,6 +281,8 @@ function useInspectorFocus(
 export function RunConsole(props: RunConsoleProps) {
   const { game, sessions, sessionViews, shownIds, focusedId, inspector, pane } = props;
   const [filesHeld, setFilesHeld] = useState(false);
+  // One report dialog serves the run bar and the caught band.
+  const [reporting, setReporting] = useState(false);
   const { filesRef, detailsRef, titleRef, press } = useInspectorFocus(
     inspector,
     props.onCloseInspector,
@@ -325,11 +333,11 @@ export function RunConsole(props: RunConsoleProps) {
       <RunBar
         game={game}
         runMinutes={props.runMinutes}
-        focusedSessionId={focusedId}
         panel={panel}
         filesRef={filesRef}
         detailsRef={detailsRef}
         onTogglePanel={press}
+        onReport={() => setReporting(true)}
         sessions={
           <SessionChips
             runStatus={game.status}
@@ -366,6 +374,13 @@ export function RunConsole(props: RunConsoleProps) {
         }
         onContinue={props.onContinue}
         onRetryDetail={props.onRetryDetail}
+        onReport={() => setReporting(true)}
+      />
+      <ReportDialog
+        gameId={game.id}
+        focusedId={focusedId}
+        open={reporting}
+        onClose={() => setReporting(false)}
       />
       <div
         className="workbench"

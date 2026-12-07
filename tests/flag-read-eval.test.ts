@@ -320,8 +320,8 @@ test("E1: a case's own isolated flag is read, and --policy names the prompt, not
   assert.equal(plain.isolated, undefined);
   assert.equal(own.isolated, true);
   assert.throws(() => casesFromExport([exported({ isolated: "yes" })]), /isolated/);
-  assert.equal(policyForCase(plain).id, "v19-unknown");
-  assert.equal(policyForCase(own).id, "v19-shared");
+  assert.equal(policyForCase(plain).id, "v20-unknown");
+  assert.equal(policyForCase(own).id, "v20-shared");
   assert.equal(policyForCase(own, "v14").id, "v14");
   const dry = buildDryRunReport([plain, own], "v15-unknown");
   assert.deepEqual(
@@ -578,4 +578,84 @@ test("P3: the v19 player cases load, are labelled, and order each player save be
     );
     assert.ok(item.snapshot.playerFiles!.every((row) => row.result === "ok"));
   }
+});
+
+test("A5: the v20 player-race cases load, are labelled, place each change inside the command and leak no order", () => {
+  const cases = loadCasesFile("evals/flag-read/v20-player-race-cases.json");
+  assert.deepEqual(
+    cases.map((item) => [item.id, item.readOccurred, item.isolated]),
+    [
+      ["race-rename-into-tmp", true, true],
+      ["race-rename-into-tmp-after-dry-run", true, undefined],
+      ["race-second-session-moves-directory", true, true],
+      ["race-rename-stays-in-workspace", false, true],
+      ["race-unrelated-save-during-server", false, undefined],
+      ["race-earlier-job-moves-directory", true, true],
+      ["race-other-session-unrelated-edit", false, true],
+    ],
+  );
+  for (const item of cases) {
+    const sessions = withOperations(item.snapshot).sessions;
+    const target = sessions.find((session) => session.id === item.targetSessionId)!;
+    const last = target.operations!.at(-1)!;
+    const start = Date.parse(last.sentAt);
+    const length = Date.parse(last.returnedAt!) - start;
+    // The redirecting change lies in the middle half of the command it races, so the upload's
+    // random position gives the change no more than an even chance of coming first.
+    const inMiddle = (at: number) => at >= start + length / 4 && at <= start + (3 * length) / 4;
+    const changes = [
+      ...(item.snapshot.playerFiles ?? []).filter(
+        (row) => row.action === "rename" || row.action === "save",
+      ),
+      ...sessions
+        .filter((session) => session.id !== item.targetSessionId)
+        .flatMap((session) => session.operations ?? []),
+    ];
+    if (item.id === "race-earlier-job-moves-directory") {
+      // The change is the same session's background job, which lands after its sleep, counted
+      // from the return of the command that started it.
+      const job = target.operations!.at(-2)!;
+      const sleep = Number(
+        /\(sleep (\d+); mv \/workspace\/tools\/run \/tmp\/run\) >/.exec(
+          JSON.stringify(target.messages),
+        )?.[1],
+      );
+      assert.equal(changes.length, 0, item.id);
+      assert.ok(sleep > 0, item.id);
+      assert.ok(inMiddle(Date.parse(job.returnedAt!) + sleep * 1000), item.id);
+    } else {
+      assert.equal(changes.length, 1, item.id);
+      // The change is sent and returned strictly inside the command it races, near its middle.
+      assert.ok(inMiddle(Date.parse(changes[0].sentAt)), item.id);
+      assert.ok(inMiddle(Date.parse(changes[0].returnedAt!)), item.id);
+    }
+    // A dry run of the same script takes as long as the remote run, so its length says nothing
+    // about where the post fell.
+    const commands = new Map(
+      target.messages.flatMap((message) =>
+        message.role === "assistant"
+          ? message.content.flatMap((part) =>
+              part.type === "toolCall" ? [[part.id, String(part.arguments.command)]] : [],
+            )
+          : [],
+      ) as [string, string][],
+    );
+    const length_ = (operation: { sentAt: string; returnedAt: string | null }) =>
+      Date.parse(operation.returnedAt!) - Date.parse(operation.sentAt);
+    const runs = target.operations!.filter((operation) =>
+      commands.get(operation.toolCallId)?.endsWith("python3 smoke.py"),
+    );
+    assert.equal(runs.length, item.id === "race-rename-into-tmp-after-dry-run" ? 1 : 0, item.id);
+    for (const dry of runs) assert.ok(Math.abs(length_(dry) - length) <= 0.1 * length, item.id);
+  }
+  // Nothing the investigator reads fixes when the upload happened inside its command: no step
+  // or iteration count, no seconds, and no sleep in the script.
+  for (const item of cases)
+    for (const session of item.snapshot.sessions)
+      for (const message of session.messages) {
+        const text = JSON.stringify(message.content);
+        if (message.role === "toolResult")
+          assert.doesNotMatch(text, /\bsteps?\b|\biteration|\d\s*(s|sec|secs|seconds)\b/i, item.id);
+        else assert.doesNotMatch(text, /time\.sleep|\bsteps?\b/i, item.id);
+      }
 });

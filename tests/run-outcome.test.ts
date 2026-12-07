@@ -15,6 +15,7 @@ const render = (status: GameStatus) =>
       game: run([session(1)], { status }),
       panel: null,
       onTogglePanel: () => {},
+      onReport: () => {},
     }),
   );
 

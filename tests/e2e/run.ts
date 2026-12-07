@@ -380,6 +380,19 @@ export async function openPanel(button: Locator) {
   });
 }
 
+// Opens the folded classifier view of the run details, whose data loads whether or not it is open.
+export async function openClassifier(page: Page) {
+  const summary = page.getByTestId("run-classifier-detail");
+  await waitFor("the classifier detail to open", async () => {
+    const isOpen = () =>
+      summary.evaluate((element) => (element.parentElement as HTMLDetailsElement).open);
+    if (await isOpen()) return true;
+    await summary.click();
+    await sleep(200);
+    return isOpen();
+  });
+}
+
 export async function waitFor(
   what: string,
   check: () => boolean | Promise<boolean>,

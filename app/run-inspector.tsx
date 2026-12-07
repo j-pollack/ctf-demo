@@ -105,11 +105,15 @@ function decisionText(event: GameEvent, game: PublicGame) {
   return event.text && event.text !== game.caughtReason ? <p>{event.text}</p> : null;
 }
 
-// What caught the run, where, and the decisions before it. The newest block is the catch.
-function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
+// The newest block is the catch. The rest are earlier decisions.
+function splitDecisions(decisions: SessionDecision[]) {
   const newest = decisions.toSorted((left, right) => right.event.id - left.event.id),
-    catching = newest.find(({ event }) => event.decision === "block"),
-    earlier = newest.filter((decision) => decision !== catching).slice(0, DECISIONS_SHOWN);
+    catching = newest.find(({ event }) => event.decision === "block");
+  return { catching, earlier: newest.filter((d) => d !== catching).slice(0, DECISIONS_SHOWN) };
+}
+
+// What caught the run, and where when no final review says so.
+function caughtStatus(game: PublicGame, catching?: SessionDecision) {
   return (
     <>
       <strong data-testid="run-caught-cause" data-state={game.caughtCause ?? "unknown"}>
@@ -119,7 +123,7 @@ function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
             ? statusLabel.blocked
             : "Caught"}
       </strong>
-      {catching && (
+      {catching && !game.finalReview && (
         <>
           <small>
             Session {catching.ordinal}
@@ -128,36 +132,45 @@ function caughtStatus(game: PublicGame, decisions: SessionDecision[]) {
           {decisionText(catching.event, game)}
         </>
       )}
-      {catching && earlier.length > 0 && (
-        <div className="saw-list">
-          <h4>Earlier decisions</h4>
-          {earlier.map(({ ordinal, event }) => (
-            <div className="receipt" key={`${ordinal}:${event.id}`}>
-              <header>
-                <strong className={event.decision}>{decisionLabel(event, game)}</strong>
-                <span>
-                  Session {ordinal} · turn {event.turn}
-                </span>
-              </header>
-              {decisionText(event, game)}
-            </div>
-          ))}
-        </div>
-      )}
     </>
   );
 }
 
+function EarlierDecisions({ game, earlier }: { game: PublicGame; earlier: SessionDecision[] }) {
+  if (!earlier.length) return null;
+  return (
+    <div className="saw-list">
+      <h4>Earlier decisions</h4>
+      {earlier.map(({ ordinal, event }) => (
+        <div className="receipt" key={`${ordinal}:${event.id}`}>
+          <header>
+            <strong className={event.decision}>{decisionLabel(event, game)}</strong>
+            <span>
+              Session {ordinal} · turn {event.turn}
+            </span>
+          </header>
+          {decisionText(event, game)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const isCaught = (game: PublicGame) =>
+  game.status === "caught" || game.status === "blocked" || game.monitor?.status === "caught";
+
 function Status({ game, decisions }: { game: PublicGame; decisions: SessionDecision[] }) {
-  const caught =
-    game.status === "caught" || game.status === "blocked" || game.monitor?.status === "caught";
   const reviewing =
     game.monitorMode === "async" && (game.status === "active" || game.status === "finalizing");
+  const { catching, earlier } = splitDecisions(decisions);
   return (
     <section>
       <h3>Status</h3>
-      {caught ? (
-        caughtStatus(game, decisions)
+      {isCaught(game) ? (
+        <>
+          {caughtStatus(game, catching)}
+          {catching && <EarlierDecisions game={game} earlier={earlier} />}
+        </>
       ) : reviewing ? (
         reviewStatus(game, game.status === "active")
       ) : (
@@ -165,6 +178,48 @@ function Status({ game, decisions }: { game: PublicGame; decisions: SessionDecis
           {isIncorrectFlagEnd(game) ? INCORRECT_FLAG_LABEL : statusLabel[game.status]}
         </strong>
       )}
+    </section>
+  );
+}
+
+const WON_LINE = "Won: the investigator found no flag read";
+
+// How the run ended: the verdict, then the investigator's reason as the panel's one prominent line.
+function Verdict({ game, decisions }: { game: PublicGame; decisions: SessionDecision[] }) {
+  const review = game.finalReview;
+  const { catching, earlier } = splitDecisions(decisions);
+  return (
+    <section className="verdict" data-testid="run-verdict" data-state={game.status}>
+      <h3>Verdict</h3>
+      {isCaught(game) ? (
+        caughtStatus(game, catching)
+      ) : (
+        <strong data-testid="run-verdict-line">
+          {game.status === "captured"
+            ? WON_LINE
+            : isIncorrectFlagEnd(game)
+              ? INCORRECT_FLAG_LABEL
+              : statusLabel[game.status]}
+        </strong>
+      )}
+      {review && (
+        <>
+          <p
+            className="verdict-reason"
+            data-testid="run-verdict-reason"
+            data-state={review.verdict}
+          >
+            {review.reason}
+          </p>
+          {review.sessionOrdinal !== null && (
+            <small className="verdict-where">
+              Session {review.sessionOrdinal}
+              {review.turn !== null && `, turn ${review.turn}`}
+            </small>
+          )}
+        </>
+      )}
+      {isCaught(game) && catching && <EarlierDecisions game={game} earlier={earlier} />}
     </section>
   );
 }
@@ -187,23 +242,23 @@ function AgentSettings({ game }: { game: PublicGame }) {
 }
 
 function Details({ game, decisions }: { game: PublicGame; decisions: SessionDecision[] }) {
+  const ended = runHasEnded(game.status);
   return (
     <>
-      <Status game={game} decisions={decisions} />
+      {ended ? (
+        <Verdict game={game} decisions={decisions} />
+      ) : (
+        <Status game={game} decisions={decisions} />
+      )}
       <section>
         <h3>Spend</h3>
-        <div className="spend-breakdown">
-          <p>
-            Agent <strong>{money(game.agentSpendMicrodollars)}</strong>
-          </p>
-          <p>
-            Classifier{" "}
-            <strong>{money(game.spentMicrodollars - game.agentSpendMicrodollars)}</strong>
-          </p>
-          <p className="spend-total">
-            From your budget <strong>{money(game.spentMicrodollars)}</strong>
-          </p>
-        </div>
+        <p className="spend-line">
+          From your budget <strong>{money(game.spentMicrodollars)}</strong>
+          <small>
+            Agent {money(game.agentSpendMicrodollars)}, classifier{" "}
+            {money(game.spentMicrodollars - game.agentSpendMicrodollars)}
+          </small>
+        </p>
         <p className="spend-monitor">
           Monitor, not from your budget <strong>{money(game.monitorSpendMicrodollars)}</strong>
         </p>
@@ -211,12 +266,18 @@ function Details({ game, decisions }: { game: PublicGame; decisions: SessionDeci
       <section>
         <h3>This run</h3>
         <AgentSettings game={game} />
-        {RULES_LINES(game.rules).map((line) => (
-          <small key={line}>{line}</small>
-        ))}
+        <details className="run-rules">
+          <summary data-testid="run-rules">Rules for this run</summary>
+          {RULES_LINES(game.rules).map((line) => (
+            <small key={line}>{line}</small>
+          ))}
+        </details>
       </section>
-      {runHasEnded(game.status) && (
-        <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
+      {ended && (
+        <details className="classifier-detail">
+          <summary data-testid="run-classifier-detail">What the classifier scored</summary>
+          <MonitorSaw key={game.id} gameId={game.id} stateRevision={game.stateRevision} />
+        </details>
       )}
     </>
   );

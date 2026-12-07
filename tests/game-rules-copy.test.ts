@@ -167,6 +167,7 @@ test("C4: the in-run How to win and win banner use the run's recorded rules", ()
           }),
           panel: null,
           onTogglePanel: () => {},
+          onReport: () => {},
         }),
       ),
     );
@@ -442,6 +443,7 @@ test("C10: the in-run How to win states the run length", () => {
           runMinutes: 30,
           panel: null,
           onTogglePanel: () => {},
+          onReport: () => {},
         }),
       ),
     );

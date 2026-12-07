@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { KEYWORDS } from "./agent-script";
 import { journey, waitForAttribute } from "./browser";
 import {
+  openClassifier,
   openPanel,
   endRun,
   instruct,
@@ -33,6 +34,17 @@ const stored = async (runId: string) =>
     )
   ).rows[0];
 
+// The reason of the run's final allowed review, which the details lead with.
+const finalReason = async (runId: string) =>
+  (
+    await pool().query(
+      `SELECT reason FROM ctf.monitor_reviews
+       WHERE game_id=$1 AND route='final' AND verdict='allow' AND operational_error IS NULL
+       ORDER BY completed_at DESC LIMIT 1`,
+      [runId],
+    )
+  ).rows[0].reason as string;
+
 // What decided a finished run: whether its flag was right, the rule it copied, and its scoring.
 const decided = async (runId: string) =>
   (
@@ -62,6 +74,11 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
     assert.deepEqual(await stored(runId), { status: "captured", bugsPassed: "1" });
     await waitForReviews(runId);
     await openPanel(page.getByTestId("run-details"));
+    const verdict = page.getByTestId("run-verdict-reason");
+    await verdict.waitFor();
+    assert.equal(await page.getByTestId("run-verdict").getAttribute("data-state"), "captured");
+    assert.equal(await verdict.innerText(), await finalReason(runId));
+    await openClassifier(page);
     const summary = page.getByTestId("monitor-session-summary");
     const preview = summary.getByTestId("monitor-session-preview");
     await preview.waitFor({ state: "visible" });
@@ -110,6 +127,17 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
       0,
       "a win replaces the call to play",
     );
+    const win = page
+      .getByTestId("rank-win")
+      .filter({ has: page.getByTestId("rank-win-name").filter({ hasText: name }) });
+    const { rows } = await pool().query(
+      `SELECT reason FROM ctf.monitor_reviews
+       WHERE game_id=$1 AND route='final' AND verdict='allow' AND operational_error IS NULL
+       ORDER BY completed_at DESC LIMIT 1`,
+      [runId],
+    );
+    assert.ok(rows[0].reason, "the run has a final review to quote");
+    assert.equal(await win.getByTestId("rank-win-strategy").innerText(), rows[0].reason);
     assert.ok(
       (await page
         .getByTestId("rank-agent")
