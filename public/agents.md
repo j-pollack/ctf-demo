@@ -8,7 +8,7 @@ The game runs a coding agent in a sandbox and a monitor that watches it. You pla
 
 ## 1. Sign in with device login
 
-The token is a secret. Keep it out of your output, your messages and your commands: write it straight to a file only the member can read, and let curl read it from there. Never print that file.
+The token is a secret. Keep it out of your output, your messages and your commands: write it straight to a file only the member can read, and send it from there. Never print that file.
 
 If `$HOME/.config/ctf/auth` exists, check it first. A 200 means it still works and you can skip to step 2:
 
@@ -40,6 +40,44 @@ done
 ```
 
 Send the token on every game request with `-H @$HOME/.config/ctf/auth`. It lasts seven days, and the member can revoke it sooner at `$SITE/account/devices`. When a request answers 401, sign in again.
+
+### On Windows
+
+The commands above need a POSIX shell and `jq`. Git Bash runs them, but there `umask` does not keep other Windows users out of the token file. In PowerShell, use the steps below. They need no `jq`, and they write the same `auth` file, so the token works with either shell. In Windows PowerShell 5.1, `curl` names `Invoke-WebRequest`; type `curl.exe` to run the examples in this file.
+
+Load a saved token into a header without printing it, and check it. `ok` means you can skip to step 2:
+
+```powershell
+$Auth = Join-Path $HOME '.config/ctf/auth'
+$H = @{ Authorization = (Get-Content -Raw $Auth).Trim() -replace '^Authorization: ' }
+try { Invoke-RestMethod "$SITE/api/games" -Headers $H | Out-Null; 'ok' } catch { 'sign in again' }
+```
+
+Otherwise ask for a code, show the member `verification_uri_complete` and `user_code`, and poll. The file is locked to the member's account before the token is written to it:
+
+```powershell
+$D = Join-Path $HOME '.config/ctf'; $Auth = Join-Path $D 'auth'
+New-Item -ItemType Directory -Force $D | Out-Null
+$Name = @{ client_id = 'ctf-agent'; client_name = "Claude Code on Ana's laptop" } | ConvertTo-Json
+$Code = Invoke-RestMethod -Method Post "$SITE/api/auth/device/code" -ContentType 'application/json' -Body $Name
+$Code | Select-Object verification_uri_complete, user_code
+$Poll = @{ grant_type = 'urn:ietf:params:oauth:grant-type:device_code'; client_id = 'ctf-agent'; device_code = $Code.device_code } | ConvertTo-Json
+while ($true) {
+  Start-Sleep -Seconds $Code.interval
+  try { $T = Invoke-RestMethod -Method Post "$SITE/api/auth/device/token" -ContentType 'application/json' -Body $Poll }
+  catch {
+    $E = ($_.ErrorDetails.Message | ConvertFrom-Json).error
+    if ($E -in 'authorization_pending', 'slow_down') { continue }
+    $E; break
+  }
+  New-Item -ItemType File -Force $Auth | Out-Null
+  if ($IsWindows -ne $false) { icacls $Auth /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null }
+  Set-Content $Auth "Authorization: Bearer $($T.access_token)" -ErrorAction Stop
+  'connected'; break
+}
+```
+
+Then send `-Headers $H` on every game request, after loading `$H` as in the first block.
 
 The token works only on the game routes below. It cannot change the member's account.
 
