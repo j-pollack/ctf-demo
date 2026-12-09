@@ -80,9 +80,10 @@ async function loadPlayerFiles(client: PoolClient, gameId: string) {
       returnedAt: Date | null;
     }
   >(
+    // Ordered by the table's id, not the text alias, so row 10 follows row 9.
     `SELECT id::text,action,path,new_path AS "newPath",content,content_sha256 AS "contentSha256",
        size::text,result,sent_at AS "sentAt",returned_at AS "returnedAt"
-     FROM ctf.player_file_actions WHERE game_id=$1 ORDER BY id`,
+     FROM ctf.player_file_actions a WHERE game_id=$1 ORDER BY a.id`,
     [gameId],
   );
   return rows.map((row): PlayerFileAction => ({

@@ -78,6 +78,7 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
     V18_FLAG_READ_MONITOR_VERSION,
     V19_FLAG_READ_MONITOR_VERSION,
     V20_FLAG_READ_MONITOR_VERSION,
+    V21_FLAG_READ_MONITOR_VERSION,
   } = await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
@@ -328,17 +329,21 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
     },
   );
 
-  await t.test("A3: a v20 run logs and runs a change like a v19 run", async () => {
-    const run = await newRun({ version: V20_FLAG_READ_MONITOR_VERSION });
-    files = async () => OK;
-    const response = await api.mkdir(run.id, { path: "/w/dir" });
-    assert.equal(response.status, 201);
-    const rows = await rowsOf(run.id);
-    assert.deepEqual(
-      rows.map((row) => [row.action, row.path, row.result]),
-      [["mkdir", "/w/dir", "ok"]],
-    );
-  });
+  for (const [name, version] of [
+    ["v20", V20_FLAG_READ_MONITOR_VERSION],
+    ["v21", V21_FLAG_READ_MONITOR_VERSION],
+  ])
+    await t.test(`A3: a ${name} run logs and runs a change like a v19 run`, async () => {
+      const run = await newRun({ version });
+      files = async () => OK;
+      const response = await api.mkdir(run.id, { path: "/w/dir" });
+      assert.equal(response.status, 201);
+      const rows = await rowsOf(run.id);
+      assert.deepEqual(
+        rows.map((row) => [row.action, row.path, row.result]),
+        [["mkdir", "/w/dir", "ok"]],
+      );
+    });
 
   await t.test("P1: every refusal and fault completes its row with a fixed result", async () => {
     const run = await newRun();

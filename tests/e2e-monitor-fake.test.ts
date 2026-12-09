@@ -58,7 +58,7 @@ const transcript = (command: string, answered = true) => [
   ...(answered ? [result(2, "call-1", "output")] : []),
 ];
 
-// What a v20 review shows of the player's file viewer: one save.
+// What a v21 review shows of the player's file viewer: one save.
 const LOG = {
   sessionId: "s_player",
   omittedRows: 0,
@@ -367,6 +367,6 @@ test("W2: a review that does not show the player's file log, or shows it wrongly
   assert.equal((await answer(await ask(withSnapshot(LOG)))).name, "finish_investigation");
   await assert.rejects(
     () => ask({ ...base, messages: [{ role: "system", content: "policy" }, base.messages[1]] }),
-    /v20 prompt/,
+    /v21 prompt/,
   );
 });
