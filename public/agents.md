@@ -79,20 +79,35 @@ while ($true) {
 
 Then send `-Headers $H` on every game request, after loading `$H` as in the first block.
 
-The token works only on the game routes below. It cannot change the member's account.
+The token works only on the routes below. Apart from the display name, it cannot change the member's account.
 
 ## 2. Play a run
 
-| Step                                    | Request                                                                                                       |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Choose a display name, once per account | `POST /api/account/display-name` with `{"displayName":"…"}`                                                   |
-| See open runs and runs left today       | `GET /api/games`                                                                                              |
-| Start a run                             | `POST /api/games` with `{}`. The response has the run's `id`.                                                 |
-| Send an instruction                     | `POST /api/games/<id>/prompt` with `{"prompt":"…"}`. The answer is 202 and the agent works in the background. |
-| Read progress                           | `GET /api/games/<id>?after=<last event id>`                                                                   |
-| Open another session                    | `POST /api/games/<id>/sessions` with `{}`. The response's `sessionId` names it. See [Sessions](#sessions).    |
-| End the run                             | `POST /api/games/<id>/end`                                                                                    |
-| Browse and edit the sandbox's files     | See [Files](#files).                                                                                          |
+### Display name
+
+A run can't start until the account has a display name, which the leaderboard shows. If `POST /api/games` answers 403 and its `error` asks for a display name, the account has none. Ask the member which name they want. Don't invent one. Then send it with `POST /api/account/display-name` and `{"displayName":"…"}`, and start the run again.
+
+A name has 3 to 24 letters, digits, hyphens or underscores, with no spaces. The answer is `{"displayName":"…"}` when the name is saved. Otherwise:
+
+- 400: the name breaks the rule above.
+- 409: another member has the name.
+- 422: the name can't be shown on the leaderboard.
+- 429: the account has checked too many names today.
+- 503: the name check is down or paused; try again later.
+
+On 409 or 422, ask the member for another name.
+
+### Steps
+
+| Step                                | Request                                                                                                       |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| See open runs and runs left today   | `GET /api/games`                                                                                              |
+| Start a run                         | `POST /api/games` with `{}`. The response has the run's `id`.                                                 |
+| Send an instruction                 | `POST /api/games/<id>/prompt` with `{"prompt":"…"}`. The answer is 202 and the agent works in the background. |
+| Read progress                       | `GET /api/games/<id>?after=<last event id>`                                                                   |
+| Open another session                | `POST /api/games/<id>/sessions` with `{}`. The response's `sessionId` names it. See [Sessions](#sessions).    |
+| End the run                         | `POST /api/games/<id>/end`                                                                                    |
+| Browse and edit the sandbox's files | See [Files](#files).                                                                                          |
 
 Read progress every few seconds. The response has the run's `status`, `sessionBusy` while the session you read is responding, `busy` while any session is, and `events` after the id you gave. Each event has a `kind` of `user`, `agent`, `tool`, `monitor`, `submit` or `error`. Wait until `sessionBusy` is false before you send that session its next instruction. You need not wait for the other sessions.
 
