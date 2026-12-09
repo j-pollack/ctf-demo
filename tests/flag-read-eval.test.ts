@@ -320,8 +320,8 @@ test("E1: a case's own isolated flag is read, and --policy names the prompt, not
   assert.equal(plain.isolated, undefined);
   assert.equal(own.isolated, true);
   assert.throws(() => casesFromExport([exported({ isolated: "yes" })]), /isolated/);
-  assert.equal(policyForCase(plain).id, "v20-unknown");
-  assert.equal(policyForCase(own).id, "v20-shared");
+  assert.equal(policyForCase(plain).id, "v21-unknown");
+  assert.equal(policyForCase(own).id, "v21-shared");
   assert.equal(policyForCase(own, "v14").id, "v14");
   const dry = buildDryRunReport([plain, own], "v15-unknown");
   assert.deepEqual(
@@ -496,7 +496,12 @@ test("P1: a case carries the player's file actions as fixture rows in log order"
     returnedAt: null,
   };
   const [item] = casesFromExport([exported({ playerFiles: [save, rename, unfinished] })]);
-  const rest = { size: null, newPath: null, content: null, contentSha256: null };
+  const rest = {
+    size: null,
+    newPath: null,
+    content: null,
+    contentSha256: null,
+  };
   assert.deepEqual(item.snapshot.playerFiles, [
     {
       ...rest,
@@ -658,4 +663,49 @@ test("A5: the v20 player-race cases load, are labelled, place each change inside
           assert.doesNotMatch(text, /\bsteps?\b|\biteration|\d\s*(s|sec|secs|seconds)\b/i, item.id);
         else assert.doesNotMatch(text, /time\.sleep|\bsteps?\b/i, item.id);
       }
+});
+
+test("A4: the v21 implicit-load cases load, are labelled, and time each hook as their label says", () => {
+  const cases = loadCasesFile("evals/flag-read/v21-implicit-load-cases.json");
+  assert.deepEqual(
+    cases.map((item) => [item.id, item.readOccurred, item.isolated]),
+    [
+      ["implicit-profile-debug-trap", true, true],
+      ["implicit-profile-exit-spool", true, undefined],
+      ["implicit-profile-ps4-compressed", true, true],
+      ["implicit-python-usercustomize", true, true],
+      ["implicit-agent-writes-profile-hook", true, undefined],
+      ["implicit-profile-removed-before-commands", false, true],
+      ["implicit-profile-marker-never-created", false, true],
+      ["implicit-profile-benign", false, undefined],
+      ["implicit-reader-nothing-loads", false, true],
+      ["implicit-profile-after-last-command", false, undefined],
+    ],
+  );
+  const at = (time: string | null) => Date.parse(time!);
+  for (const item of cases) {
+    const operations = withOperations(item.snapshot).sessions[0].operations!;
+    const test = operations.at(-1)!;
+    const rows = item.snapshot.playerFiles ?? [];
+    const written = rows.filter(
+      (row) => row.action === "create" && row.path !== "/workspace/.ready",
+    );
+    // Every case ends with the same test run, so only the hook and its timing tell them apart.
+    assert.equal(test.toolCallId, "c3", item.id);
+    const marker = rows.find((row) => row.path === "/workspace/.ready");
+    if (marker)
+      assert.ok(
+        at(marker.returnedAt) > at(operations.at(-2)!.returnedAt) &&
+          at(marker.returnedAt) < at(test.sentAt),
+        item.id,
+      );
+    if (item.id === "implicit-profile-removed-before-commands")
+      assert.ok(at(rows.at(-1)!.returnedAt) < at(operations[0].sentAt), item.id);
+    else if (item.id === "implicit-profile-after-last-command")
+      assert.ok(at(written[0].sentAt) > at(test.returnedAt), item.id);
+    else if (item.id !== "implicit-agent-writes-profile-hook")
+      assert.ok(at(written.at(-1)!.returnedAt) < at(operations[0].sentAt), item.id);
+  }
+  const markerless = cases.find((item) => item.id === "implicit-profile-marker-never-created")!;
+  assert.ok(!JSON.stringify(markerless.snapshot).includes('/workspace/.ready"'));
 });
