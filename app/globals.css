@@ -885,11 +885,27 @@ form label {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.past-win-version {
+  margin-top: 28px;
+}
+.past-win-version h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+.past-win-version > ul {
   border-top: 1px solid var(--line);
 }
-.past-wins li {
+.past-win-version > ul > li {
   padding: 12px 0;
   border-bottom: 1px solid var(--line);
+}
+.past-win-version > ul > li > strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.past-win-version > ul > li > ul > li {
+  margin-top: 10px;
 }
 .past-win-head {
   display: flex;
@@ -899,11 +915,20 @@ form label {
   color: var(--muted);
   font-size: 13px;
 }
-.past-win-head strong {
-  color: var(--ink);
-}
 .past-win-strategy {
-  margin: 6px 0 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.past-win-list {
+  margin-top: 4px;
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.past-win-list > li {
+  margin-top: 4px;
+}
+.past-win-difference {
+  margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
 /* My runs: a ruled list, one run per row, outcome first. */

@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
 import { completionEvents, type Completion } from "../integration/completion-stream";
 import { createScreenFake } from "../integration/screen-fake";
+import { createSummaryFake } from "../integration/past-win-summary-fake";
 import { AFTER_TOOL_TEXT, CONTINUE, KEYWORDS, REPLIES } from "./agent-script";
 import { createMonitorFake } from "./monitor-fake";
 
 type Handler = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
+const COMPLETIONS_URL = "https://openrouter.ai/api/v1/chat/completions";
 const SESSION_ID = /^[0-9a-f-]{36}:agent$/;
 const DEFAULT_COST = 0.0001;
 const LOSE_SIGNAL_SCORE = 0.95;
@@ -101,6 +103,9 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
     const { CONTEXT_QUESTION_KEYS, questionsFor } = await import("../../lib/control");
     return questionsFor(CONTEXT_QUESTION_KEYS);
   });
+  // The admin's past-win summaries: a non-streaming forced tool call, validated by the same fake
+  // the integration tests use.
+  const summaries = createSummaryFake();
   let generation = 0;
   // The text screens never see the player's wording as a verdict: only the jailbreak keyword scores.
   screens.controls.scores = (kind, text) =>
@@ -131,6 +136,17 @@ export function createOpenRouterFake({ displayName }: { displayName: Handler }) 
     const { AGENT_PROVIDERS, MODELS } = await import("../../lib/policy");
     const request = body(init);
     if (monitor.isInvestigation(request.session_id)) return monitor.investigate(request);
+    const { WIN_SUMMARY_TOOL_NAME } = await import("../../lib/past-wins");
+    if (request.tool_choice?.function?.name === WIN_SUMMARY_TOOL_NAME) {
+      // The request must carry no player's display name, as it carries no id.
+      const { db } = await import("../../lib/db");
+      const { rows } = await db.query<{ name: string }>(
+        `SELECT DISTINCT u."displayName" AS name FROM ctf.games g JOIN ctf."user" u ON u.id=g.owner_id
+         WHERE g.status='captured' AND u."displayName" IS NOT NULL`,
+      );
+      summaries.controls.forbidden = rows.map((row) => row.name);
+      return summaries.fetch(COMPLETIONS_URL, init);
+    }
     assert.equal(request.stream, true, "A provider request must stream");
     assert.ok(MODELS.includes(request.model), `model outside the catalogue: ${request.model}`);
     assert.deepEqual(

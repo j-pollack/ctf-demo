@@ -19,7 +19,8 @@ import { useRunFiles } from "@/app/use-run-files";
 import { outcomeBand } from "@/app/run-bar";
 import { markUsed, newRunBlock } from "@/app/open-runs";
 import { RunRack } from "@/app/run-rack";
-import { PastWins, type PastWin } from "@/app/past-wins";
+import { PastWins } from "@/app/past-wins";
+import type { PastWinVersion } from "@/lib/past-wins";
 import { loadTickets, mergeOutcomes, rackState, shownOutcome, ticketsUrl } from "@/app/run-tickets";
 import {
   DialogTitle,
@@ -280,7 +281,7 @@ type Score = {
   spend: number;
 };
 // The ranked wins under the chosen filter, and the models a filter can show a win for.
-type Board = { scores: Score[]; models: string[]; wins: PastWin[] };
+type Board = { scores: Score[]; models: string[]; wins: PastWinVersion[] };
 async function api(url: string, options?: RequestInit) {
   const response = await fetch(url, options),
     data = await response.json();

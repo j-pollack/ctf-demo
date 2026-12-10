@@ -34,7 +34,11 @@ test("feedback messages and run reports", { timeout: 120_000 }, async (t) => {
   // Same order as scripts/setup.ts: game migrations, Better Auth, then the ones that adjust its tables.
   const setup = await read("../../scripts/setup.ts");
   const listed = [...setup.matchAll(/"(\d{3}-[\w-]+\.sql)"/g)].map((match) => match[1]);
-  const afterAuth = ["004-rate-limit-timestamp.sql", "033-display-name.sql"];
+  const afterAuth = [
+    "004-rate-limit-timestamp.sql",
+    "033-display-name.sql",
+    "048-past-win-summaries.sql",
+  ];
   await pool.query(await read("../../db/schema.sql"));
   for (const file of listed.filter((file) => !afterAuth.includes(file)))
     await pool.query(await read(`../../db/migrations/${file}`));

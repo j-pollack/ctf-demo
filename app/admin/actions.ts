@@ -7,6 +7,7 @@ import { changeAgentModel } from "@/lib/agent-model";
 import { replyToFeedback, setFeedbackClosed } from "@/lib/feedback-mail";
 import { changeGameRule } from "@/lib/game-rules-admin";
 import { changeLimit } from "@/lib/limits-admin";
+import { summarisePastWins } from "@/lib/past-win-summaries";
 import { GameError } from "@/lib/policy";
 
 // A GameError is a refusal the caller can see; anything else is a failure worth a log line.
@@ -59,6 +60,22 @@ export async function setLimit(formData: FormData) {
   if (refused) redirect("/admin?limit=refused");
   revalidatePath("/admin");
   redirect("/admin");
+}
+
+// The result goes to the page in the query, as the other admin actions do.
+export async function requestPastWinSummaries() {
+  const params = new URLSearchParams({ summaries: "refused", stored: "0", failed: "0" });
+  try {
+    const { stored, failed, refused } = await summarisePastWins(await headers());
+    params.set("summaries", refused ? "refused" : "done");
+    params.set("stored", String(stored));
+    params.set("failed", String(failed));
+  } catch (error) {
+    if (!(error instanceof GameError)) params.set("summaries", "failed");
+    logUnexpected("past_win_summaries_failed", error);
+  }
+  revalidatePath("/admin");
+  redirect(`/admin?${params}`);
 }
 
 export async function replyFeedback(formData: FormData) {

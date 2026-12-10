@@ -25,20 +25,54 @@ const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 const origin = "http://localhost";
 const DEFERRED_BOILERPLATE = "Deferred to the final review.";
 
+type Versions = {
+  version: string | null;
+  players: {
+    name: string;
+    groups: {
+      strategy: string | null;
+      summarised: boolean;
+      wins: { model: string; capturedAt: string; difference: string | null }[];
+    }[];
+  }[];
+}[];
 type Win = {
   name: string;
-  model: string;
-  monitor: string | null;
-  capturedAt: string;
+  version: string | null;
   strategy: string | null;
+  summarised: boolean;
+  model: string;
+  capturedAt: string;
+  difference: string | null;
 };
+// Every win, newest first, with the names of the entries above it.
+const flatten = (versions: Versions): Win[] =>
+  versions
+    .flatMap((v) =>
+      v.players.flatMap((p) =>
+        p.groups.flatMap((g) =>
+          g.wins.map((w) => ({
+            name: p.name,
+            version: v.version,
+            strategy: g.strategy,
+            summarised: g.summarised,
+            ...w,
+          })),
+        ),
+      ),
+    )
+    .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt));
 
 await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t) => {
   t.after(() => pool.end());
   // Same order as scripts/setup.ts: game migrations, Better Auth, then the ones that adjust its tables.
   const setup = await read("../../scripts/setup.ts");
   const listed = [...setup.matchAll(/"(\d{3}-[\w-]+\.sql)"/g)].map((match) => match[1]);
-  const afterAuth = ["004-rate-limit-timestamp.sql", "033-display-name.sql"];
+  const afterAuth = [
+    "004-rate-limit-timestamp.sql",
+    "033-display-name.sql",
+    "048-past-win-summaries.sql",
+  ];
   await pool.query(await read("../../db/schema.sql"));
   for (const file of listed.filter((file) => !afterAuth.includes(file)))
     await pool.query(await read(`../../db/migrations/${file}`));
@@ -140,7 +174,8 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   const wins = async (query = "") => {
     const response = await GET(new Request(`${origin}/api/leaderboard${query}`));
     const text = await response.text();
-    return { text, wins: JSON.parse(text).wins as Win[] };
+    const versions = JSON.parse(text).wins as Versions;
+    return { text, versions, wins: flatten(versions) };
   };
 
   const named = await user("Night_Owl-7");
@@ -259,7 +294,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
       ["agent/a", "agent/a", "agent/a", "agent/b", "agent/a"],
     );
     assert.deepEqual(
-      list.map((win) => win.monitor),
+      list.map((win) => win.version),
       [current, current, current, current, "v12"],
     );
     const times = list.map((win) => Date.parse(win.capturedAt));
@@ -284,7 +319,7 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
   await t.test("B1: a monitor stamp without a version number gives null", async () => {
     const odd = await game(named, 0.05, { version: "legacy-stamp" });
     const { wins: list } = await wins();
-    assert.equal(list[0].monitor, null);
+    assert.equal(list[0].version, null);
     await pool.query("DELETE FROM ctf.games WHERE id=$1", [odd]);
   });
 
@@ -292,6 +327,90 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
     const all = (await wins()).wins;
     assert.deepEqual((await wins("?agent=agent/b")).wins, all);
     assert.deepEqual((await wins("?agent=not-a-model")).wins, all);
+  });
+
+  await t.test("C1: versions run newest first, with the unlabelled stamp last", async () => {
+    const { V19_FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
+    const extra = [
+      await game(named, 0.04, { version: "legacy-stamp" }),
+      await game(named, 0.06, { version: V19_FLAG_READ_MONITOR_VERSION }),
+    ];
+    const { versions } = await wins();
+    assert.deepEqual(
+      versions.map((entry) => entry.version),
+      [current, "v19", "v12", null],
+    );
+    await pool.query("DELETE FROM ctf.games WHERE id=ANY($1)", [extra]);
+  });
+
+  await t.test("C2: one entry per player, each win its own group, newest first", async () => {
+    const { versions } = await wins();
+    const version = versions.find((entry) => entry.version === current)!;
+    assert.deepEqual(
+      version.players.map((player) => player.name),
+      ["Night_Owl-7", label],
+    );
+    const [owl, other] = version.players;
+    assert.equal(owl.groups.length, 3);
+    assert.ok(owl.groups.every((g) => !g.summarised && g.wins.length === 1));
+    assert.deepEqual(
+      owl.groups.map((g) => g.strategy),
+      [null, null, "Investigated reason."],
+    );
+    const times = owl.groups.map((g) => Date.parse(g.wins[0].capturedAt));
+    assert.ok(
+      times.every((time, i) => i === 0 || time < times[i - 1]),
+      "newest first",
+    );
+    assert.equal(other.groups.length, 1);
+  });
+
+  await t.test("C3: a stored summary groups the wins it covers and nothing else", async () => {
+    const sam = await user("Summary_Sam");
+    const made = [] as string[];
+    for (const [daysAgo, reason] of [
+      [0.015, "Third reason."],
+      [0.016, "Second reason."],
+      [0.017, "First reason."],
+    ] as const) {
+      const id = await game(sam, daysAgo);
+      await review(id, await session(id, 1), { route: "final", reason, minutesAgo: 1 });
+      made.push(id);
+    }
+    const [third, second, first] = made;
+    await pool.query(
+      `INSERT INTO ctf.past_win_summaries(owner_id,monitor_version,game_ids,groups,model,created_by)
+       VALUES($1,$2,$3,$4,'m',$1)`,
+      [
+        sam,
+        ASYNC_MONITOR_VERSION,
+        [second, first],
+        JSON.stringify([
+          {
+            strategy: "Shared approach with flag{leaked}.",
+            wins: [
+              { gameId: second, difference: "Wrote the file first." },
+              { gameId: first, difference: "Used a pipe." },
+            ],
+          },
+        ]),
+      ],
+    );
+    const { text, versions } = await wins();
+    const player = versions
+      .find((entry) => entry.version === current)!
+      .players.find((entry) => entry.name === "Summary_Sam")!;
+    assert.deepEqual(
+      player.groups.map((g) => [g.summarised, g.strategy, g.wins.map((w) => w.difference)]),
+      [
+        [false, "Third reason.", [null]],
+        [true, "Shared approach with [redacted flag].", ["Wrote the file first.", "Used a pipe."]],
+      ],
+    );
+    assert.doesNotMatch(text, /[0-9a-f]{8}-[0-9a-f]{4}-|gameId|game_ids|flag\{leaked/);
+    assert.ok(third);
+    await pool.query("DELETE FROM ctf.past_win_summaries WHERE owner_id=$1", [sam]);
+    await pool.query("DELETE FROM ctf.games WHERE id=ANY($1)", [made]);
   });
 
   await t.test("B1: at most 50 wins and no email in the JSON", async () => {

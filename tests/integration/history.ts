@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { TestContext } from "node:test";
 import type { Pool } from "pg";
 
@@ -11,6 +12,11 @@ export async function runHistoryTests(t: TestContext, pool: Pool) {
     const { auth } = await import("../../lib/auth");
     const { getMigrations } = await import("better-auth/db/migration");
     await (await getMigrations(auth.options)).runMigrations();
+    // The migrations that adjust Better Auth's tables, as scripts/setup.ts runs them after it.
+    for (const file of ["033-display-name.sql", "048-past-win-summaries.sql"])
+      await pool.query(
+        await readFile(new URL(`../../db/migrations/${file}`, import.meta.url), "utf8"),
+      );
     process.env.RESEND_API_KEY = "integration-only";
     process.env.RESEND_FROM = "Tripwire <test@example.invalid>";
     const email = `history-${randomUUID()}@example.invalid`;

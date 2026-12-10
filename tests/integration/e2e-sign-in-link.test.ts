@@ -23,7 +23,11 @@ const pool = new Pool({
 
 const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 // Setup runs these after Better Auth creates its tables.
-const AFTER_AUTH = ["004-rate-limit-timestamp.sql", "033-display-name.sql"];
+const AFTER_AUTH = [
+  "004-rate-limit-timestamp.sql",
+  "033-display-name.sql",
+  "048-past-win-summaries.sql",
+];
 const origin = "https://flags.integration.test";
 const EMAIL = "delivered@resend.dev";
 

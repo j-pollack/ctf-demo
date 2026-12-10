@@ -233,11 +233,19 @@ test("past wins is a section with its own page-level heading and lede", () => {
         models: [],
         wins: [
           {
-            name: "A",
-            model: "v/m",
-            monitor: "v19",
-            capturedAt: "2026-12-05T12:00:00Z",
-            strategy: null,
+            version: "v19",
+            players: [
+              {
+                name: "A",
+                groups: [
+                  {
+                    strategy: null,
+                    summarised: false,
+                    wins: [{ model: "v/m", capturedAt: "2026-12-05T12:00:00Z", difference: null }],
+                  },
+                ],
+              },
+            ],
           },
         ],
       },

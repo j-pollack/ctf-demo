@@ -11,11 +11,12 @@ import { gameRuleSettings, type GameRuleSetting } from "@/lib/game-rules-admin";
 import { LIMIT_KEYS, currentLimits } from "@/lib/limits";
 import { limitSettings, type LimitSetting } from "@/lib/limits-admin";
 import { MODELS } from "@/lib/policy";
-import { setAgentModel, setGameRule, setLimit } from "./actions";
+import { requestPastWinSummaries, setAgentModel, setGameRule, setLimit } from "./actions";
 import { AgentModelCard } from "./agent-model-card";
 import { FeedbackCard } from "./feedback-card";
 import { GameRulesCard } from "./game-rules-card";
 import { LimitsCard } from "./limits-card";
+import { PastWinsCard, summaryResult } from "./past-wins-card";
 import {
   Area,
   Bars,
@@ -31,6 +32,8 @@ import {
 } from "./charts";
 
 export const dynamic = "force-dynamic";
+// Also the limit of the page's server actions, where one summary press waits for several model calls.
+export const maxDuration = 120;
 export const metadata = { title: "Admin · Capture the flag", robots: { index: false } };
 
 const RUNS = "var(--series-1)",
@@ -337,6 +340,7 @@ export default async function Admin({
                 GAME_RULE_KEYS.map((key) => [key, changedBy(ruleSettings[key])]),
               )}
             />
+            <PastWinsCard action={requestPastWinSummaries} result={summaryResult(params)} />
           </div>
           <LimitsCard
             action={setLimit}
