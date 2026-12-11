@@ -498,4 +498,4 @@ To measure how far the wording carries, the lead wrote six cases that it was nev
 
 Total live spend for the plan is about 6.5 USD of the 8 USD cap.
 
-Not decided: a way to lower that rate that does not depend on wording, such as clearing a run only when two independent final reviews both clear it. It doubles the cost of a final review that clears, and it is put to the user.
+Considered and dropped (user, 2026-12-11): clearing a run only when two final reviews of the same evidence both clear it. Two reviews by the same model with the same prompt differ only by sampling. That lowers the rate for a case the investigator usually gets right, and does nothing for a case it reliably gets wrong, at twice the cost of every final review. It also about doubles false catches. Nothing was built. A way to lower the rate that does not depend on wording is left for later work.
