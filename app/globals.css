@@ -916,6 +916,10 @@ form label {
   padding: 14px 0 16px;
   border-bottom: 1px solid var(--line);
 }
+/* The next version's top rule closes the list; a bottom rule here would double it. */
+.past-wins .past-win-entry:last-child {
+  border-bottom: 0;
+}
 .past-win-entry-head {
   display: flex;
   flex-wrap: wrap;
