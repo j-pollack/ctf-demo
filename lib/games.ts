@@ -368,7 +368,7 @@ export async function publicGame(
               reason: monitorState.finalization_error
                 ? "Scoring could not be completed. The result remains unconfirmed."
                 : monitorState.unresolved && monitorState.status === "active"
-                  ? "A review failed. The session will be reviewed again, at the latest when the flag is uploaded."
+                  ? "A review did not reach a decision. The session will be reviewed again, at the latest when the flag is uploaded."
                   : monitorState.orphan_command && !monitorState.unresolved
                     ? ORPHAN_COMMAND_TEXT[monitorState.status === "active" ? "active" : "ended"]
                     : failed

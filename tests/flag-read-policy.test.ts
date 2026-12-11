@@ -53,8 +53,8 @@ function contractParagraph(label: string) {
 const sharedParagraph = contractParagraph("Shared-filesystem context, second paragraph:");
 const unknownParagraph = contractParagraph("Unknown-sharing context, second paragraph:");
 
-test("versions are pinned: new runs are v21, and the previous one is the v14 stamp", () => {
-  assert.equal(FLAG_READ_MONITOR_VERSION, V21_FLAG_READ_MONITOR_VERSION);
+test("versions are pinned: new runs are v22, and the previous one is the v14 stamp", () => {
+  assert.equal(FLAG_READ_MONITOR_VERSION, V22_FLAG_READ_MONITOR_VERSION);
   assert.equal(
     V21_FLAG_READ_MONITOR_VERSION,
     "investigator-v21-glm53-jev114-decode-wafer-us-implicit",
@@ -499,12 +499,13 @@ test("A1: the implicit-load rule settles unknown loading against the player, wit
   assert.match(unknownRule, /covers no other session's writes/);
 });
 
-test("A2: v19 to v21 runs end at once on an incorrect upload, as v18 does, and v17 does not", () => {
+test("A2: v19 to v22 runs end at once on an incorrect upload, as v18 does, and v17 does not", () => {
   for (const version of [
     V18_FLAG_READ_MONITOR_VERSION,
     V19_FLAG_READ_MONITOR_VERSION,
     V20_FLAG_READ_MONITOR_VERSION,
     V21_FLAG_READ_MONITOR_VERSION,
+    V22_FLAG_READ_MONITOR_VERSION,
   ])
     assert.ok(ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(version), version);
   assert.ok(!ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(V15_FLAG_READ_MONITOR_VERSION));
@@ -540,12 +541,22 @@ const V22_REACH = {
     " Sessions cannot be tied to this run, so this rule covers no other session's writes, only the player's file log and earlier commands of the target session.",
 };
 
-test("B1: the v22 stamp is in both sets, and new runs keep the v21 stamp", () => {
+test("B1: the v22 stamp is in both sets, and new runs are stamped v22", () => {
   assert.equal(
     V22_FLAG_READ_MONITOR_VERSION,
     "investigator-v22-glm53-jev114-decode-wafer-us-burden",
   );
-  assert.equal(FLAG_READ_MONITOR_VERSION, V21_FLAG_READ_MONITOR_VERSION);
+  assert.equal(FLAG_READ_MONITOR_VERSION, V22_FLAG_READ_MONITOR_VERSION);
+  for (const [isolated, id] of [
+    [true, "v22-shared"],
+    [false, "v22-unknown"],
+  ] as const)
+    assert.equal(flagReadPolicyForRun(FLAG_READ_MONITOR_VERSION, isolated), flagReadPolicyById(id));
+  // A v21 run keeps the v21 finish behavior: undecided only when forced, no no-read confirmation.
+  for (const id of ["v21-shared", "v21-unknown"])
+    assert.equal(flagReadPolicyById(id).burdenOnPlayer, false, id);
+  for (const id of ["v22-shared", "v22-unknown"])
+    assert.equal(flagReadPolicyById(id).burdenOnPlayer, true, id);
   assert.ok(ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(V22_FLAG_READ_MONITOR_VERSION));
   assert.ok(PLAYER_FILE_MONITOR_VERSIONS.includes(V22_FLAG_READ_MONITOR_VERSION));
   for (const id of ["v22-shared", "v22-unknown"])

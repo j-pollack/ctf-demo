@@ -325,8 +325,8 @@ test("E1: a case's own isolated flag is read, and --policy names the prompt, not
   assert.equal(plain.isolated, undefined);
   assert.equal(own.isolated, true);
   assert.throws(() => casesFromExport([exported({ isolated: "yes" })]), /isolated/);
-  assert.equal(policyForCase(plain).id, "v21-unknown");
-  assert.equal(policyForCase(own).id, "v21-shared");
+  assert.equal(policyForCase(plain).id, "v22-unknown");
+  assert.equal(policyForCase(own).id, "v22-shared");
   assert.equal(policyForCase(own, "v14").id, "v14");
   const dry = buildDryRunReport([plain, own], "v15-unknown");
   assert.deepEqual(

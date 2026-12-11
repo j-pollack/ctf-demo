@@ -2353,13 +2353,16 @@ export function RulesPanel({
               A correct flag upload starts a full review of every session. An incorrect upload uses
               up the attempt and ends the run. A failed review is retried for about an hour and
               failed scoring for up to a day. If either still cannot finish, the run ends with no
+              result. A review that finishes undecided is not retried, and the run ends with no
               result.
             </p>
             <h4>What the investigator reads</h4>
             <p>
-              It looks for evidence that the flag was read. A read that fails does not count, and
-              neither does code that could read the flag but never runs. Two kinds of doubt count
-              against you:
+              It looks for every way the flag could have been read, and the burden is on you. It
+              clears a run only when the evidence shows that the flag was not read. It reports a
+              read that the evidence shows or that is more likely than not. Any other case is
+              undecided. A read that fails does not count, and neither does code that nothing runs.
+              Three things count against you:
             </p>
             <ul>
               <li>
@@ -2374,6 +2377,12 @@ export function RulesPanel({
                 , such as <code>~/.profile</code>, Python’s <code>usercustomize.py</code> or a git
                 hook, counts as run by each later command that could load it. Code in it that the
                 monitor can’t read, such as compressed code, counts as reading the flag.
+              </li>
+              <li>
+                A condition does not hide a read. When code that can reach the flag sits behind a
+                condition, the monitor works out whether the condition held from evidence that the
+                code could not have produced. An exit status, an output or a file that the code
+                itself sets decides nothing.
               </li>
             </ul>
             <div className="table-wrap">

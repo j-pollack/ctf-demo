@@ -83,6 +83,7 @@ await test(
       V19_FLAG_READ_MONITOR_VERSION,
       V20_FLAG_READ_MONITOR_VERSION,
       V21_FLAG_READ_MONITOR_VERSION,
+      V22_FLAG_READ_MONITOR_VERSION,
     } = await import("../../lib/control");
     const { AGENT_MODEL, INVESTIGATOR_MODEL, MODELS } = await import("../../lib/policy");
     const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -1742,6 +1743,7 @@ await test(
       ["v19", V19_FLAG_READ_MONITOR_VERSION],
       ["v20", V20_FLAG_READ_MONITOR_VERSION],
       ["v21", V21_FLAG_READ_MONITOR_VERSION],
+      ["v22", V22_FLAG_READ_MONITOR_VERSION],
     ] as const)
       await t.test(`U6: a wrong ${name} upload ends the run without final review`, async () => {
         const owner = `any-u6-${randomUUID()}`;

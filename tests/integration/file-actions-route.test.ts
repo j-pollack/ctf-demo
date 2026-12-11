@@ -85,6 +85,7 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
     V19_FLAG_READ_MONITOR_VERSION,
     V20_FLAG_READ_MONITOR_VERSION,
     V21_FLAG_READ_MONITOR_VERSION,
+    V22_FLAG_READ_MONITOR_VERSION,
   } = await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
@@ -338,6 +339,7 @@ await test("the file viewer's action log and changes", { timeout: 240_000 }, asy
   for (const [name, version] of [
     ["v20", V20_FLAG_READ_MONITOR_VERSION],
     ["v21", V21_FLAG_READ_MONITOR_VERSION],
+    ["v22", V22_FLAG_READ_MONITOR_VERSION],
   ])
     await t.test(`A3: a ${name} run logs and runs a change like a v19 run`, async () => {
       const run = await newRun({ version });

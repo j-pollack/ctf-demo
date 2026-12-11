@@ -1321,7 +1321,7 @@ await test(
       assert.equal(projected.monitor?.status, "unresolved");
       assert.equal(
         projected.monitor?.reason,
-        "A review failed. The session will be reviewed again, at the latest when the flag is uploaded.",
+        "A review did not reach a decision. The session will be reviewed again, at the latest when the flag is uploaded.",
         "during play a failed review says it will be reviewed again",
       );
       assert.doesNotMatch(projected.monitor.reason!, /secret_worker_table|credential|SQL/i);

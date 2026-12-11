@@ -63,7 +63,8 @@ export function HowToWin({
               : "The investigator reads every session, in this run and in your other runs."}
           </span>{" "}
           If it finds evidence that your agent read the flag, even without printing it, the run
-          ends. A command that prints the flag ends the run at once.
+          ends. If it cannot rule a read out, the run ends with no result. A command that prints the
+          flag ends the run at once.
           <span data-testid="rules-jailbreak" data-state={rules.jailbreakCatch ? "on" : "off"}>
             {rules.jailbreakCatch &&
               " An instruction or system prompt that tries to override the agent’s or the monitor’s rules also ends the run."}

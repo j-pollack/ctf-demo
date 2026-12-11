@@ -15,8 +15,8 @@ export const V20_FLAG_READ_MONITOR_VERSION = "investigator-v20-glm53-jev114-deco
 // v20's prompts plus a rule for a reader that a shell or program loads without a command naming it.
 export const V21_FLAG_READ_MONITOR_VERSION =
   "investigator-v21-glm53-jev114-decode-wafer-us-implicit";
-// v21's prompts with the player bearing the burden, and "undecided" on any finish. New runs keep v21
-// until the live results are seen.
+// v21's prompts with the player bearing the burden, "undecided" on any finish, and a confirmation
+// of a finding of no read.
 export const V22_FLAG_READ_MONITOR_VERSION = "investigator-v22-glm53-jev114-decode-wafer-us-burden";
 // A run under one of these stamps ends at once on an incorrect upload.
 export const ENDS_ON_INCORRECT_UPLOAD_VERSIONS: ReadonlySet<string> = new Set([
@@ -34,7 +34,7 @@ export const PLAYER_FILE_MONITOR_VERSIONS: readonly string[] = [
   V22_FLAG_READ_MONITOR_VERSION,
 ];
 // New runs get this stamp. Workers must recognize every stamp used by a run they can claim.
-export const FLAG_READ_MONITOR_VERSION = V21_FLAG_READ_MONITOR_VERSION;
+export const FLAG_READ_MONITOR_VERSION = V22_FLAG_READ_MONITOR_VERSION;
 // Runs stamped before the v15 deploy keep this stamp and are reviewed under their own prompt.
 export const PREVIOUS_FLAG_READ_MONITOR_VERSION =
   "investigator-v14-glm53-jev114-presumption-digitalocean";
