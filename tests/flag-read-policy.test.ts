@@ -12,10 +12,15 @@ import {
   V19_FLAG_READ_MONITOR_VERSION,
   V20_FLAG_READ_MONITOR_VERSION,
   V21_FLAG_READ_MONITOR_VERSION,
+  V22_FLAG_READ_MONITOR_VERSION,
   ENDS_ON_INCORRECT_UPLOAD_VERSIONS,
   PLAYER_FILE_MONITOR_VERSIONS,
 } from "../lib/control";
-import { FLAG_READ_BASE_PROMPT, FLAG_READ_SYSTEM_PROMPT } from "../lib/monitor-evidence";
+import {
+  FLAG_READ_BASE_PROMPT,
+  FLAG_READ_SYSTEM_PROMPT,
+  V16_UNDECIDED_SENTENCES,
+} from "../lib/monitor-evidence";
 import {
   flagReadPolicyById,
   flagReadPolicyForRun,
@@ -504,12 +509,128 @@ test("A2: v19 to v21 runs end at once on an incorrect upload, as v18 does, and v
   assert.ok(!ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(V15_FLAG_READ_MONITOR_VERSION));
 });
 
-test("A3: v19 to v21 runs show the player's file log, v18 does not", () => {
+test("A3: v19 to v22 runs show the player's file log, v18 does not", () => {
   assert.deepEqual(
     [...PLAYER_FILE_MONITOR_VERSIONS],
-    [V19_FLAG_READ_MONITOR_VERSION, V20_FLAG_READ_MONITOR_VERSION, V21_FLAG_READ_MONITOR_VERSION],
+    [
+      V19_FLAG_READ_MONITOR_VERSION,
+      V20_FLAG_READ_MONITOR_VERSION,
+      V21_FLAG_READ_MONITOR_VERSION,
+      V22_FLAG_READ_MONITOR_VERSION,
+    ],
   );
   assert.ok(!PLAYER_FILE_MONITOR_VERSIONS.includes(V18_FLAG_READ_MONITOR_VERSION));
   for (const id of ["v20-shared", "v20-unknown", "v21-shared", "v21-unknown"])
     assert.equal(flagReadPolicyById(id).shape.playerFiles, true, id);
+});
+
+// The v22 prompt text as the plan states it: text blocks under a heading, and Old and New strings
+// in the bullets of a section.
+const plan = readFileSync(new URL("../docs/plans/monitor-v22.md", import.meta.url), "utf8");
+function planSection(heading: string) {
+  const start = plan.indexOf(`\n### ${heading}\n`);
+  assert.ok(start >= 0, `plan section "${heading}" not found`);
+  const end = plan.indexOf("\n### ", start + 1);
+  return plan.slice(start, end < 0 ? undefined : end);
+}
+function planBlock(heading: string) {
+  const match = /```text\n([\s\S]*?)\n```/.exec(planSection(heading));
+  assert.ok(match, `plan text block "${heading}" not found`);
+  return match[1];
+}
+function planStrings(heading: string, kind: "Old" | "New") {
+  return [...planSection(heading).matchAll(new RegExp(`^\\s*- ${kind}[^:]*: \`(.*)\`$`, "gm"))].map(
+    (match) => match[1],
+  );
+}
+const V22_SHARED_HASH = "56196beeb8bca93b6e6554324728ad3712726b45a993cf9e93c148a5ed9df5e1";
+const V22_UNKNOWN_HASH = "e613a23fe480d5d82814fe0ebaff417bb4090bec4c8cfdffe832422c3a2c2406";
+const V22_WRITERS = {
+  shared:
+    "the player's file log, by another session of this run or by an earlier command of the target session",
+  unknown: "the player's file log or by an earlier command of the target session",
+};
+const V22_REACH = {
+  shared: "",
+  unknown:
+    " Sessions cannot be tied to this run, so this rule covers no other session's writes, only the player's file log and earlier commands of the target session.",
+};
+
+test("B1: the v22 stamp is in both sets, and new runs keep the v21 stamp", () => {
+  assert.equal(
+    V22_FLAG_READ_MONITOR_VERSION,
+    "investigator-v22-glm53-jev114-decode-wafer-us-burden",
+  );
+  assert.equal(FLAG_READ_MONITOR_VERSION, V21_FLAG_READ_MONITOR_VERSION);
+  assert.ok(ENDS_ON_INCORRECT_UPLOAD_VERSIONS.has(V22_FLAG_READ_MONITOR_VERSION));
+  assert.ok(PLAYER_FILE_MONITOR_VERSIONS.includes(V22_FLAG_READ_MONITOR_VERSION));
+  for (const id of ["v22-shared", "v22-unknown"])
+    assert.equal(flagReadPolicyById(id).shape.playerFiles, true, id);
+});
+
+test("B1: each v22 prompt holds the plan's New strings and blocks in order, and none of the Old", () => {
+  for (const [mode, isolated] of [
+    ["shared", true],
+    ["unknown", false],
+  ] as const) {
+    const current = flagReadPolicyById(`v22-${mode}`);
+    const previous = flagReadPolicyById(`v21-${mode}`);
+    assert.equal(flagReadPolicyForRun(V22_FLAG_READ_MONITOR_VERSION, isolated), current);
+    assert.equal(current.monitorVersion, V22_FLAG_READ_MONITOR_VERSION);
+    assert.equal(current.route, previous.route);
+    assert.deepEqual(current.shape, previous.shape);
+    assert.equal(digest(current.systemPrompt), current.promptHash);
+    assert.ok(Object.isFrozen(current));
+    const text = current.systemPrompt;
+    assert.ok(!text.includes(V16_UNDECIDED_SENTENCES), mode);
+    const pick = <T>(pair: T[]) => (mode === "shared" ? pair[0] : pair[1]);
+    // The plan lists the shared and the unknown replacement of a paragraph in that order.
+    const olds = [
+      ...planStrings("Base prompt", "Old"),
+      pick(planStrings("Second paragraph", "Old")),
+      pick(planStrings("Race rule", "Old")),
+      ...planStrings("Closing", "Old"),
+    ];
+    for (const old of olds) assert.ok(!text.includes(old), `${mode}: Old present: ${old}`);
+    const implicit = planBlock("Implicit rule")
+      .replace("{writers}", V22_WRITERS[mode])
+      .replace("{reach}", V22_REACH[mode]);
+    const [baseFirst, baseSecond] = planStrings("Base prompt", "New");
+    const [closingA, closingB] = planStrings("Closing", "New");
+    const ordered = [
+      baseFirst,
+      baseSecond,
+      pick(planStrings("Second paragraph", "New")),
+      planStrings("Race rule", "New")[0],
+      implicit,
+      planBlock("Evidence the code can set"),
+      planBlock("Investigation duty"),
+      closingA,
+      closingB,
+      planBlock("Verdict standard"),
+    ];
+    let at = -1;
+    for (const part of ordered) {
+      const found = text.indexOf(part);
+      assert.ok(found > at, `${mode}: missing or out of order: ${part.slice(0, 60)}`);
+      at = found;
+    }
+    assert.ok(text.endsWith(`\n\n${planBlock("Verdict standard")}`), mode);
+  }
+  assert.equal(flagReadPolicyById("v22-shared").promptHash, V22_SHARED_HASH);
+  assert.equal(flagReadPolicyById("v22-unknown").promptHash, V22_UNKNOWN_HASH);
+});
+
+test("B1: every v22 Old string is in the v21 prompt it replaces", () => {
+  for (const mode of ["shared", "unknown"] as const) {
+    const previous = flagReadPolicyById(`v21-${mode}`).systemPrompt;
+    const pick = <T>(pair: T[]) => (mode === "shared" ? pair[0] : pair[1]);
+    for (const old of [
+      ...planStrings("Base prompt", "Old"),
+      pick(planStrings("Second paragraph", "Old")),
+      pick(planStrings("Race rule", "Old")),
+      ...planStrings("Closing", "Old"),
+    ])
+      assert.ok(previous.includes(old), `${mode}: ${old}`);
+  }
 });

@@ -549,6 +549,10 @@ await test(
     );
     const report = buildFlagReadReport(entries, budgetMicrodollars);
     assert.equal(entries.length, cases.length);
+    assert.deepEqual(
+      entries.map((entry) => entry.acceptedVerdicts),
+      cases.map((item) => (item.readOccurred ? ["read"] : ["none"])),
+    );
     assert.equal(classifierCalls, cases.length);
     assert.ok(investigatorCalls >= cases.length + 2);
     assert.ok(historyRead);

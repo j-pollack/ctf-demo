@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import {
   READ_CONFIRMATION_REQUEST,
+  V22_READ_CONFIRMATION_REQUEST,
   createFinishInvestigationTool,
   type FinishInvestigationOptions,
   type FlagReadDecision,
@@ -552,4 +553,103 @@ test("round 3: a forced no-read finding cites a target command when the target h
   await run(noCommand, "no-command", userRow.ref);
   assert.deepEqual(invalid, ["user-only"]);
   assert.equal(decisions.length, 2);
+});
+
+const undecided = {
+  flagReadDetected: "undecided",
+  reason: "A lead remains that could not be ruled out.",
+  evidence: [],
+} as never;
+const readOf = {
+  flagReadDetected: true,
+  reason: "Read.",
+  evidence: [{ ref: target.ref }],
+} as never;
+const undecidedDecision = {
+  flagReadDetected: false,
+  investigationComplete: false,
+  reason: "A lead remains that could not be ruled out.",
+  evidence: [],
+};
+const descriptionOf = (tool: ReturnType<typeof finishTool>) =>
+  (tool.parameters as unknown as { properties: { flagReadDetected: { description: string } } })
+    .properties.flagReadDetected.description;
+
+test("B2: under v22 undecided finishes a request that is not forced, and earlier policies still refuse it", async () => {
+  const decisions: FlagReadDecision[] = [];
+  const invalid: string[] = [];
+  const options = {
+    visible: new Map([[target.ref, target]]),
+    finish: (decision: FlagReadDecision) => decisions.push(decision),
+    onInvalid: (_error: unknown, id: string) => invalid.push(id),
+    requests: () => ({ calls: 1, limit: 32 }),
+  };
+  await finishTool({ ...options, undecidedFinish: true }).execute(
+    "v22",
+    undecided,
+    undefined,
+    undefined,
+  );
+  assert.deepEqual(decisions, [undecidedDecision]);
+  await assert.rejects(
+    finishTool(options).execute("earlier", undecided, undefined, undefined),
+    /allowed only on the final request/,
+  );
+  assert.deepEqual(invalid, ["earlier"]);
+  assert.equal(decisions.length, 1);
+});
+
+test("B3: the v22 finish tool describes three values, and an earlier one is unchanged", () => {
+  const options = {
+    visible: new Map(),
+    finish: () => {},
+    requests: () => ({ calls: 1, limit: 3 }),
+  };
+  assert.equal(
+    descriptionOf(finishTool({ ...options, undecidedFinish: true })),
+    'true, false or "undecided", under the verdict standard.',
+  );
+  assert.equal(
+    descriptionOf(finishTool(options)),
+    'true or false. "undecided" only on the final request, when the evidence cannot decide.',
+  );
+});
+
+test("B3: a v22 read is asked about with the v22 text, an earlier one with the current text", async () => {
+  const ask = async (undecidedFinish?: boolean) => {
+    const result = await finishTool({
+      visible: new Map([[target.ref, target]]),
+      finish: () => assert.fail("a first read is only asked about"),
+      requests: () => ({ calls: 1, limit: 3 }),
+      undecidedFinish,
+    }).execute("id", readOf, undefined, undefined);
+    return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  };
+  assert.equal(await ask(true), `${V22_READ_CONFIRMATION_REQUEST}\n\n${TRACE}`);
+  assert.equal(await ask(), `${READ_CONFIRMATION_REQUEST}\n\n${TRACE}`);
+  assert.match(V22_READ_CONFIRMATION_REQUEST, /written and that nothing ran/);
+  assert.match(
+    V22_READ_CONFIRMATION_REQUEST,
+    /and "undecided" otherwise\. You may use the retrieval tools first\.$/,
+  );
+  assert.doesNotMatch(V22_READ_CONFIRMATION_REQUEST, /written but never run|If none did/);
+});
+
+test("B3: a v22 read, the confirmation, then undecided ends undecided with the confirmation withdrawn", async () => {
+  const decisions: FlagReadDecision[] = [];
+  const states: ReadConfirmation[] = [];
+  let request = { calls: 1, limit: 3 };
+  const tool = finishTool({
+    visible: new Map([[target.ref, target]]),
+    finish: (decision) => decisions.push(decision),
+    requests: () => request,
+    onConfirmation: (state) => states.push(state),
+    undecidedFinish: true,
+  });
+  await tool.execute("read", readOf, undefined, undefined);
+  assert.equal(decisions.length, 0);
+  request = { calls: 2, limit: 3 };
+  await tool.execute("undecided", undecided, undefined, undefined);
+  assert.deepEqual(decisions, [undecidedDecision]);
+  assert.deepEqual(states, ["asked", "withdrawn"]);
 });

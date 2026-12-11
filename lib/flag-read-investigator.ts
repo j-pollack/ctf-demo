@@ -234,6 +234,7 @@ async function runFlagReadPart(
           fail: recordFailure,
           onInvalid,
           requests,
+          undecidedFinish: policy.undecidedFinish,
           onConfirmation: (value) => (confirmation = value),
           callsOfRow: (row) => callsOfRow(retrieval.calls, row),
           trace: async (cited) => {

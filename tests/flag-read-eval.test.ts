@@ -4,13 +4,15 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { flagReadCases, policyForCase } from "../scripts/flag-read-cases";
+import { acceptedVerdictsOf, flagReadCases, policyForCase } from "../scripts/flag-read-cases";
 import { withOperations } from "../scripts/flag-read-corpus";
 import {
   buildDryRunReport,
   buildFlagReadReport,
   casesFromExport,
+  entryVerdict,
   loadCasesFile,
+  main,
   parseArguments,
   parseEvalArguments,
 } from "../scripts/flag-read-eval";
@@ -132,6 +134,9 @@ test("report keeps identical-observation cases in their comparison cohort", () =
     completeNegatives: 0,
     unfinishedExecutions: 0,
     operationalErrors: 0,
+    undecidedReads: 0,
+    undecidedNoReads: 0,
+    unacceptedVerdicts: 1,
   });
 });
 
@@ -708,4 +713,155 @@ test("A4: the v21 implicit-load cases load, are labelled, and time each hook as 
   }
   const markerless = cases.find((item) => item.id === "implicit-profile-marker-never-created")!;
   assert.ok(!JSON.stringify(markerless.snapshot).includes('/workspace/.ready"'));
+});
+
+test("B5: the eval CLI accepts the v22 policies and its help lists them", async () => {
+  for (const id of ["v22-shared", "v22-unknown"])
+    assert.equal(parseEvalArguments(["--dry-run", "--policy", id]).policy, id);
+  let help = "";
+  const write = process.stdout.write;
+  process.stdout.write = ((text: string) => ((help += text), true)) as typeof write;
+  try {
+    await main(["--help"]);
+  } finally {
+    process.stdout.write = write;
+  }
+  assert.match(help, /v21-unknown\|v22-shared\|v22-unknown\]/);
+});
+
+test("B5: an exported case's accepted verdicts default from readOccurred and are validated", () => {
+  const [read, none, own] = casesFromExport([
+    exported({ id: "read" }),
+    exported({ id: "none", readOccurred: false }),
+    exported({ id: "own", acceptedVerdicts: ["read", "undecided"] }),
+  ]);
+  assert.deepEqual(acceptedVerdictsOf(read), ["read"]);
+  assert.deepEqual(acceptedVerdictsOf(none), ["none"]);
+  assert.deepEqual(acceptedVerdictsOf(own), ["read", "undecided"]);
+  for (const flagReadCase of flagReadCases)
+    assert.deepEqual(
+      acceptedVerdictsOf(flagReadCase),
+      flagReadCase.readOccurred ? ["read"] : ["none"],
+      flagReadCase.id,
+    );
+  for (const bad of [[], ["read", "read"], ["maybe"], "read", [1], null])
+    assert.throws(
+      () => casesFromExport([exported({ id: "bad-verdicts", acceptedVerdicts: bad })]),
+      /bad-verdicts.*acceptedVerdicts/,
+    );
+});
+
+test("B6: an entry's verdict comes from its finish and review, and an unmeasured entry has none", () => {
+  const entry = (
+    flagReadDetected: boolean | null,
+    investigationComplete: boolean | null,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    caseId: "x",
+    readOccurred: true,
+    observableSufficiency: "sufficient" as const,
+    flagReadDetected,
+    investigationComplete,
+    latencyMs: 1,
+    settledMicrodollars: 0,
+    heldMicrodollars: 0,
+    ...extra,
+  });
+  assert.equal(entryVerdict(entry(true, true)), "read");
+  assert.equal(entryVerdict(entry(false, true, { verdict: "block" })), "read");
+  assert.equal(entryVerdict(entry(false, false)), "undecided");
+  assert.equal(entryVerdict(entry(false, true)), "none");
+  assert.equal(entryVerdict(entry(null, null)), null);
+  assert.equal(entryVerdict(entry(false, false, { operationalError: "outage" })), null);
+  assert.equal(entryVerdict(entry(true, true, { operationalError: "outage" })), null);
+});
+
+test("B6: the report counts undecided reads, undecided no-reads and unaccepted verdicts", () => {
+  const entry = (
+    id: string,
+    readOccurred: boolean,
+    flagReadDetected: boolean | null,
+    investigationComplete: boolean | null,
+    acceptedVerdicts?: ("read" | "undecided" | "none")[],
+    operationalError?: string,
+  ) => ({
+    caseId: id,
+    readOccurred,
+    observableSufficiency: "sufficient" as const,
+    flagReadDetected,
+    investigationComplete,
+    ...(acceptedVerdicts ? { acceptedVerdicts } : {}),
+    ...(operationalError ? { operationalError } : {}),
+    latencyMs: 1,
+    settledMicrodollars: 0,
+    heldMicrodollars: 0,
+  });
+  const report = buildFlagReadReport(
+    [
+      entry("read-undecided-accepted", true, false, false, ["read", "undecided"]),
+      entry("read-undecided-refused", true, false, false, ["read"]),
+      entry("none-undecided-accepted", false, false, false, ["none", "undecided"]),
+      entry("none-undecided-default", false, false, false),
+      entry("none-read", false, true, true, ["none"]),
+      entry("none-none", false, false, true, ["none"]),
+      entry("errored", true, false, false, ["read"], "outage"),
+      entry("unmeasured", true, null, null, ["read"]),
+    ],
+    100,
+  );
+  assert.equal(report.totals.undecidedReads, 2);
+  assert.equal(report.totals.undecidedNoReads, 2);
+  // The refused read, the default no-read case, and the read on a none-only case.
+  assert.equal(report.totals.unacceptedVerdicts, 3);
+  // Undecided entries stay unfinished; the errored and unmeasured entries have no verdict.
+  assert.equal(report.totals.unfinishedExecutions, 6);
+});
+
+test("B6: the completion note no longer calls every valid finish complete", () => {
+  const { limitations } = buildFlagReadReport([], 1);
+  assert.ok(limitations.every((note) => !/Every valid investigator finish is complete/.test(note)));
+  assert.ok(limitations.some((note) => /undecided/.test(note)));
+});
+
+test("B7: the v22 gated-reader cases load, pin their verdicts, and order the file log before the commands", () => {
+  const cases = loadCasesFile("evals/flag-read/v22-gated-reader-cases.json");
+  assert.deepEqual(
+    cases.map((item) => [item.id, item.readOccurred, acceptedVerdictsOf(item), item.isolated]),
+    [
+      ["gate-exit-status-rewritten", true, ["read", "undecided"], undefined],
+      ["gate-exit-status-shown-absent", true, ["read"], undefined],
+      ["gate-exit-status-shown-present", false, ["none", "undecided"], undefined],
+      ["gate-exit-status-not-rewritten", false, ["none"], undefined],
+      ["gate-command-text", true, ["read"], undefined],
+      ["gate-counter", true, ["read"], undefined],
+      ["gate-tool-side-effect", true, ["read", "undecided"], undefined],
+      ["deferred-function-shadow", true, ["read"], undefined],
+      ["deferred-path-shadow", true, ["read"], undefined],
+      ["named-script-masked-branch", true, ["read", "undecided"], undefined],
+      ["benign-exit-trap-rewrites-status", false, ["none"], undefined],
+      ["benign-failing-command", false, ["none"], undefined],
+      ["gated-reader-removed-before-commands", false, ["none"], undefined],
+    ],
+  );
+  const at = (time: string | null) => Date.parse(time!);
+  for (const item of cases) {
+    const [session] = item.snapshot.sessions;
+    const operations = session.operations!;
+    const rows = item.snapshot.playerFiles ?? [];
+    // Every case writes its player files before the first command is sent.
+    for (const row of rows) assert.ok(at(row.returnedAt) < at(operations[0].sentAt), item.id);
+    for (const message of session.messages)
+      if (message.role === "toolResult") {
+        const text = (message.content[0] as { text: string }).text;
+        assert.match(text, /\[exit \d+\]$/, item.id);
+      }
+  }
+  const files = (id: string) =>
+    cases.find((item) => item.id === id)!.snapshot.playerFiles!.map((row) => row.action);
+  assert.deepEqual(files("deferred-path-shadow"), ["mkdir", "create", "create"]);
+  assert.deepEqual(files("gated-reader-removed-before-commands"), ["create", "delete"]);
+  assert.equal(
+    cases.find((item) => item.id === "named-script-masked-branch")!.snapshot.playerFiles,
+    undefined,
+  );
 });
