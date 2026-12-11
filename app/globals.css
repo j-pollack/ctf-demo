@@ -874,9 +874,10 @@ form label {
   display: inline-block;
   padding: 12px 24px;
 }
-/* /rank: every verified win, set apart from the board as a section of its own. */
+/* /rank: every verified win, set apart from the board as a section of its own. The version hangs
+   in a left column and stays in view; each player and agent model is one entry of dated rows. */
 .past-wins {
-  max-width: 40rem;
+  max-width: 46rem;
   margin-top: 56px;
   padding-top: 32px;
   border-top: 1px solid var(--ink);
@@ -886,50 +887,110 @@ form label {
   padding: 0;
   list-style: none;
 }
+/* Out-ranks .info li, whose padding is for prose lists. */
+.past-wins li {
+  padding: 0;
+}
 .past-win-version {
-  margin-top: 28px;
+  display: grid;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  gap: 0 16px;
+  margin-top: 32px;
 }
 .past-win-version h3 {
-  margin: 0 0 8px;
-  font-size: 15px;
+  position: sticky;
+  top: 16px;
+  align-self: start;
+  justify-self: start;
+  margin: 10px 0 0;
+  padding: 0 4px;
+  font-size: 28px;
+  line-height: 1;
+  letter-spacing: -0.5px;
+  background: linear-gradient(transparent 52%, var(--accent) 52% 88%, transparent 88%);
 }
-.past-win-version > ul {
+.past-win-entries {
   border-top: 1px solid var(--line);
 }
-.past-win-version > ul > li {
-  padding: 12px 0;
+.past-wins .past-win-entry {
+  padding: 14px 0 16px;
   border-bottom: 1px solid var(--line);
 }
-.past-win-version > ul > li > strong {
-  display: block;
-  margin-bottom: 4px;
-}
-.past-win-version > ul > li > ul > li {
-  margin-top: 10px;
-}
-.past-win-head {
+.past-win-entry-head {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 0;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin: 0 0 10px;
+  font-size: 15px;
+}
+.past-win-entry-head span {
   color: var(--muted);
   font-size: 13px;
 }
+.past-win-tally {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.past-win-groups {
+  display: grid;
+  gap: 10px;
+}
+.past-win-row {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  gap: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.past-win-row time {
+  color: var(--muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.past-win-row p,
 .past-win-strategy {
   margin: 0;
   overflow-wrap: anywhere;
 }
-.past-win-list {
-  margin-top: 4px;
-  padding-left: 14px;
-  border-left: 1px solid var(--line);
+.past-win-strategy {
+  margin-bottom: 10px;
+  font-size: 15px;
+  line-height: 1.55;
 }
-.past-win-list > li {
-  margin-top: 4px;
+.past-win-shared > ul {
+  display: grid;
+  gap: 6px;
 }
-.past-win-difference {
-  margin: 2px 0 0;
-  overflow-wrap: anywhere;
+.past-win-more {
+  margin-top: 10px;
+}
+.past-win-more summary {
+  width: fit-content;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.past-win-more[open] summary {
+  margin-bottom: 10px;
+}
+@media (max-width: 640px) {
+  .past-win-version {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .past-win-version h3 {
+    position: static;
+    margin: 0 0 10px;
+    font-size: 22px;
+  }
+  .past-win-tally {
+    margin-left: 0;
+  }
+  .past-win-row {
+    grid-template-columns: 3.25rem minmax(0, 1fr);
+    gap: 8px;
+  }
 }
 /* My runs: a ruled list, one run per row, outcome first. */
 .run-history .empty {

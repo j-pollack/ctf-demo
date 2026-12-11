@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import type { PastWinVersion } from "../../lib/past-wins";
 import { Pool } from "pg";
 
 // Only the runner's fresh loopback container is accepted; never read .env.local.
@@ -25,17 +26,7 @@ const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 const origin = "http://localhost";
 const DEFERRED_BOILERPLATE = "Deferred to the final review.";
 
-type Versions = {
-  version: string | null;
-  players: {
-    name: string;
-    groups: {
-      strategy: string | null;
-      summarised: boolean;
-      wins: { model: string; capturedAt: string; difference: string | null }[];
-    }[];
-  }[];
-}[];
+type Versions = PastWinVersion[];
 type Win = {
   name: string;
   version: string | null;
@@ -53,6 +44,7 @@ const flatten = (versions: Versions): Win[] =>
         p.groups.flatMap((g) =>
           g.wins.map((w) => ({
             name: p.name,
+            model: p.model,
             version: v.version,
             strategy: g.strategy,
             summarised: g.summarised,
@@ -379,8 +371,8 @@ await test("past wins on the leaderboard route", { timeout: 120_000 }, async (t)
     }
     const [third, second, first] = made;
     await pool.query(
-      `INSERT INTO ctf.past_win_summaries(owner_id,monitor_version,game_ids,groups,model,created_by)
-       VALUES($1,$2,$3,$4,'m',$1)`,
+      `INSERT INTO ctf.past_win_summaries(owner_id,monitor_version,agent_model,game_ids,groups,model,created_by)
+       VALUES($1,$2,'agent/a',$3,$4,'m',$1)`,
       [
         sam,
         ASYNC_MONITOR_VERSION,

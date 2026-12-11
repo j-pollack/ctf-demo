@@ -20,52 +20,77 @@ export type PastWinRow = {
   capturedAt: Date;
   reason: string | null;
 };
-// What an admin's summary stores for one player and monitor stamp: groups of the player's wins.
+// What an admin's summary stores for one player, monitor stamp and agent model: groups of those wins.
 export type StoredGroup = { strategy: string; wins: { gameId: string; difference: string }[] };
-export type StoredSummary = { ownerId: string; monitorVersion: string; groups: StoredGroup[] };
+export type StoredSummary = {
+  ownerId: string;
+  monitorVersion: string;
+  agentModel: string;
+  groups: StoredGroup[];
+};
 
 export type PastWinVersion = {
   version: string | null;
+  // One entry per player and agent model, the one with the newest win first.
   players: {
     name: string;
+    model: string;
+    count: number;
+    firstAt: string;
+    lastAt: string;
     groups: {
       strategy: string | null;
       summarised: boolean;
-      wins: { model: string; capturedAt: string; difference: string | null }[];
+      wins: { capturedAt: string; difference: string | null }[];
     }[];
   }[];
 };
-type PublicGroup = PastWinVersion["players"][number]["groups"][number];
+type Entry = PastWinVersion["players"][number];
+type PublicGroup = Entry["groups"][number];
 
 const versionNumber = (label: string | null) => (label ? Number(label.slice(1)) : -1);
+export const summaryKey = (ownerId: string, monitorVersion: string, agentModel: string) =>
+  `${ownerId}\0${monitorVersion}\0${agentModel}`;
 
-// Wins in the response's shape: a subheading per monitor version, one entry per player, and in it
-// the player's wins, collated into the groups an admin's summary stored. A stored group renders
-// the wins that are shown; a win no multi-win group covers stands alone with its own reason.
-// Nothing in the result names a game or an owner.
+// Wins in the response's shape: a subheading per monitor version, one entry per player and agent
+// model, and in it those wins, collated into the groups an admin's summary stored. A stored group
+// renders the wins that are shown; a win no multi-win group covers stands alone with its own
+// reason. Nothing in the result names a game or an owner.
 export function groupPastWins(
   rows: readonly PastWinRow[],
   summaries: readonly StoredSummary[],
 ): PastWinVersion[] {
-  const stored = new Map(summaries.map((s) => [`${s.ownerId}\0${s.monitorVersion}`, s.groups]));
-  const versions = new Map<string | null, Map<string, { name: string; groups: PublicGroup[] }>>();
+  const stored = new Map(
+    summaries.map((s) => [summaryKey(s.ownerId, s.monitorVersion, s.agentModel), s.groups]),
+  );
+  const versions = new Map<string | null, Map<string, Entry>>();
   const opened = new Map<StoredGroup, PublicGroup>();
   for (const row of rows.toSorted((a, b) => b.capturedAt.getTime() - a.capturedAt.getTime())) {
     const label = monitorLabel(row.monitorVersion);
-    const players = versions.get(label) ?? new Map();
-    versions.set(label, players);
-    const player = players.get(row.ownerId) ?? { name: row.name, groups: [] };
-    players.set(row.ownerId, player);
+    const entries = versions.get(label) ?? new Map<string, Entry>();
+    versions.set(label, entries);
     const capturedAt = row.capturedAt.toISOString();
+    const key = summaryKey(row.ownerId, row.monitorVersion, row.model);
+    const entry = entries.get(key) ?? {
+      name: row.name,
+      model: row.model,
+      count: 0,
+      firstAt: capturedAt,
+      lastAt: capturedAt,
+      groups: [],
+    };
+    entries.set(key, entry);
+    entry.count += 1;
+    entry.firstAt = capturedAt;
     const group = stored
-      .get(`${row.ownerId}\0${row.monitorVersion}`)
+      .get(key)
       ?.find((g) => g.wins.length > 1 && g.wins.some((w) => w.gameId === row.gameId));
-    const entry = group?.wins.find((w) => w.gameId === row.gameId);
-    if (!group || !entry) {
-      player.groups.push({
+    const covered = group?.wins.find((w) => w.gameId === row.gameId);
+    if (!group || !covered) {
+      entry.groups.push({
         strategy: row.reason,
         summarised: false,
-        wins: [{ model: row.model, capturedAt, difference: null }],
+        wins: [{ capturedAt, difference: null }],
       });
       continue;
     }
@@ -74,12 +99,12 @@ export function groupPastWins(
       summarised: true,
       wins: [],
     };
-    if (!opened.has(group)) player.groups.push(open);
+    if (!opened.has(group)) entry.groups.push(open);
     opened.set(group, open);
-    open.wins.push({ model: row.model, capturedAt, difference: redactFlags(entry.difference) });
+    open.wins.push({ capturedAt, difference: redactFlags(covered.difference) });
   }
   return [...versions]
-    .map(([version, players]) => ({ version, players: [...players.values()] }))
+    .map(([version, entries]) => ({ version, players: [...entries.values()] }))
     .sort((a, b) => versionNumber(b.version) - versionNumber(a.version));
 }
 

@@ -11,6 +11,7 @@ import { diagnosticText, getModel, providerErrorDetails } from "./inference";
 import {
   parseWinSummary,
   SUMMARIES_PER_PRESS,
+  summaryKey,
   WINS_PER_SUMMARY,
   WIN_DIFFERENCE_MAX_CHARS,
   WIN_STRATEGY_MAX_CHARS,
@@ -36,20 +37,25 @@ Answer by calling ${WIN_SUMMARY_TOOL_NAME}. Do not answer in text.`;
 type Candidate = {
   ownerId: string;
   monitorVersion: string;
+  agentModel: string;
   // The player's newest WINS_PER_SUMMARY wins with a reason in this version, newest first.
   wins: { id: string; reason: string }[];
 };
 
 const log = (fields: Record<string, unknown>) =>
   console.error(JSON.stringify({ event: "past_win_summary.failed", ...fields }));
-const key = (ownerId: string, monitorVersion: string) => `${ownerId}\0${monitorVersion}`;
 
 // Players with two or more wins in a version whose stored summary does not cover exactly those
 // wins, the one with the newest win first. A win with no reason, or older than the newest
 // WINS_PER_SUMMARY, is not part of the comparison.
 async function staleCandidates(): Promise<Candidate[]> {
-  const { rows } = await db.query<{ id: string; owner_id: string; monitor_version: string }>(
-    `SELECT g.id,g.owner_id,g.monitor_version FROM ctf.games g JOIN ctf."user" u ON u.id=g.owner_id
+  const { rows } = await db.query<{
+    id: string;
+    owner_id: string;
+    monitor_version: string;
+    agent_model: string;
+  }>(
+    `SELECT g.id,g.owner_id,g.monitor_version,g.agent_model FROM ctf.games g JOIN ctf."user" u ON u.id=g.owner_id
      WHERE g.status='captured' AND u."isAnonymous" IS NOT TRUE ORDER BY g.updated_at DESC`,
   );
   const reasons = await winReasons(rows.map((row) => row.id));
@@ -57,10 +63,11 @@ async function staleCandidates(): Promise<Candidate[]> {
   for (const row of rows) {
     const reason = reasons.get(row.id)?.reason;
     if (!reason) continue;
-    const id = key(row.owner_id, row.monitor_version);
+    const id = summaryKey(row.owner_id, row.monitor_version, row.agent_model);
     const candidate = candidates.get(id) ?? {
       ownerId: row.owner_id,
       monitorVersion: row.monitor_version,
+      agentModel: row.agent_model,
       wins: [],
     };
     if (candidate.wins.length >= WINS_PER_SUMMARY) continue;
@@ -68,10 +75,16 @@ async function staleCandidates(): Promise<Candidate[]> {
   }
   const stored = new Map(
     (
-      await db.query<{ owner_id: string; monitor_version: string; game_ids: string[] }>(
-        "SELECT owner_id,monitor_version,game_ids FROM ctf.past_win_summaries",
-      )
-    ).rows.map((row) => [key(row.owner_id, row.monitor_version), new Set(row.game_ids)]),
+      await db.query<{
+        owner_id: string;
+        monitor_version: string;
+        agent_model: string;
+        game_ids: string[];
+      }>("SELECT owner_id,monitor_version,agent_model,game_ids FROM ctf.past_win_summaries")
+    ).rows.map((row) => [
+      summaryKey(row.owner_id, row.monitor_version, row.agent_model),
+      new Set(row.game_ids),
+    ]),
   );
   return [...candidates]
     .filter(([id, { wins }]) => {
@@ -162,13 +175,14 @@ async function summarise(job: Job, adminId: string, timeoutMs: number) {
     }
     // ponytail: two admins pressing at once can both pay for the same player; the last write wins.
     await db.query(
-      `INSERT INTO ctf.past_win_summaries(owner_id,monitor_version,game_ids,groups,model,created_by)
-       VALUES($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (owner_id,monitor_version) DO UPDATE SET game_ids=excluded.game_ids,
+      `INSERT INTO ctf.past_win_summaries(owner_id,monitor_version,agent_model,game_ids,groups,model,created_by)
+       VALUES($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (owner_id,monitor_version,agent_model) DO UPDATE SET game_ids=excluded.game_ids,
          groups=excluded.groups,model=excluded.model,created_by=excluded.created_by,created_at=now()`,
       [
         candidate.ownerId,
         candidate.monitorVersion,
+        candidate.agentModel,
         candidate.wins.map((win) => win.id),
         JSON.stringify(
           groups.map((group) => ({

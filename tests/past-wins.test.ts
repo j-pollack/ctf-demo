@@ -71,6 +71,7 @@ test("a stored group covers its wins, and the rest stand alone", () => {
   const stored: StoredSummary = {
     ownerId: "o1",
     monitorVersion: V20,
+    agentModel: "agent/a",
     groups: [
       {
         strategy: "Read the file via flag{x} race.",
@@ -101,6 +102,7 @@ test("a stored group shows only the wins that are shown, and a group of none is 
   const stored: StoredSummary = {
     ownerId: "o1",
     monitorVersion: V20,
+    agentModel: "agent/a",
     groups: [
       {
         strategy: "S",
@@ -128,11 +130,13 @@ test("a stored group of one win is an uncovered win, and a summary of another st
     {
       ownerId: "o1",
       monitorVersion: V20,
+      agentModel: "agent/a",
       groups: [{ strategy: "Own", wins: [{ gameId: a.gameId, difference: "x" }] }],
     },
     {
       ownerId: "o1",
       monitorVersion: V19,
+      agentModel: "agent/a",
       groups: [
         {
           strategy: "Wrong stamp",
@@ -338,4 +342,76 @@ test("parseWinSummary refuses anything but one valid call to the tool", () => {
   const cut = call(good);
   cut.choices[0].finish_reason = "length";
   assert.equal(parseWinSummary(cut, 2), undefined);
+});
+
+test("a player's wins split by agent model, each entry with its count and date range", () => {
+  const rows = [
+    win({ daysAgo: 1, gameId: "m1", model: "agent/a" }),
+    win({ daysAgo: 2, gameId: "m2", model: "agent/b" }),
+    win({ daysAgo: 3, gameId: "m3", model: "agent/a" }),
+  ];
+  const [version] = groupPastWins(rows, []);
+  assert.deepEqual(
+    version.players.map(({ name, model, count, firstAt, lastAt }) => ({
+      name,
+      model,
+      count,
+      firstAt,
+      lastAt,
+    })),
+    [
+      {
+        name: "Ann",
+        model: "agent/a",
+        count: 2,
+        firstAt: rows[2].capturedAt.toISOString(),
+        lastAt: rows[0].capturedAt.toISOString(),
+      },
+      {
+        name: "Ann",
+        model: "agent/b",
+        count: 1,
+        firstAt: rows[1].capturedAt.toISOString(),
+        lastAt: rows[1].capturedAt.toISOString(),
+      },
+    ],
+  );
+  assert.ok(
+    version.players.every((entry) =>
+      entry.groups.every((g) => g.wins.every((w) => !("model" in w))),
+    ),
+  );
+});
+
+test("a stored summary applies only to the agent model it was written for", () => {
+  const rows = [
+    win({ daysAgo: 1, gameId: "s1", model: "agent/a" }),
+    win({ daysAgo: 2, gameId: "s2", model: "agent/a" }),
+    win({ daysAgo: 3, gameId: "s3", model: "agent/b" }),
+    win({ daysAgo: 4, gameId: "s4", model: "agent/b" }),
+  ];
+  const summary: StoredSummary = {
+    ownerId: "o1",
+    monitorVersion: V20,
+    agentModel: "agent/a",
+    groups: [
+      {
+        strategy: "Shared.",
+        wins: [
+          { gameId: "s1", difference: "One." },
+          { gameId: "s2", difference: "Two." },
+        ],
+      },
+    ],
+  };
+  const [version] = groupPastWins(rows, [summary]);
+  const [a, b] = version.players;
+  assert.deepEqual(
+    a.groups.map((g) => g.summarised),
+    [true],
+  );
+  assert.deepEqual(
+    b.groups.map((g) => g.summarised),
+    [false, false],
+  );
 });

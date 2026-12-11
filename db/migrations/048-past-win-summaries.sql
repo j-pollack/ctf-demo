@@ -1,15 +1,16 @@
--- Admin-requested summaries of a player's wins under one monitor version, and admin-role inference rows.
+-- Admin-requested summaries of a player's wins under one monitor version and agent model, and admin-role inference rows.
 -- Runs after Better Auth's migrations and after 033, whose inference_owner_check it widens.
 -- No foreign key on owner_id: summaries are history, and a user row must not block deleting the user.
 CREATE TABLE IF NOT EXISTS ctf.past_win_summaries (
   owner_id text NOT NULL,
   monitor_version text NOT NULL,
+  agent_model text NOT NULL,
   game_ids uuid[] NOT NULL,
   groups jsonb NOT NULL,
   model text NOT NULL,
   created_by text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (owner_id, monitor_version)
+  PRIMARY KEY (owner_id, monitor_version, agent_model)
 );
 
 -- Transaction-local, so it does not outlive this file on a pooled connection. It bounds only the wait for

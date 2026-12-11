@@ -97,6 +97,17 @@ Test-id tree: `rank-wins` > `rank-win-version` (heading in it: `rank-win-version
 5. `app/past-wins.tsx` renders the tree. CSS beside the existing `.past-wins` rules. Copy-cleanup test updated.
 6. E2E fake branch keyed by a `session_id` prefix before the streaming assert. Seed the second win with `sprite_deleted_at` set. Stories C9–C10. The happy path logs no event ending in `failed`. Verify: `npm run test:e2e`.
 
+## Follow-up: grouping by agent model (2026-12-10)
+
+The user asked for the rankings UI to be improved and grouped by agent model as well.
+
+- An entry is now one player and one agent model in a version. Its header names the player and the model once, then the win count and date range. A player who won on two models has two entries.
+- A summary is stored per player, version and agent model. Migration 048 gains `agent_model` in the primary key. 048 has not shipped, so it was edited in place.
+  - The pull request's preview branch already applied the old 048, and `CREATE TABLE IF NOT EXISTS` will not change it. That branch's empty `past_win_summaries` table must be dropped before the preview's next build.
+- Each win is one row: a date in a fixed gutter, then the reason or, for a summarised group, the difference. An entry shows three groups, and the rest fold into a native `<details>` (`rank-win-more`).
+- On wide screens the version label hangs in a left column, stays in view while scrolling, and carries the app's lime accent as a highlight. On phones it stacks above its entries.
+- `.info li` padding out-ranked the section's single-class rules, which caused the indents and loose gaps in the first version. `.past-wins li` now resets it.
+
 ## Evidence
 
 - C1 to C8: `tests/integration/past-wins.test.ts` and `tests/integration/past-win-summaries.test.ts`. Each failed for the intended reason before its implementation. The lead's full `npm run test:integration` after the correction cycle passed 994 of 994.

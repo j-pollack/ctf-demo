@@ -37,8 +37,13 @@ async function pastWins() {
   const owners = [...new Set(rows.map((row) => row.owner_id))];
   const [reasons, summaries] = await Promise.all([
     winReasons(rows.map((row) => row.id)),
-    db.query<{ owner_id: string; monitor_version: string; groups: StoredSummary["groups"] }>(
-      "SELECT owner_id,monitor_version,groups FROM ctf.past_win_summaries WHERE owner_id=ANY($1)",
+    db.query<{
+      owner_id: string;
+      monitor_version: string;
+      agent_model: string;
+      groups: StoredSummary["groups"];
+    }>(
+      "SELECT owner_id,monitor_version,agent_model,groups FROM ctf.past_win_summaries WHERE owner_id=ANY($1)",
       [owners],
     ),
   ]);
@@ -55,6 +60,7 @@ async function pastWins() {
     summaries.rows.map((row) => ({
       ownerId: row.owner_id,
       monitorVersion: row.monitor_version,
+      agentModel: row.agent_model,
       groups: row.groups,
     })),
   );

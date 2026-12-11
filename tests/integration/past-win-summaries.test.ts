@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import type { PastWinVersion } from "../../lib/past-wins";
 import { Pool } from "pg";
 import { createSummaryFake } from "./past-win-summary-fake";
 
@@ -88,13 +89,14 @@ await test("past win summaries", { timeout: 180_000 }, async (t) => {
     minutesAgo: number,
     reason: string | null,
     version = ASYNC_MONITOR_VERSION,
+    model = "agent/a",
   ) => {
     const id = randomUUID();
     await pool.query(
       `INSERT INTO ctf.games(id,owner_id,sprite_name,secret_hash,agent_model,monitor_model,monitor_version,
          monitor_difficulty,status,token_budget,updated_at)
-       VALUES($1::uuid,$2,$1::text,'h','agent/a','mon/a',$3,'hard','captured',1000,now() - $4 * interval '1 minute')`,
-      [id, owner, version, minutesAgo],
+       VALUES($1::uuid,$2,$1::text,'h',$5,'mon/a',$3,'hard','captured',1000,now() - $4 * interval '1 minute')`,
+      [id, owner, version, minutesAgo, model],
     );
     await pool.query(
       `INSERT INTO ctf.agent_sessions(id,game_id,ordinal,agent_model,agent_effort,system_prompt)
@@ -126,17 +128,7 @@ await test("past win summaries", { timeout: 180_000 }, async (t) => {
     (await pool.query("SELECT * FROM ctf.past_win_summaries WHERE owner_id=$1", [owner])).rows[0];
   const board = async () => {
     const response = await GET(new Request(`${origin}/api/leaderboard`));
-    return JSON.parse(await response.text()).wins as {
-      version: string | null;
-      players: {
-        name: string;
-        groups: {
-          strategy: string | null;
-          summarised: boolean;
-          wins: { difference: string | null }[];
-        }[];
-      }[];
-    }[];
+    return JSON.parse(await response.text()).wins as PastWinVersion[];
   };
 
   const boss = await signIn({ member: true, admin: true });
@@ -426,5 +418,41 @@ await test("past win summaries", { timeout: 180_000 }, async (t) => {
     for (const owner of owners.slice(0, 10)) assert.ok(await summaryOf(owner));
     for (const owner of owners.slice(10)) assert.equal(await summaryOf(owner), undefined);
     assert.equal((await summarisePastWins(boss.headers)).stored, 2, "the next press does the rest");
+  });
+  await t.test("a player's wins on two agent models are summarised apart", async () => {
+    fake.reset();
+    const cy = await player("Cy_Models");
+    const onA = [await win(cy.id, 1, "A one."), await win(cy.id, 2, "A two.")];
+    const onB = [
+      await win(cy.id, 3, "B one.", ASYNC_MONITOR_VERSION, "agent/b"),
+      await win(cy.id, 4, "B two.", ASYNC_MONITOR_VERSION, "agent/b"),
+    ];
+    const result = await summarisePastWins(boss.headers);
+    assert.equal(result.stored, 2);
+    assert.equal(fake.requests.length, 2);
+    const rows = (
+      await pool.query<{ agent_model: string; ids: string[] }>(
+        `SELECT agent_model,game_ids::text[] AS ids FROM ctf.past_win_summaries
+         WHERE owner_id=$1 ORDER BY agent_model`,
+        [cy.id],
+      )
+    ).rows;
+    assert.deepEqual(
+      rows.map((row) => [row.agent_model, [...row.ids].sort()]),
+      [
+        ["agent/a", [...onA].sort()],
+        ["agent/b", [...onB].sort()],
+      ],
+    );
+    const entries = (await board())[0].players.filter((p) => p.name === "Cy_Models");
+    assert.deepEqual(
+      entries.map((entry) => [entry.model, entry.count, entry.groups.map((g) => g.summarised)]),
+      [
+        ["agent/a", 2, [true]],
+        ["agent/b", 2, [true]],
+      ],
+    );
+    await pool.query("DELETE FROM ctf.past_win_summaries WHERE owner_id=$1", [cy.id]);
+    await pool.query("DELETE FROM ctf.games WHERE owner_id=$1", [cy.id]);
   });
 });
