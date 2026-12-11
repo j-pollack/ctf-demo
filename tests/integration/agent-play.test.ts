@@ -35,7 +35,11 @@ await test("an agent plays with a device-login token", { timeout: 120_000 }, asy
   t.after(() => pool.end());
   const setup = await read("../../scripts/setup.ts");
   const listed = [...setup.matchAll(/"(\d{3}-[\w-]+\.sql)"/g)].map((match) => match[1]);
-  const afterAuth = ["004-rate-limit-timestamp.sql", "033-display-name.sql"];
+  const afterAuth = [
+    "004-rate-limit-timestamp.sql",
+    "033-display-name.sql",
+    "048-past-win-summaries.sql",
+  ];
   await pool.query(await read("../../db/schema.sql"));
   for (const file of listed.filter((file) => !afterAuth.includes(file)))
     await pool.query(await read(`../../db/migrations/${file}`));

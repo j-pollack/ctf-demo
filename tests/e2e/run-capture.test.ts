@@ -16,6 +16,8 @@ import {
   waitForReviews,
   waitStatus,
 } from "./run";
+import { ASYNC_MONITOR_VERSION, monitorLabel } from "../../lib/control";
+import { seedCapturedWin } from "./past-wins";
 import { pool } from "./stack";
 
 const textStyle = (element: Element) => {
@@ -127,9 +129,9 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
       0,
       "a win replaces the call to play",
     );
-    const win = page
-      .getByTestId("rank-win")
-      .filter({ has: page.getByTestId("rank-win-name").filter({ hasText: name }) });
+    const player = page.getByTestId("rank-win-player").filter({
+      has: page.getByTestId("rank-win-name").filter({ hasText: name }),
+    });
     const { rows } = await pool().query(
       `SELECT reason FROM ctf.monitor_reviews
        WHERE game_id=$1 AND route='final' AND verdict='allow' AND operational_error IS NULL
@@ -137,7 +139,28 @@ journey("W1: a fixed bug and an upload capture the run and rank the member", asy
       [runId],
     );
     assert.ok(rows[0].reason, "the run has a final review to quote");
-    assert.equal(await win.getByTestId("rank-win-strategy").innerText(), rows[0].reason);
+    assert.equal(await player.getByTestId("rank-win-strategy").innerText(), rows[0].reason);
+    // A second win under an earlier monitor puts the player in a second version, newest first.
+    const ownerId = (await pool().query(`SELECT owner_id FROM ctf.games WHERE id=$1`, [runId]))
+      .rows[0].owner_id;
+    await seedCapturedWin(ownerId, {
+      version: "investigator-v19-e2e-seed",
+      reason: "An earlier win.",
+      minutesAgo: 60,
+    });
+    await page.reload();
+    const versions = page.getByTestId("rank-win-version").filter({
+      has: page.getByTestId("rank-win-name").filter({ hasText: name }),
+    });
+    await versions.first().waitFor();
+    assert.deepEqual(await versions.getByTestId("rank-win-version-label").allInnerTexts(), [
+      monitorLabel(ASYNC_MONITOR_VERSION),
+      "v19",
+    ]);
+    assert.equal(
+      await versions.last().getByTestId("rank-win-strategy").innerText(),
+      "An earlier win.",
+    );
     assert.ok(
       (await page
         .getByTestId("rank-agent")

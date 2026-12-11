@@ -24,6 +24,7 @@ const pool = new Pool({
 
 const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 const MIGRATION_033 = "033-display-name.sql";
+const MIGRATION_048 = "048-past-win-summaries.sql";
 const origin = "http://localhost";
 const events = (lines: string[], event: string) =>
   lines.flatMap((line) => {
@@ -47,7 +48,7 @@ await test("display names and account changes", { timeout: 120_000 }, async (t) 
   const listed = [...setup.matchAll(/"(\d{3}-[\w-]+\.sql)"/g)].map((match) => match[1]);
   await pool.query(await read("../../db/schema.sql"));
   for (const file of listed.filter(
-    (file) => !["004-rate-limit-timestamp.sql", MIGRATION_033].includes(file),
+    (file) => !["004-rate-limit-timestamp.sql", MIGRATION_033, MIGRATION_048].includes(file),
   ))
     await pool.query(await read(`../../db/migrations/${file}`));
   process.env.BETTER_AUTH_SECRET = "integration-only-secret-long-enough-for-better-auth";
@@ -63,6 +64,7 @@ await test("display names and account changes", { timeout: 120_000 }, async (t) 
     const sql = await read(`../../db/migrations/${MIGRATION_033}`);
     await pool.query(sql);
     await pool.query(sql);
+    await pool.query(await read(`../../db/migrations/${MIGRATION_048}`));
     assert.ok(listed.includes(MIGRATION_033), "setup lists 033");
     assert.ok(
       setup.indexOf(MIGRATION_033) > setup.indexOf("runMigrations()"),

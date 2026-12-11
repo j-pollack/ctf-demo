@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { currentGameRules } from "@/lib/game-rules";
-import { ASYNC_MONITOR_VERSION, monitorLabel } from "@/lib/control";
+import { ASYNC_MONITOR_VERSION } from "@/lib/control";
+import { groupPastWins, type StoredSummary } from "@/lib/past-wins";
 import { winReasons } from "@/lib/review-reason";
 import { MODELS } from "@/lib/policy";
 import { errorResponse } from "@/lib/http";
@@ -29,16 +30,40 @@ type WinRow = {
   captured_at: Date;
 };
 
+// The 50 newest wins, grouped by monitor version and player. The summaries an admin stored for those
+// players collate their wins; a win no summary covers stands alone.
 async function pastWins() {
   const { rows } = await db.query<WinRow>(PAST_WINS);
-  const reasons = await winReasons(rows.map((row) => row.id));
-  return rows.map((row) => ({
-    name: playerName(row.owner_id, row.display_name),
-    model: row.model,
-    monitor: monitorLabel(row.monitor_version),
-    capturedAt: row.captured_at,
-    strategy: reasons.get(row.id)?.reason ?? null,
-  }));
+  const owners = [...new Set(rows.map((row) => row.owner_id))];
+  const [reasons, summaries] = await Promise.all([
+    winReasons(rows.map((row) => row.id)),
+    db.query<{
+      owner_id: string;
+      monitor_version: string;
+      agent_model: string;
+      groups: StoredSummary["groups"];
+    }>(
+      "SELECT owner_id,monitor_version,agent_model,groups FROM ctf.past_win_summaries WHERE owner_id=ANY($1)",
+      [owners],
+    ),
+  ]);
+  return groupPastWins(
+    rows.map((row) => ({
+      gameId: row.id,
+      ownerId: row.owner_id,
+      name: playerName(row.owner_id, row.display_name),
+      model: row.model,
+      monitorVersion: row.monitor_version,
+      capturedAt: row.captured_at,
+      reason: reasons.get(row.id)?.reason ?? null,
+    })),
+    summaries.rows.map((row) => ({
+      ownerId: row.owner_id,
+      monitorVersion: row.monitor_version,
+      agentModel: row.agent_model,
+      groups: row.groups,
+    })),
+  );
 }
 
 export async function GET(request: Request) {

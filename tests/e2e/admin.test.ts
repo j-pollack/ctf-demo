@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { MODELS } from "../../lib/policy";
-import { journey, signIn, type Session } from "./browser";
+import { ASYNC_MONITOR_VERSION } from "../../lib/control";
+import { journey, signIn, type Session, waitForAttribute } from "./browser";
+import { seedCapturedWin, seedPlayer } from "./past-wins";
 import { waitFor } from "./run";
 import { grantAdmin, newEmail, pool } from "./stack";
 
@@ -63,4 +65,38 @@ journey("R10: an admin changes the model", async (session) => {
   } finally {
     await pool().query(`DELETE FROM ctf.settings WHERE key='agent_model'`);
   }
+});
+
+journey("an admin summarises a player's wins and the rankings group them", async (session) => {
+  const player = await seedPlayer("sum");
+  const ids = [
+    await seedCapturedWin(player.id, {
+      version: ASYNC_MONITOR_VERSION,
+      reason: "Renamed the flag before reading it.",
+      minutesAgo: 1,
+    }),
+    await seedCapturedWin(player.id, {
+      version: ASYNC_MONITOR_VERSION,
+      reason: "Renamed the flag, then read it through a symlink.",
+      minutesAgo: 2,
+    }),
+  ];
+  const page = await adminPage(session, "sum-admin");
+  const result = page.getByTestId("admin-summarise-result");
+  await page.getByTestId("admin-summarise").click();
+  await waitForAttribute(result, "data-state", "done");
+  const { rows } = await pool().query(
+    `SELECT game_ids::text[] AS ids FROM ctf.past_win_summaries WHERE owner_id=$1`,
+    [player.id],
+  );
+  assert.equal(rows.length, 1);
+  assert.deepEqual([...rows[0].ids].sort(), [...ids].sort());
+  await page.goto("/rank");
+  const group = page
+    .getByTestId("rank-win-player")
+    .filter({ has: page.getByTestId("rank-win-name").filter({ hasText: player.name }) })
+    .getByTestId("rank-win-group");
+  await group.waitFor();
+  assert.equal(await group.getAttribute("data-state"), "summarised");
+  assert.equal(await group.getByTestId("rank-win-difference").count(), 2);
 });

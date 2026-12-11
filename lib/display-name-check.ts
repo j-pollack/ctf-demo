@@ -13,6 +13,7 @@ import {
 import { settleInference, transaction } from "./games";
 import { diagnosticText } from "./inference";
 import { GameError, inputCeiling } from "./policy";
+import type { Limits } from "./types";
 import { evaluate, TYPESAFE_MODEL } from "./typesafe";
 
 export const NAME_CHECK_DEADLINE_MS = 3000;
@@ -22,10 +23,21 @@ const UNAVAILABLE = "We couldn't check that name right now. Try again.";
 const LIMIT = "You've checked too many names today. Try again tomorrow.";
 const PAUSED = "Name checks are paused until tomorrow (UTC). Try again then.";
 
-// A name check belongs to an account, not a run: role `account`, no game. It is held under the
-// shared daily cap and counted against the account's daily limit, both under the day's row lock.
+export type Hold = {
+  userId: string;
+  // `account` for a member's name check, `admin` for work an admin starts. Neither belongs to a run.
+  role: "account" | "admin";
+  model: string;
+  tokens: number;
+  cost: number;
+  // The most holds the user may have taken today in this role. Without one, only the cap applies.
+  dailyLimit?: (limits: Limits) => number;
+};
+
+// A hold with no game: it is taken under the shared daily cap and, with a limit, counted against
+// the user's daily limit, both under the day's row lock.
 // ponytail: the day's row lock serializes every reservation; fine at this traffic.
-async function reserveCheck(userId: string, ceiling: number) {
+export async function reserveCheck(hold: Hold) {
   return transaction(async (client) => {
     const day = (await client.query("SELECT (now() AT TIME ZONE 'UTC')::date::text AS day")).rows[0]
       .day as string;
@@ -35,24 +47,28 @@ async function reserveCheck(userId: string, ceiling: number) {
         day,
       ])
     ).rows[0];
-    const used = (
-      await client.query(
-        "SELECT count(*)::int AS n FROM ctf.inference WHERE user_id=$1 AND role='account' AND day=$2",
-        [userId, day],
-      )
-    ).rows[0].n as number;
     const limits = await currentLimits(client);
-    if (used >= limits.nameChecksPerDay) throw new GameError(LIMIT, 429);
-    const cost = Math.ceil(ceiling * MONITOR_TOKEN_MICRODOLLARS);
-    if (Number(spend.charged) + Number(spend.reserved) + cost > limits.dailyCapMicrodollars)
+    if (hold.dailyLimit) {
+      const used = (
+        await client.query(
+          "SELECT count(*)::int AS n FROM ctf.inference WHERE user_id=$1 AND role=$2 AND day=$3",
+          [hold.userId, hold.role, day],
+        )
+      ).rows[0].n as number;
+      if (used >= hold.dailyLimit(limits)) throw new GameError(LIMIT, 429);
+    }
+    if (Number(spend.charged) + Number(spend.reserved) + hold.cost > limits.dailyCapMicrodollars)
       throw new GameError(PAUSED, 503);
     const id = randomUUID();
-    await client.query("UPDATE ctf.daily_spend SET reserved=reserved+$2 WHERE day=$1", [day, cost]);
+    await client.query("UPDATE ctf.daily_spend SET reserved=reserved+$2 WHERE day=$1", [
+      day,
+      hold.cost,
+    ]);
     await client.query(
-      "INSERT INTO ctf.inference(id,user_id,day,role,model,token_ceiling,cost_ceiling) VALUES($1,$2,$3,'account',$4,$5,$6)",
-      [id, userId, day, TYPESAFE_MODEL, ceiling, cost],
+      "INSERT INTO ctf.inference(id,user_id,day,role,model,token_ceiling,cost_ceiling) VALUES($1,$2,$3,$4,$5,$6,$7)",
+      [id, hold.userId, day, hold.role, hold.model, hold.tokens, hold.cost],
     );
-    return { id, cost };
+    return { id, cost: hold.cost };
   });
 }
 
@@ -61,7 +77,14 @@ async function reserveCheck(userId: string, ceiling: number) {
 async function checkName(userId: string, name: string) {
   const state = { name };
   const ceiling = inputCeiling({ model: TYPESAFE_MODEL, state, questions: DISPLAY_NAME_QUESTIONS });
-  const reservation = await reserveCheck(userId, ceiling);
+  const reservation = await reserveCheck({
+    userId,
+    role: "account",
+    model: TYPESAFE_MODEL,
+    tokens: ceiling,
+    cost: Math.ceil(ceiling * MONITOR_TOKEN_MICRODOLLARS),
+    dailyLimit: (limits) => limits.nameChecksPerDay,
+  });
   let tokens = ceiling;
   try {
     const result = await evaluate(

@@ -71,7 +71,12 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
   const listed = [...setup.matchAll(/"(\d{3}-[\w-]+\.sql)"/g)].map((match) => match[1]);
   await pool.query(await read("../../db/schema.sql"));
   for (const file of listed.filter(
-    (file) => !["004-rate-limit-timestamp.sql", "033-display-name.sql"].includes(file),
+    (file) =>
+      ![
+        "004-rate-limit-timestamp.sql",
+        "033-display-name.sql",
+        "048-past-win-summaries.sql",
+      ].includes(file),
   ))
     await pool.query(await read(`../../db/migrations/${file}`));
   process.env.BETTER_AUTH_SECRET = "integration-only-secret-long-enough-for-better-auth";
@@ -82,6 +87,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
   ).runMigrations();
   await pool.query(await read("../../db/migrations/004-rate-limit-timestamp.sql"));
   await pool.query(await read("../../db/migrations/033-display-name.sql"));
+  await pool.query(await read("../../db/migrations/048-past-win-summaries.sql"));
   const { hashSecret } = await import("../../lib/policy");
   const {
     V18_FLAG_READ_MONITOR_VERSION,

@@ -72,7 +72,11 @@ try {
   );
   for (const { email } of admins.rows) console.log(`Granted admin to ${email}.`);
   // These adjust Better Auth tables, so they must run after Better Auth's migrations.
-  for (const migration of ["004-rate-limit-timestamp.sql", "033-display-name.sql"])
+  for (const migration of [
+    "004-rate-limit-timestamp.sql",
+    "033-display-name.sql",
+    "048-past-win-summaries.sql",
+  ])
     await db.query(
       await readFile(new URL(`../db/migrations/${migration}`, import.meta.url), "utf8"),
     );
