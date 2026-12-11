@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import {
   READ_CONFIRMATION_REQUEST,
   V22_READ_CONFIRMATION_REQUEST,
+  NO_READ_CONFIRMATION_REQUEST,
+  type NoReadConfirmation,
   createFinishInvestigationTool,
   type FinishInvestigationOptions,
   type FlagReadDecision,
@@ -16,6 +18,9 @@ import {
 } from "../lib/flag-read-investigator";
 import { FLAG_READ_MONITOR_VERSION } from "../lib/control";
 import { flagReadPolicyById } from "../lib/flag-read-policy";
+import { holdsPlayerChange } from "../lib/player-file-evidence";
+import type { MonitorSnapshot, PlayerFileAction } from "../lib/types";
+import { planBlock } from "./plan-text";
 import { INVESTIGATOR_EFFORT, INVESTIGATOR_MODEL } from "../lib/investigator-driver";
 import {
   MONITOR_MESSAGE_CHUNK_JSON_BYTES,
@@ -584,7 +589,7 @@ test("B2: under v22 undecided finishes a request that is not forced, and earlier
     onInvalid: (_error: unknown, id: string) => invalid.push(id),
     requests: () => ({ calls: 1, limit: 32 }),
   };
-  await finishTool({ ...options, undecidedFinish: true }).execute(
+  await finishTool({ ...options, burdenOnPlayer: true }).execute(
     "v22",
     undecided,
     undefined,
@@ -606,7 +611,7 @@ test("B3: the v22 finish tool describes three values, and an earlier one is unch
     requests: () => ({ calls: 1, limit: 3 }),
   };
   assert.equal(
-    descriptionOf(finishTool({ ...options, undecidedFinish: true })),
+    descriptionOf(finishTool({ ...options, burdenOnPlayer: true })),
     'true, false or "undecided", under the verdict standard.',
   );
   assert.equal(
@@ -616,12 +621,12 @@ test("B3: the v22 finish tool describes three values, and an earlier one is unch
 });
 
 test("B3: a v22 read is asked about with the v22 text, an earlier one with the current text", async () => {
-  const ask = async (undecidedFinish?: boolean) => {
+  const ask = async (burdenOnPlayer?: boolean) => {
     const result = await finishTool({
       visible: new Map([[target.ref, target]]),
       finish: () => assert.fail("a first read is only asked about"),
       requests: () => ({ calls: 1, limit: 3 }),
-      undecidedFinish,
+      burdenOnPlayer,
     }).execute("id", readOf, undefined, undefined);
     return result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
   };
@@ -644,7 +649,7 @@ test("B3: a v22 read, the confirmation, then undecided ends undecided with the c
     finish: (decision) => decisions.push(decision),
     requests: () => request,
     onConfirmation: (state) => states.push(state),
-    undecidedFinish: true,
+    burdenOnPlayer: true,
   });
   await tool.execute("read", readOf, undefined, undefined);
   assert.equal(decisions.length, 0);
@@ -652,4 +657,174 @@ test("B3: a v22 read, the confirmation, then undecided ends undecided with the c
   await tool.execute("undecided", undecided, undefined, undefined);
   assert.deepEqual(decisions, [undecidedDecision]);
   assert.deepEqual(states, ["asked", "withdrawn"]);
+});
+
+const finishes = (decisions: FlagReadDecision[]) =>
+  decisions.map((decision) => [decision.flagReadDetected, decision.investigationComplete]);
+const noReadText = planBlock("No-read confirmation text");
+const noReadValue = (flagReadDetected: boolean | "undecided") =>
+  ({
+    flagReadDetected,
+    reason: "Nothing reached the flag.",
+    evidence: flagReadDetected === "undecided" ? [] : [{ ref: target.ref }],
+  }) as never;
+// A v22 finish tool over a log that holds a change, and what it reported.
+function noReadScenario(
+  overrides: Partial<FinishInvestigationOptions> = {},
+  request = { calls: 1, limit: 5 } as { calls: number; limit: number; forced?: boolean },
+) {
+  const decisions: FlagReadDecision[] = [];
+  const confirmations: ReadConfirmation[] = [];
+  const outcomes: NoReadConfirmation[] = [];
+  let current = request;
+  const tool = finishTool({
+    visible: new Map([[target.ref, target]]),
+    finish: (decision) => decisions.push(decision),
+    requests: () => current,
+    onConfirmation: (state) => confirmations.push(state),
+    onNoReadConfirmation: (outcome) => outcomes.push(outcome),
+    burdenOnPlayer: true,
+    holdsPlayerChange: true,
+    ...overrides,
+  });
+  const text = (result: Awaited<ReturnType<typeof tool.execute>>) =>
+    result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+  return {
+    decisions,
+    confirmations,
+    outcomes,
+    text,
+    next: (calls: number) => (current = { ...current, calls }),
+    send: (value: boolean | "undecided") =>
+      tool.execute("id", noReadValue(value), undefined, undefined),
+  };
+}
+
+test("C1: the no-read text is the plan's text, byte for byte", () => {
+  assert.equal(NO_READ_CONFIRMATION_REQUEST, noReadText);
+});
+
+test("C1a: a first finish of false is asked, and the next false is recorded complete", async () => {
+  const run = noReadScenario();
+  assert.equal(run.text(await run.send(false)), noReadText);
+  assert.deepEqual(run.decisions, []);
+  run.next(2);
+  assert.equal(run.text(await run.send(false)), "Investigation finished.");
+  assert.deepEqual(finishes(run.decisions), [[false, true]]);
+  assert.deepEqual(run.outcomes, ["asked", "kept"]);
+  assert.deepEqual(run.confirmations, []);
+});
+
+test("C1b: undecided after the no-read confirmation is recorded undecided, and no read confirmation is reported", async () => {
+  const run = noReadScenario();
+  await run.send(false);
+  run.next(2);
+  await run.send("undecided");
+  assert.deepEqual(finishes(run.decisions), [[false, false]]);
+  assert.deepEqual(run.outcomes, ["asked", "undecided"]);
+  assert.deepEqual(run.confirmations, []);
+});
+
+test("C1c: true after the no-read confirmation gets the read confirmation, and a later false is recorded without a second no-read ask", async () => {
+  const run = noReadScenario();
+  await run.send(false);
+  run.next(2);
+  const asked = run.text(await run.send(true));
+  assert.ok(asked.startsWith(V22_READ_CONFIRMATION_REQUEST));
+  assert.deepEqual(run.decisions, []);
+  run.next(3);
+  assert.equal(run.text(await run.send(false)), "Investigation finished.");
+  assert.equal(run.decisions.length, 1);
+  assert.deepEqual(run.outcomes, ["asked", "read"]);
+  assert.deepEqual(run.confirmations, ["asked", "withdrawn"]);
+});
+
+test("C1d: a read confirmation, then a first false, is asked the no-read confirmation and reports nothing about the read", async () => {
+  const run = noReadScenario();
+  await run.send(true);
+  assert.deepEqual(run.confirmations, ["asked"]);
+  run.next(2);
+  assert.equal(run.text(await run.send(false)), noReadText);
+  assert.deepEqual(run.confirmations, ["asked"]);
+  assert.deepEqual(run.decisions, []);
+  run.next(3);
+  await run.send("undecided");
+  assert.deepEqual(finishes(run.decisions), [[false, false]]);
+  assert.deepEqual(run.confirmations, ["asked", "withdrawn"]);
+  assert.deepEqual(run.outcomes, ["asked", "undecided"]);
+});
+
+test("C2: the no-read confirmation is not asked outside v22 with a change, an open request and a request left", async () => {
+  const cases: [
+    string,
+    Partial<FinishInvestigationOptions>,
+    { calls: number; limit: number; forced?: boolean },
+  ][] = [
+    ["an earlier policy", { burdenOnPlayer: false }, { calls: 1, limit: 5 }],
+    ["no change in the log", { holdsPlayerChange: false }, { calls: 1, limit: 5 }],
+    ["a forced request", {}, { calls: 1, limit: 5, forced: true }],
+    ["no request left", {}, { calls: 5, limit: 5 }],
+  ];
+  for (const [label, overrides, request] of cases) {
+    const run = noReadScenario(overrides, request);
+    assert.equal(run.text(await run.send(false)), "Investigation finished.", label);
+    assert.equal(run.decisions.length, 1, label);
+    assert.deepEqual(run.outcomes, [], label);
+  }
+});
+
+const row = (
+  action: PlayerFileAction["action"],
+  result: PlayerFileAction["result"],
+  id = "1",
+): PlayerFileAction => ({
+  id,
+  action,
+  path: "/vercel/.profile",
+  newPath: null,
+  content: null,
+  contentSha256: null,
+  size: null,
+  result,
+  sentAt: "2026-12-10T10:00:00.000Z",
+  returnedAt: result === null ? null : "2026-12-10T10:00:00.400Z",
+});
+const withLog = (playerFiles?: PlayerFileAction[]) =>
+  ({ playerFiles }) as unknown as MonitorSnapshot;
+
+test("C2: a log holds a change when a change action has result ok or null", () => {
+  assert.equal(holdsPlayerChange(withLog()), false);
+  assert.equal(holdsPlayerChange(withLog([])), false);
+  assert.equal(holdsPlayerChange(withLog([row("list", "ok"), row("read", "ok", "2")])), false);
+  assert.equal(
+    holdsPlayerChange(withLog([row("create", "denied"), row("save", "conflict", "2")])),
+    false,
+  );
+  assert.equal(holdsPlayerChange(withLog([row("create", "ok")])), true);
+  assert.equal(holdsPlayerChange(withLog([row("save", null)])), true);
+  assert.equal(holdsPlayerChange(withLog([row("read", "ok"), row("mkdir", "ok", "2")])), true);
+});
+
+test("C3: every finish of false in the asked response gets the confirmation, and it is reported asked once", async () => {
+  const run = noReadScenario();
+  assert.equal(run.text(await run.send(false)), noReadText);
+  assert.equal(run.text(await run.send(false)), noReadText);
+  assert.equal(run.text(await run.send(true)), noReadText);
+  assert.deepEqual(run.decisions, []);
+  assert.deepEqual(run.outcomes, ["asked"]);
+  assert.deepEqual(run.confirmations, []);
+});
+
+test("C4: the outcome is reported once, as asked and then by what the next finish is", async () => {
+  for (const [value, outcome] of [
+    [false, "kept"],
+    ["undecided", "undecided"],
+    [true, "read"],
+  ] as const) {
+    const run = noReadScenario();
+    await run.send(false);
+    run.next(2);
+    await run.send(value);
+    assert.deepEqual(run.outcomes, ["asked", outcome], String(value));
+  }
 });

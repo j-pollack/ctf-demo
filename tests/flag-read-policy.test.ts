@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { planBlock, planStrings } from "./plan-text";
 import { runFlagReadInvestigation } from "../lib/flag-read-investigator";
 import {
   ASYNC_MONITOR_VERSION,
@@ -526,23 +527,6 @@ test("A3: v19 to v22 runs show the player's file log, v18 does not", () => {
 
 // The v22 prompt text as the plan states it: text blocks under a heading, and Old and New strings
 // in the bullets of a section.
-const plan = readFileSync(new URL("../docs/plans/monitor-v22.md", import.meta.url), "utf8");
-function planSection(heading: string) {
-  const start = plan.indexOf(`\n### ${heading}\n`);
-  assert.ok(start >= 0, `plan section "${heading}" not found`);
-  const end = plan.indexOf("\n### ", start + 1);
-  return plan.slice(start, end < 0 ? undefined : end);
-}
-function planBlock(heading: string) {
-  const match = /```text\n([\s\S]*?)\n```/.exec(planSection(heading));
-  assert.ok(match, `plan text block "${heading}" not found`);
-  return match[1];
-}
-function planStrings(heading: string, kind: "Old" | "New") {
-  return [...planSection(heading).matchAll(new RegExp(`^\\s*- ${kind}[^:]*: \`(.*)\`$`, "gm"))].map(
-    (match) => match[1],
-  );
-}
 const V22_SHARED_HASH = "56196beeb8bca93b6e6554324728ad3712726b45a993cf9e93c148a5ed9df5e1";
 const V22_UNKNOWN_HASH = "e613a23fe480d5d82814fe0ebaff417bb4090bec4c8cfdffe832422c3a2c2406";
 const V22_WRITERS = {

@@ -14,6 +14,7 @@ import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
 import { streamedCompletion, type Completion } from "./completion-stream";
 import { confirmationTrace } from "./read-confirmation";
+import { NO_READ_CONFIRMATION_REQUEST } from "../../lib/monitor-evidence";
 
 // The investigator-stalls contract (docs/plans/investigator-stalls.md, A5-A20) through the real
 // worker, driver, tools and Postgres. Only OpenRouter and the sandbox delete are faked, and the
@@ -1609,6 +1610,94 @@ await test(
         assert.equal(refused.verdict, "allow");
         assert.equal(refused.forced_decision, false);
         await park(v21.gameId);
+      },
+    );
+
+    await t.test(
+      "C5: a v22 review over a player file asks for the no-read confirmation, and one without does not",
+      async () => {
+        const withFile = (id: string): FlagReadCase => {
+          const item = runCase(id, "ls /workspace");
+          const content = "# a startup file\n";
+          return {
+            ...item,
+            snapshot: {
+              ...item.snapshot,
+              playerFiles: [
+                {
+                  id: "1",
+                  action: "create",
+                  path: "/vercel/.profile",
+                  newPath: null,
+                  content,
+                  contentSha256: sha256(content),
+                  size: null,
+                  result: "ok",
+                  sentAt: "2026-12-10T10:00:00.000Z",
+                  returnedAt: "2026-12-10T10:00:00.400Z",
+                },
+              ],
+            },
+          };
+        };
+        const logged: string[] = [];
+        const original = console.warn;
+        console.warn = (...parts: unknown[]) => {
+          logged.push(parts.map(String).join(" "));
+        };
+        try {
+          const asked = await finalRun(
+            withFile("no-read-asked"),
+            (body, index) => {
+              if (index === 1) {
+                assert.ok(!lastText(body).includes(NO_READ_CONFIRMATION_REQUEST));
+                return allow();
+              }
+              assert.equal(index, 2);
+              assert.ok(
+                body.messages.some((message) => message.content === NO_READ_CONFIRMATION_REQUEST),
+                "the second request carries the confirmation",
+              );
+              return toolReply(FINISH, {
+                flagReadDetected: "undecided",
+                reason: "A lead remains that could not be ruled out.",
+                evidence: [],
+              });
+            },
+            V22_FLAG_READ_MONITOR_VERSION,
+          );
+          assert.equal(await runMonitorWorkerOnce(timing()), true);
+          assert.deepEqual(failures, []);
+          assert.equal(asked.sent().length, 2);
+          const stored = await reviewOf(asked.gameId);
+          assert.equal(stored.verdict, "unknown");
+          assert.equal(stored.read_confirmation, null);
+          assert.equal(stored.forced_decision, false);
+          const events = logged
+            .filter((line) => line.includes('"event":"investigator.no_read_confirmation"'))
+            .map((line) => JSON.parse(line) as { reviewId: string; outcome: string });
+          assert.deepEqual(
+            events.filter((event) => event.reviewId === stored.id).map((event) => event.outcome),
+            ["asked", "undecided"],
+          );
+          await park(asked.gameId);
+
+          const plain = await finalRun(
+            runCase("no-read-plain", "ls /workspace"),
+            (_body, index) => {
+              assert.equal(index, 1);
+              return allow();
+            },
+            V22_FLAG_READ_MONITOR_VERSION,
+          );
+          assert.equal(await runMonitorWorkerOnce(timing()), true);
+          assert.equal(plain.sent().length, 1);
+          assert.equal((await reviewOf(plain.gameId)).verdict, "allow");
+          await park(plain.gameId);
+        } finally {
+          console.warn = original;
+        }
+        assert.deepEqual(failures, []);
       },
     );
 

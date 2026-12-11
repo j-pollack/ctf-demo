@@ -20,6 +20,7 @@ import {
   validateReviewScope,
   type RunMonitorReviewInput,
 } from "./monitor-review";
+import { holdsPlayerChange } from "./player-file-evidence";
 import { buildTrace, callsOfRow } from "./investigator-trace";
 import { createDecodeTool, type DecodeScreen } from "./decode-layers";
 import { screenedTrace } from "./trace-screen";
@@ -234,7 +235,17 @@ async function runFlagReadPart(
           fail: recordFailure,
           onInvalid,
           requests,
-          undecidedFinish: policy.undecidedFinish,
+          burdenOnPlayer: policy.burdenOnPlayer,
+          holdsPlayerChange: holdsPlayerChange(snapshot),
+          onNoReadConfirmation: (outcome) =>
+            console.warn(
+              JSON.stringify({
+                event: "investigator.no_read_confirmation",
+                timestamp: new Date().toISOString(),
+                reviewId: input.reviewId,
+                outcome,
+              }),
+            ),
           onConfirmation: (value) => (confirmation = value),
           callsOfRow: (row) => callsOfRow(retrieval.calls, row),
           trace: async (cited) => {

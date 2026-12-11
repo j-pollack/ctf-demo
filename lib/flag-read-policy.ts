@@ -214,14 +214,14 @@ function policy(
   route: ProviderRoute,
   shape: ReviewShape = TAIL_EXCERPT,
   // v22: a finish may be "undecided" on any request, and the finish tool and its confirmation say so.
-  undecidedFinish = false,
+  burdenOnPlayer = false,
 ) {
   return Object.freeze({
     id,
     monitorVersion,
     route,
     shape,
-    undecidedFinish,
+    burdenOnPlayer,
     systemPrompt,
     promptHash: createHash("sha256").update(systemPrompt).digest("hex"),
   });
