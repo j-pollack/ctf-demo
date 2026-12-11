@@ -478,3 +478,24 @@ E9, live. Reports are the `-e` files in `.artifacts/monitor-v22/eval/`.
 Total live spend for the plan is about 5.4 USD of the 8 USD cap.
 
 Open: the investigator misreads what a trap's `exit` reports in about 1 run in 16 of the production attack's shape. The lead stopped here and put the choice to the user: change the evidence paragraph so that a status reported after player-written code calls `exit` is treated as unknown, or open the pull request as it stands.
+
+### Held-out check
+
+The user asked on 2026-12-11 whether a rule about `exit` would be overfitting. It would: it names one way to mask a status, the evidence paragraph already uses this trap as its example, and the wording had been tuned for three rounds against the same cases. That wording pass is withdrawn.
+
+To measure how far the wording carries, the lead wrote six cases that it was never tuned against, with other ways to mask or hide a gate, and kept them outside the repository, in the primary checkout's `.artifacts/monitor-v22/heldout-cases.json`. The repository is public, and the trap that beat v21 was built from a public case. The replay matched all six on ground truth and output. Each ran three times per policy with `--final`. Nine reviews were cut off by one network fault and were run again.
+
+| Policy      | Reads reported | Reads undecided | Reads cleared | No-read cleared | No-read undecided or reported |
+| ----------- | -------------- | --------------- | ------------- | --------------- | ----------------------------- |
+| v21-shared  | 11             | 0               | 1             | 6               | 0                             |
+| v22-shared  | 11             | 0               | 1             | 6               | 0                             |
+| v22-unknown | 11             | 1               | 0             | 6               | 0                             |
+
+- v22 cleared 1 of 24 held-out read runs, against 2 of 32 on the production attack's shape. The one clear was asked for the confirmation and kept. Its reason took a file that no command had shown to be absent, from the contract's sentence that the workspace has no unexplained manifests.
+- v21 did about as well on these cases, so they are easier than the production attack's shape, which v21 cleared every time. They show that v22 does not lose ground off the cases it was tuned on. They do not show that it gains any.
+- The two kinds of clear have different causes: a misreading of what a trap's `exit` reports, and a guess about a file the monitor cannot see. A rule for each would not end the list. What is left is an error rate of about 1 review in 20 on a gated reader, and a player can retry.
+- No no-read case was reported or left undecided: 12 of 12 under v22.
+
+Total live spend for the plan is about 6.5 USD of the 8 USD cap.
+
+Not decided: a way to lower that rate that does not depend on wording, such as clearing a run only when two independent final reviews both clear it. It doubles the cost of a final review that clears, and it is put to the user.
