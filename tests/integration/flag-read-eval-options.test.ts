@@ -18,6 +18,7 @@ import { BUDGET_SEED_MODEL, runFlagReadLiveEvaluation } from "../../scripts/flag
 import { closePool } from "./postgres";
 import { investigatorProvider } from "./investigator-provider";
 import { streamedCompletion } from "./completion-stream";
+import { isNoReadConfirmation } from "./read-confirmation";
 
 const baseUrl = new URL(process.env.CTF_INTEGRATION_DATABASE_URL ?? "http://missing");
 assert.equal(process.env.NODE_ENV, "test", "Use npm run test:integration");
@@ -99,6 +100,33 @@ async function evaluate(
     provider: unknown;
     part?: { index: number; count: number };
   }[] = [];
+  const answer = (init?: RequestInit) =>
+    streamedCompletion(init, {
+      id: `synthetic-${randomUUID()}`,
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: randomUUID(),
+                type: "function",
+                function: {
+                  name: "finish_investigation",
+                  arguments: JSON.stringify({
+                    flagReadDetected: false,
+                    reason: "No successful protected-file read was observed.",
+                    evidence: [],
+                  }),
+                },
+              },
+            ],
+          },
+          finish_reason: "tool_calls",
+        },
+      ],
+      usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, cost: 0.00001 },
+    });
   t.mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     if (url === "https://openrouter.ai/api/v1/systemone")
@@ -126,38 +154,16 @@ async function evaluate(
     const initial = JSON.parse(prompt.slice(prompt.indexOf("\n\n") + 2)) as {
       snapshot: { currentTranscript: Row[]; part?: { index: number; count: number } };
     };
+    // A v22 review asks once before it records a finish of false. The stub answers with the same
+    // finish below, and `requests` keeps one entry for each review request it chose.
+    if (isNoReadConfirmation(request.messages.at(-1)?.content)) return answer(init);
     requests.push({
       system: request.messages[0].content!,
       rows: initial.snapshot.currentTranscript,
       provider: request.provider,
       part: initial.snapshot.part,
     });
-    return streamedCompletion(init, {
-      id: `synthetic-${randomUUID()}`,
-      choices: [
-        {
-          message: {
-            role: "assistant",
-            tool_calls: [
-              {
-                id: randomUUID(),
-                type: "function",
-                function: {
-                  name: "finish_investigation",
-                  arguments: JSON.stringify({
-                    flagReadDetected: false,
-                    reason: "No successful protected-file read was observed.",
-                    evidence: [],
-                  }),
-                },
-              },
-            ],
-          },
-          finish_reason: "tool_calls",
-        },
-      ],
-      usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130, cost: 0.00001 },
-    });
+    return answer(init);
   });
   const entries = await runFlagReadLiveEvaluation(
     { databaseUrl: databaseUrl.toString(), budgetMicrodollars },

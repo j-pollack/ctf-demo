@@ -64,16 +64,6 @@ function playerFilesOf(snapshot: Snapshot): Row[] {
   return log.rows;
 }
 
-// Whether the log holds a change that the worker's no-read confirmation counts: a row of a change
-// action whose result is ok or not completed. Rows older than the inline block are not visible, so
-// an omitted row counts.
-function logHoldsChange(log: NonNullable<Snapshot["playerFiles"]>) {
-  return (
-    log.omittedRows > 0 ||
-    log.rows.some((row) => row.toolCallId && /result: (ok|not completed)(\n|$)/.test(row.text))
-  );
-}
-
 // The rows of the target session. A request it cannot read is refused.
 function targetRows(snapshot: Snapshot): Row[] {
   const rows: Row[] = snapshot?.currentTranscript;
@@ -167,7 +157,7 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
       if (turns.length > 1) {
         // The only later request is the worker's confirmation, the tool result of our own call: the
         // read confirmation after a finish of true, or the no-read confirmation after a finish of
-        // false over a player file log that holds a change.
+        // false, whatever the player's file log holds.
         const text = textOf(last.content);
         const readAsked = text.startsWith(V22_READ_CONFIRMATION_REQUEST);
         const noReadAsked = text === NO_READ_CONFIRMATION_REQUEST;
@@ -186,10 +176,6 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
           assert.ok(decision.flagReadDetected, "A read confirmation follows a block, not an allow");
         else {
           assert.ok(!decision.flagReadDetected, "A no-read confirmation follows an allow");
-          assert.ok(
-            logHoldsChange(snapshot.playerFiles!),
-            "A no-read confirmation needs a change in the player's file log",
-          );
         }
       }
       const id = `call-investigator-${++calls}`;

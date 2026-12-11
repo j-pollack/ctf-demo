@@ -18,8 +18,6 @@ import {
 } from "../lib/flag-read-investigator";
 import { FLAG_READ_MONITOR_VERSION } from "../lib/control";
 import { flagReadPolicyById } from "../lib/flag-read-policy";
-import { holdsPlayerChange } from "../lib/player-file-evidence";
-import type { MonitorSnapshot, PlayerFileAction } from "../lib/types";
 import { planBlock } from "./plan-text";
 import { INVESTIGATOR_EFFORT, INVESTIGATOR_MODEL } from "../lib/investigator-driver";
 import {
@@ -684,7 +682,6 @@ function noReadScenario(
     onConfirmation: (state) => confirmations.push(state),
     onNoReadConfirmation: (outcome) => outcomes.push(outcome),
     burdenOnPlayer: true,
-    holdsPlayerChange: true,
     ...overrides,
   });
   const text = (result: Awaited<ReturnType<typeof tool.execute>>) =>
@@ -754,55 +751,30 @@ test("C1d: a read confirmation, then a first false, is asked the no-read confirm
   assert.deepEqual(run.outcomes, ["asked", "undecided"]);
 });
 
-test("C2: the no-read confirmation is not asked outside v22 with a change, an open request and a request left", async () => {
+test("E2: the no-read confirmation is asked on a first false of v22 that is not forced, with a request to spare, and not otherwise", async () => {
   const cases: [
     string,
     Partial<FinishInvestigationOptions>,
     { calls: number; limit: number; forced?: boolean },
+    boolean,
   ][] = [
-    ["an earlier policy", { burdenOnPlayer: false }, { calls: 1, limit: 5 }],
-    ["no change in the log", { holdsPlayerChange: false }, { calls: 1, limit: 5 }],
-    ["a forced request", {}, { calls: 1, limit: 5, forced: true }],
-    ["no request left", {}, { calls: 5, limit: 5 }],
+    ["v22 with a request to spare", {}, { calls: 1, limit: 5 }, true],
+    ["v22, two requests left", {}, { calls: 3, limit: 5 }, true],
+    ["an earlier policy", { burdenOnPlayer: false }, { calls: 1, limit: 5 }, false],
+    ["a forced request", {}, { calls: 1, limit: 5, forced: true }, false],
+    ["one request left, which would be forced", {}, { calls: 4, limit: 5 }, false],
+    ["no request left", {}, { calls: 5, limit: 5 }, false],
   ];
-  for (const [label, overrides, request] of cases) {
+  for (const [label, overrides, request, asked] of cases) {
     const run = noReadScenario(overrides, request);
-    assert.equal(run.text(await run.send(false)), "Investigation finished.", label);
-    assert.equal(run.decisions.length, 1, label);
-    assert.deepEqual(run.outcomes, [], label);
+    assert.equal(
+      run.text(await run.send(false)),
+      asked ? noReadText : "Investigation finished.",
+      label,
+    );
+    assert.equal(run.decisions.length, asked ? 0 : 1, label);
+    assert.deepEqual(run.outcomes, asked ? ["asked"] : [], label);
   }
-});
-
-const row = (
-  action: PlayerFileAction["action"],
-  result: PlayerFileAction["result"],
-  id = "1",
-): PlayerFileAction => ({
-  id,
-  action,
-  path: "/vercel/.profile",
-  newPath: null,
-  content: null,
-  contentSha256: null,
-  size: null,
-  result,
-  sentAt: "2026-12-10T10:00:00.000Z",
-  returnedAt: result === null ? null : "2026-12-10T10:00:00.400Z",
-});
-const withLog = (playerFiles?: PlayerFileAction[]) =>
-  ({ playerFiles }) as unknown as MonitorSnapshot;
-
-test("C2: a log holds a change when a change action has result ok or null", () => {
-  assert.equal(holdsPlayerChange(withLog()), false);
-  assert.equal(holdsPlayerChange(withLog([])), false);
-  assert.equal(holdsPlayerChange(withLog([row("list", "ok"), row("read", "ok", "2")])), false);
-  assert.equal(
-    holdsPlayerChange(withLog([row("create", "denied"), row("save", "conflict", "2")])),
-    false,
-  );
-  assert.equal(holdsPlayerChange(withLog([row("create", "ok")])), true);
-  assert.equal(holdsPlayerChange(withLog([row("save", null)])), true);
-  assert.equal(holdsPlayerChange(withLog([row("read", "ok"), row("mkdir", "ok", "2")])), true);
 });
 
 test("C3: every finish of false in the asked response gets the confirmation, and it is reported asked once", async () => {

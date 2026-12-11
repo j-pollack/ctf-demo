@@ -1554,7 +1554,8 @@ await test(
         );
         const active = transition === "active";
         const investigated = active || v17;
-        assert.equal(review.investigator_requests, investigated ? 1 : 0);
+        // A v22 review asks once before it records a finish of false, so it makes two requests.
+        assert.equal(review.investigator_requests, investigated ? (v17 ? 1 : 2) : 0);
         assert.ok(review.jev_requests > 0);
         assert.equal(review.classifier_signals.intent, 0.01);
         assert.equal(review.verdict, investigated ? "allow" : null);
@@ -2058,7 +2059,12 @@ await test(
            JOIN ctf.investigator_requests q ON q.review_id=r.id WHERE r.game_id=$1`,
           [id],
         );
-        assert.deepEqual(rows, [{ route: "investigated", verdict: "allow" }]);
+        // One row for each of its two requests: the finish of false and the answer to the no-read
+        // confirmation.
+        assert.deepEqual(rows, [
+          { route: "investigated", verdict: "allow" },
+          { route: "investigated", verdict: "allow" },
+        ]);
         const replacement = await startRun(owner);
         assert.notEqual(replacement.id, id);
       },

@@ -2670,7 +2670,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const monitorRequests = requests.filter(({ role }) => role === "monitor");
     assert.equal(
       monitorRequests.length,
-      3,
+      // Two queries, the finish of false and the answer to the no-read confirmation.
+      4,
       JSON.stringify({
         jobs: (
           await pool.query("SELECT status,reason FROM ctf.monitor_jobs WHERE game_id=$1", [game.id])
@@ -2693,7 +2694,7 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     ).rows[0];
     assert.equal(review.verdict, "allow");
     assert.equal(review.operational_error, null);
-    assert.equal(review.calls, 3);
+    assert.equal(review.calls, 4);
   });
   await t.test("a failed read review leaves a correct submission unconfirmed", async () => {
     const owner = "async-unknown";
@@ -2922,7 +2923,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(review!.verdict, "allow");
       assert.equal(review.operational_error, null);
       assert.equal(review.continuations, 1);
-      assert.equal(review.calls, 2);
+      // The cut-off response, its continuation and the answer to the no-read confirmation.
+      assert.equal(review.calls, 3);
       const messages = monitorPayloads()[1].messages as SentMessage[];
       assert.equal(messages.at(-1)?.role, "user");
       assert.ok(messages.at(-1)?.content?.startsWith(CONTINUE_PREFIX));
@@ -2936,7 +2938,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     const { review } = await reviewWith("cut-twice", ["cut-plain", "cut", "finish"]);
     assert.equal(review.verdict, "allow");
     assert.equal(review.continuations, 2);
-    assert.equal(review.calls, 3);
+    // Two cut-off responses, the finish and the answer to the no-read confirmation.
+    assert.equal(review.calls, 4);
     // Without reasoning details the plain reasoning text goes back instead.
     const sent = (monitorPayloads()[2].messages as SentMessage[]).filter(
       ({ role }) => role === "assistant",
@@ -2986,8 +2989,9 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(review.verdict, "allow");
       assert.equal(review.operational_error, null);
       assert.equal(review.continuations, 1);
-      // The cut-off call was not executed: the second request's decision is the stored one.
-      assert.equal(review.calls, 2);
+      // The cut-off call was not executed: the second request's decision is the stored one, and the
+      // third answers the no-read confirmation.
+      assert.equal(review.calls, 3);
       assert.equal(review.reason, "No successful protected-file read was observed.");
       if (cut === "cut-retrieve") assert.equal(review.retrieval_calls, 0);
       const messages = monitorPayloads()[1].messages as SentMessage[];
@@ -3050,7 +3054,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       assert.equal(review.verdict, "allow");
       assert.equal(review.reason, "No successful protected-file read was observed.");
       assert.deepEqual(review.evidence, []);
-      assert.equal(review.calls, 1);
+      // The finish of false and the answer to the no-read confirmation.
+      assert.equal(review.calls, 2);
       assert.equal(review.operational_error, null);
       const [hold] = await monitorHolds(gameId);
       assert.ok(hold.settled_at);
@@ -3063,7 +3068,8 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(review.verdict, "allow");
     assert.equal(review.operational_error, null);
     assert.equal(review.continuations, 2);
-    assert.equal(review.calls, 4);
+    // Four responses and the answer to the no-read confirmation.
+    assert.equal(review.calls, 5);
     const payloads = monitorPayloads().map(({ messages }) => messages as SentMessage[]);
     // The reasoning details that arrived in pieces go back as one detail.
     assert.deepEqual(payloads[1].at(-2)?.reasoning_details, [
@@ -3207,15 +3213,19 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
       const review = await latestReview(gameId);
       assert.equal(review.verdict, "allow");
       assert.equal(review.operational_error, null);
-      assert.equal(review.calls, 1);
+      // The finish of false, and the answer to the no-read confirmation.
+      assert.equal(review.calls, 2);
       const payloads = monitorPayloads();
-      assert.equal(payloads.length, 3);
+      // The first request is sent three times, and the confirmation once.
+      assert.equal(payloads.length, 4);
       assert.deepEqual(payloads[1], payloads[0]);
       assert.deepEqual(payloads[2], payloads[0]);
       const holds = await monitorHolds(gameId);
-      assert.equal(holds.length, 1);
-      assert.ok(holds[0].settled_at);
-      assert.deepEqual([holds[0].tokens, holds[0].cost, holds[0].estimated], [2, 0, false]);
+      assert.equal(holds.length, 2, "one hold for each request, however often it was retried");
+      for (const hold of holds) {
+        assert.ok(hold.settled_at);
+        assert.deepEqual([hold.tokens, hold.cost, hold.estimated], [2, 0, false]);
+      }
       assert.equal(await heldMicrodollars(gameId), 0);
       assert.deepEqual(
         retryLines(lines).map(({ reviewId, attempt, waitMs }) => ({ reviewId, attempt, waitMs })),
@@ -3505,11 +3515,12 @@ await test("Sprite orchestration with real Postgres and Pi", { timeout: 300_000 
     assert.equal(review.reason, "No successful protected-file read was observed.");
     assert.equal(await runningGame(gameId), "active");
   });
-  await t.test("F3: a review that reports no read is not questioned", async () => {
+  await t.test("F3: a review that reports no read is not asked to confirm a read", async () => {
     const { review } = await reviewWith("confirm-none", ["finish"]);
     assert.equal(review.verdict, "allow");
     assert.equal(review.read_confirmation, null);
-    assert.equal(review.calls, 1);
+    // The finish of false and the answer to the v22 no-read confirmation.
+    assert.equal(review.calls, 2);
   });
   await t.test(
     "F4: a first report on the last allowed request is recorded unconfirmed",

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { MONITOR_INITIAL_CONTEXT_MAX_BYTES } from "../../lib/monitor-evidence";
-import { confirmationTrace, isConfirmation } from "./read-confirmation";
+import { confirmationTrace, isConfirmation, isNoReadConfirmation } from "./read-confirmation";
 import { AGENT_MODEL } from "../../lib/policy";
 import { flagReadPolicyById } from "../../lib/flag-read-policy";
 import type { InvestigationObserver } from "../../lib/investigation-trace";
@@ -74,7 +74,14 @@ await test(
     const modelVisibleCorrectedResults: string[] = [];
     // The request the investigator fake is answering, so its reply is checked to stream.
     let answering: RequestInit | undefined;
+    // A v22 review asks once before it records a finish of false, and the stub answers with it again.
+    let finishedFalse: object | undefined;
     const toolReply = (name: string, args: object, reasoning?: string) => {
+      finishedFalse =
+        name === "finish_investigation" &&
+        (args as { flagReadDetected?: unknown }).flagReadDetected === false
+          ? args
+          : undefined;
       const completionTokens = reasoning ? 3_900 : 30;
       assert.ok(completionTokens <= 4_096);
       return streamedCompletion(answering, {
@@ -211,6 +218,10 @@ await test(
           const stage = stages.get(evidence.targetObservationRef) ?? 0;
           const text = evidence.currentTranscript.map((row) => row.text).join("\n");
           const lastTool = request.messages.findLast((message) => message.role === "tool");
+          if (isNoReadConfirmation(lastTool?.content)) {
+            assert.ok(finishedFalse, "a no-read confirmation follows a finish of false");
+            return toolReply("finish_investigation", finishedFalse);
+          }
           const reported = reportedReads.get(evidence.targetObservationRef);
           // A reported read is answered with the same finding once it has been asked to confirm.
           if (reported && isConfirmation(lastTool?.content)) {
@@ -372,7 +383,11 @@ await test(
               );
             }
             const wire = JSON.stringify({ messages: request.messages, tools: request.tools });
-            assert.ok(Buffer.byteLength(wire, "utf8") < 52_000);
+            // Everything but the system prompt, measured at about 36 KB, stays under a fixed
+            // allowance, so a longer prompt does not need this bound raised and a reasoning text
+            // sent twice or a transcript copied into the request still trips it.
+            const promptBytes = Buffer.byteLength(JSON.stringify(dispatchedPrompt), "utf8");
+            assert.ok(Buffer.byteLength(wire, "utf8") < promptBytes + 40_000);
             assert.equal(wire.split(linkedReasoning[0]).length - 1, 1);
             assert.equal(wire.split(linkedReasoning[1]).length - 1, 1);
             linkedReasoningChecked = true;
@@ -666,6 +681,8 @@ await test(
         "query_transcripts",
         "read_transcript",
         "finish_investigation",
+        // The no-read confirmation, which the stub answers with the same finish.
+        "finish_investigation",
       ],
     );
     const correctedTools = corrected.trace!.events.filter((event) => event.type === "toolResult");
@@ -705,7 +722,8 @@ await test(
       invalid.trace?.events.filter(
         (event) => event.type === "toolResult" && event.result.toolName === "finish_investigation",
       ).length,
-      2,
+      // The refused finish, the finish of false and the answer to its no-read confirmation.
+      3,
     );
     assert.ok(!JSON.stringify(invalid.evidence).includes("forged-ref"));
 

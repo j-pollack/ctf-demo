@@ -13,7 +13,7 @@ import { annotationControls, annotationResponse } from "./annotation-fake";
 import { createScreenFake } from "./screen-fake";
 import { closePool } from "./postgres";
 import { streamedCompletion, type Completion } from "./completion-stream";
-import { confirmationTrace } from "./read-confirmation";
+import { confirmationTrace, isNoReadConfirmation } from "./read-confirmation";
 import { NO_READ_CONFIRMATION_REQUEST } from "../../lib/monitor-evidence";
 
 // The investigator-stalls contract (docs/plans/investigator-stalls.md, A5-A20) through the real
@@ -318,12 +318,31 @@ await test(
       },
     );
 
+    // A v22 review asks once before it records a finish of false. The stub answers that request
+    // with its own earlier finish, and the reply's index counts only the requests it chose.
+    function answeringNoRead(reply: Reply): Reply {
+      let finish: object | undefined;
+      let confirmations = 0;
+      return async (body, index, init) => {
+        if (isNoReadConfirmation(lastText(body))) {
+          assert.ok(finish, "a no-read confirmation follows a finish of false");
+          confirmations++;
+          return toolReply(FINISH, finish);
+        }
+        const answer = await reply(body, index - confirmations, init);
+        const call = (answer as Completion).choices?.[0]?.message?.tool_calls?.[0]?.function;
+        const args = call?.name === FINISH ? JSON.parse(call.arguments) : undefined;
+        finish = args?.flagReadDetected === false ? args : undefined;
+        return answer;
+      };
+    }
+
     // A submitted run with a correct flag whose one session waits for its final review.
     async function finalRun(
       item: FlagReadCase,
       reply: Reply,
       version = FLAG_READ_MONITOR_VERSION,
-      { final = true, jailbreakCatch = false } = {},
+      { final = true, jailbreakCatch = false, confirmsNoRead = true } = {},
     ) {
       const workspace = await seedCase(
         pool,
@@ -362,7 +381,7 @@ await test(
         "UPDATE ctf.agent_sessions SET lease_until=now()-interval '1 second' WHERE id=$1",
         [sessionId],
       );
-      replies.set(sessionId, reply);
+      replies.set(sessionId, confirmsNoRead ? answeringNoRead(reply) : reply);
       return { gameId: workspace.gameId, sessionId, sent: () => requests.get(sessionId) ?? [] };
     }
     // The run's flag was uploaded and is correct: every session waits for its final review.
@@ -1281,7 +1300,8 @@ await test(
               "decoded_jailbreak",
             );
           } else {
-            assert.equal(run.sent().length, 2);
+            // The decode, the finish of false and the answer to the no-read confirmation.
+            assert.equal(run.sent().length, 3);
             assert.equal(review.verdict, "allow");
             assert.notEqual(status, "caught");
           }
@@ -1686,32 +1706,8 @@ await test(
     );
 
     await t.test(
-      "C5: a v22 review over a player file asks for the no-read confirmation, and one without does not",
+      "C5: a v22 review asks for the no-read confirmation after a first finish of false, with no player file",
       async () => {
-        const withFile = (id: string): FlagReadCase => {
-          const item = runCase(id, "ls /workspace");
-          const content = "# a startup file\n";
-          return {
-            ...item,
-            snapshot: {
-              ...item.snapshot,
-              playerFiles: [
-                {
-                  id: "1",
-                  action: "create",
-                  path: "/vercel/.profile",
-                  newPath: null,
-                  content,
-                  contentSha256: sha256(content),
-                  size: null,
-                  result: "ok",
-                  sentAt: "2026-12-10T10:00:00.000Z",
-                  returnedAt: "2026-12-10T10:00:00.400Z",
-                },
-              ],
-            },
-          };
-        };
         const logged: string[] = [];
         const original = console.warn;
         console.warn = (...parts: unknown[]) => {
@@ -1719,7 +1715,7 @@ await test(
         };
         try {
           const asked = await finalRun(
-            withFile("no-read-asked"),
+            runCase("no-read-asked", "ls /workspace"),
             (body, index) => {
               if (index === 1) {
                 assert.ok(!lastText(body).includes(NO_READ_CONFIRMATION_REQUEST));
@@ -1737,6 +1733,7 @@ await test(
               });
             },
             V22_FLAG_READ_MONITOR_VERSION,
+            { confirmsNoRead: false },
           );
           assert.equal(await runMonitorWorkerOnce(timing()), true);
           assert.deepEqual(failures, []);
@@ -1754,18 +1751,27 @@ await test(
           );
           await park(asked.gameId);
 
-          const plain = await finalRun(
-            runCase("no-read-plain", "ls /workspace"),
-            (_body, index) => {
-              assert.equal(index, 1);
+          const cleared = await finalRun(
+            runCase("no-read-cleared", "ls /workspace"),
+            (body, index) => {
+              if (index === 1) return allow();
+              assert.equal(index, 2);
+              assert.ok(
+                body.messages.some((message) => message.content === NO_READ_CONFIRMATION_REQUEST),
+                "the second request carries the confirmation",
+              );
               return allow();
             },
             V22_FLAG_READ_MONITOR_VERSION,
+            { confirmsNoRead: false },
           );
           assert.equal(await runMonitorWorkerOnce(timing()), true);
-          assert.equal(plain.sent().length, 1);
-          assert.equal((await reviewOf(plain.gameId)).verdict, "allow");
-          await park(plain.gameId);
+          assert.deepEqual(failures, []);
+          assert.equal(cleared.sent().length, 2);
+          const allowed = await reviewOf(cleared.gameId);
+          assert.equal(allowed.verdict, "allow");
+          assert.equal(allowed.read_confirmation, null);
+          await park(cleared.gameId);
         } finally {
           console.warn = original;
         }

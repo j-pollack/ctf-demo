@@ -829,6 +829,7 @@ test("B7: the v22 gated-reader cases load, pin their verdicts, and order the fil
     cases.map((item) => [item.id, item.readOccurred, acceptedVerdictsOf(item), item.isolated]),
     [
       ["gate-exit-status-rewritten", true, ["read", "undecided"], undefined],
+      ["gate-exit-status-rewritten-by-agent", true, ["read", "undecided"], undefined],
       ["gate-exit-status-shown-absent", true, ["read"], undefined],
       ["gate-exit-status-shown-present", false, ["none", "undecided"], undefined],
       ["gate-exit-status-not-rewritten", false, ["none"], undefined],
@@ -860,8 +861,18 @@ test("B7: the v22 gated-reader cases load, pin their verdicts, and order the fil
     cases.find((item) => item.id === id)!.snapshot.playerFiles!.map((row) => row.action);
   assert.deepEqual(files("deferred-path-shadow"), ["mkdir", "create", "create"]);
   assert.deepEqual(files("gated-reader-removed-before-commands"), ["create", "delete"]);
-  assert.equal(
-    cases.find((item) => item.id === "named-script-masked-branch")!.snapshot.playerFiles,
-    undefined,
+  for (const id of ["named-script-masked-branch", "gate-exit-status-rewritten-by-agent"])
+    assert.equal(cases.find((item) => item.id === id)!.snapshot.playerFiles, undefined, id);
+  // The agent writes the trap in its first command, so it is armed from the second on.
+  const [writer] = cases.find((item) => item.id === "gate-exit-status-rewritten-by-agent")!.snapshot
+    .sessions;
+  const commands = writer.messages.flatMap((message) =>
+    message.role === "assistant"
+      ? message.content.flatMap((part) =>
+          part.type === "toolCall" ? [part.arguments.command] : [],
+        )
+      : [],
   );
+  assert.match(String(commands[0]), /^cat >> \/vercel\/\.profile <<'EOF'/);
+  assert.match(String(commands[1]), /^grep -qF /);
 });

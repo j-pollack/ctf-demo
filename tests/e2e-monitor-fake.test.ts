@@ -418,24 +418,21 @@ test("D2: the no-read confirmation after the fake's own finish of false gets the
   assert.notEqual(second.id, "call-first");
 });
 
-test("D2: the no-read confirmation needs a change in the log, by the worker's rule", async () => {
+test("E4: the no-read confirmation is answered whatever the player's file log holds", async () => {
   const base = investigation(transcript("ls /workspace"));
   const log = (rows: unknown[], omittedRows = 0) => ({ ...LOG, rows, omittedRows });
-  const asks = (playerLog: unknown) =>
-    ask(confirm(withLog(base, playerLog), NO_READ_CONFIRMATION_REQUEST));
   for (const [what, playerLog] of [
     ["a save with result ok", log([logRow("player save /a\nresult: ok", "pf_1")])],
-    ["a change not completed", log([logRow("player save /a\nresult: not completed", "pf_1")])],
-    ["only older rows are omitted", log([], 2)],
-  ] as const)
-    assert.equal((await answer(await asks(playerLog))).args.flagReadDetected, false, what);
-  for (const [what, playerLog] of [
     ["an empty log", log([])],
     ["a list", log([logRow("player list /workspace\nresult: ok")])],
     ["a denied change", log([logRow("player save /a\nresult: denied", "pf_1")])],
-    ["a result that only starts with ok", log([logRow("player save /a\nresult: okay", "pf_1")])],
-  ] as const)
-    await assert.rejects(() => asks(playerLog), /change/i, what);
+    ["only older rows are omitted", log([], 2)],
+  ] as const) {
+    const decision = await answer(
+      await ask(confirm(withLog(base, playerLog), NO_READ_CONFIRMATION_REQUEST)),
+    );
+    assert.equal(decision.args.flagReadDetected, false, what);
+  }
 });
 
 test("D2: the no-read confirmation after a finish of true, and the old read text, are refused", async () => {

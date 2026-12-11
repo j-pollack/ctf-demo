@@ -22,14 +22,6 @@ export const playerFilesAlias = (snapshot: MonitorSnapshot) =>
 export const playerCallId = (action: PlayerFileAction) =>
   EFFECTS.has(action.action) ? `pf_${action.id}` : undefined;
 
-// Whether the log holds a change that was sent and may have taken effect: a change action whose
-// result is ok or not yet known.
-export const holdsPlayerChange = (snapshot: MonitorSnapshot) =>
-  (snapshot.playerFiles ?? []).some(
-    (action) =>
-      playerCallId(action) !== undefined && (action.result === "ok" || action.result === null),
-  );
-
 // What the trace matches other commands against: file tokens in the paths.
 export const playerCommand = (action: PlayerFileAction) =>
   `player ${action.action} ${action.path}${action.newPath === null ? "" : ` ${action.newPath}`}`;

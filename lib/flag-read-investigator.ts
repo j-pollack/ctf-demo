@@ -20,7 +20,6 @@ import {
   validateReviewScope,
   type RunMonitorReviewInput,
 } from "./monitor-review";
-import { holdsPlayerChange } from "./player-file-evidence";
 import { buildTrace, callsOfRow } from "./investigator-trace";
 import { createDecodeTool, type DecodeScreen } from "./decode-layers";
 import { screenedTrace } from "./trace-screen";
@@ -236,7 +235,6 @@ async function runFlagReadPart(
           onInvalid,
           requests,
           burdenOnPlayer: policy.burdenOnPlayer,
-          holdsPlayerChange: holdsPlayerChange(snapshot),
           onNoReadConfirmation: (outcome) =>
             console.warn(
               JSON.stringify({

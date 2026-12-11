@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  NO_READ_CONFIRMATION_REQUEST,
   READ_CONFIRMATION_REQUEST,
   V22_READ_CONFIRMATION_REQUEST,
 } from "../../lib/monitor-evidence";
@@ -15,6 +16,9 @@ const requestOf = (content: unknown) =>
 export function isConfirmation(content: unknown) {
   return requestOf(content) !== undefined;
 }
+
+// A v22 review's no-read confirmation: the fixed text alone, with no trace.
+export const isNoReadConfirmation = (content: unknown) => content === NO_READ_CONFIRMATION_REQUEST;
 
 // The JSON trace that follows the fixed text.
 export function confirmationTrace(content: unknown) {

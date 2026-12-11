@@ -198,7 +198,8 @@ await test(
     // A review that decides early is not forced.
     const short = byId.get("short@run")!;
     assert.equal(short.forcedDecision, false);
-    assert.equal(short.calls, 1);
+    // The finish of false on the first request, and the answer to its no-read confirmation.
+    assert.equal(short.calls, 2);
     assert.equal(buildFlagReadReport(entries, 200_000).totals.forcedDecisions, 2);
   },
 );

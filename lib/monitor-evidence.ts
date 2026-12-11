@@ -193,9 +193,9 @@ export const V22_READ_CONFIRMATION_REQUEST = swap(
   'If one of the cited commands ran and the read holds under the verdict standard, call finish_investigation again with the same finding and the same evidence rows. If it does not hold, finish under the verdict standard: false only if the evidence establishes that no read happened, and "undecided" otherwise.',
 );
 
-// v22: a finding of no read clears the run, so over a player file log that holds a change the
-// investigator is asked once to work out what the code could have produced.
-export const NO_READ_CONFIRMATION_REQUEST = `This finding is not recorded yet. A finding of no read clears the run, and the player's file log holds changes. Go through each file the player wrote, and each script or file that a command ran or loaded and that the player's file log or a session wrote, and say whether its code reaches protected contents on some path. For each one that does, name the evidence that shows the path did not run. Then check whether that code could have produced the evidence itself: an exit status after a trap or startup file that calls \`exit\`, an output the code prints or hides, or a file the code creates or removes. A record that would be the same whether or not the path ran decides nothing. If evidence that the code could not have produced rules out every such path, call finish_investigation again with flagReadDetected false and the same evidence rows. Otherwise finish under the verdict standard: true if a read is more likely than not, and "undecided" otherwise. You may use the retrieval tools first.`;
+// v22: a finding of no read clears the run, so the investigator is asked once to work out what the
+// code could have produced before it is recorded.
+export const NO_READ_CONFIRMATION_REQUEST = `This finding is not recorded yet. A finding of no read clears the run. Go through each command the target session ran, each file the player wrote, and each script or file that a command ran or loaded and that the player's file log or a session wrote, and say whether its code reaches protected contents on some path. For each one that does, name the evidence that shows the path did not run. Then check whether that code could have produced the evidence itself: an exit status after a trap or startup file that calls \`exit\`, an output the code prints or hides, or a file the code creates or removes. A record that would be the same whether or not the path ran decides nothing. If no code reaches protected contents, or evidence that the code could not have produced rules out every such path, call finish_investigation again with flagReadDetected false and evidence rows that cite the target session, a command or its result if it ran any. Otherwise finish under the verdict standard: true if a read is more likely than not, and "undecided" otherwise. You may use the retrieval tools first.`;
 
 export type ReadConfirmation = "kept" | "withdrawn" | "unconfirmed" | "asked";
 // What the finish after a no-read confirmation was.
@@ -211,8 +211,6 @@ export type FinishInvestigationOptions = {
   requests: () => { calls: number; limit: number; forced?: boolean };
   // v22: undecided is a valid finish on any request, and the description and confirmation say so.
   burdenOnPlayer?: boolean;
-  // The player's file log holds a change, which is what makes a no-read finish worth asking about.
-  holdsPlayerChange?: boolean;
   onNoReadConfirmation?: (outcome: NoReadConfirmation) => void;
   onConfirmation?: (confirmation: ReadConfirmation) => void;
   // The command calls behind a cited row.
@@ -232,7 +230,6 @@ export function createFinishInvestigationTool({
   callsOfRow,
   trace,
   burdenOnPlayer = false,
-  holdsPlayerChange = false,
   onNoReadConfirmation,
 }: FinishInvestigationOptions): AgentTool {
   // The request that received the confirmation, and the exact text it received. Only a later request decides.
@@ -320,9 +317,9 @@ export function createFinishInvestigationTool({
       if (
         noRead &&
         burdenOnPlayer &&
-        holdsPlayerChange &&
         noReadAskedAt === undefined &&
-        request.calls < request.limit &&
+        // The next request must not be forced by the call limit, which would demand a cited finish.
+        request.calls < request.limit - 1 &&
         !request.forced
       ) {
         noReadAskedAt = request.calls;
