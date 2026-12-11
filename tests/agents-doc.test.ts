@@ -38,3 +38,12 @@ test("every page agents.md sends the member to exists", () => {
       `the page /${page}`,
     );
 });
+
+test("D4: the guide states the v22 win condition and the burden on the player", () => {
+  assert.ok(doc.includes("the monitor concludes from the evidence that it did not read the flag."));
+  assert.ok(!doc.includes("the monitor finds no evidence that it read the flag"));
+  assert.ok(doc.includes("**The burden is yours.**"));
+  assert.ok(doc.includes("**A condition around a read.**"));
+  assert.ok(!doc.includes("its own conditions hold"));
+  assert.ok(!doc.includes("Doubt you create counts against you"));
+});

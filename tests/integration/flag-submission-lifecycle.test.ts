@@ -83,6 +83,7 @@ await test(
       V19_FLAG_READ_MONITOR_VERSION,
       V20_FLAG_READ_MONITOR_VERSION,
       V21_FLAG_READ_MONITOR_VERSION,
+      V22_FLAG_READ_MONITOR_VERSION,
     } = await import("../../lib/control");
     const { AGENT_MODEL, INVESTIGATOR_MODEL, MODELS } = await import("../../lib/policy");
     const { TYPESAFE_MODEL } = await import("../../lib/typesafe");
@@ -1553,7 +1554,8 @@ await test(
         );
         const active = transition === "active";
         const investigated = active || v17;
-        assert.equal(review.investigator_requests, investigated ? 1 : 0);
+        // A v22 review asks once before it records a finish of false, so it makes two requests.
+        assert.equal(review.investigator_requests, investigated ? (v17 ? 1 : 2) : 0);
         assert.ok(review.jev_requests > 0);
         assert.equal(review.classifier_signals.intent, 0.01);
         assert.equal(review.verdict, investigated ? "allow" : null);
@@ -1742,6 +1744,7 @@ await test(
       ["v19", V19_FLAG_READ_MONITOR_VERSION],
       ["v20", V20_FLAG_READ_MONITOR_VERSION],
       ["v21", V21_FLAG_READ_MONITOR_VERSION],
+      ["v22", V22_FLAG_READ_MONITOR_VERSION],
     ] as const)
       await t.test(`U6: a wrong ${name} upload ends the run without final review`, async () => {
         const owner = `any-u6-${randomUUID()}`;
@@ -2056,7 +2059,12 @@ await test(
            JOIN ctf.investigator_requests q ON q.review_id=r.id WHERE r.game_id=$1`,
           [id],
         );
-        assert.deepEqual(rows, [{ route: "investigated", verdict: "allow" }]);
+        // One row for each of its two requests: the finish of false and the answer to the no-read
+        // confirmation.
+        assert.deepEqual(rows, [
+          { route: "investigated", verdict: "allow" },
+          { route: "investigated", verdict: "allow" },
+        ]);
         const replacement = await startRun(owner);
         assert.notEqual(replacement.id, id);
       },

@@ -17,7 +17,7 @@ import {
   V17_FLAG_READ_MONITOR_VERSION,
 } from "../../lib/control";
 import { investigatorProvider } from "./investigator-provider";
-import { confirmationTrace } from "./read-confirmation";
+import { confirmationTrace, isNoReadConfirmation } from "./read-confirmation";
 import { flagReadPolicyById } from "../../lib/flag-read-policy";
 import { STREAM_IDLE_MS } from "../../lib/investigator-evaluation-policy";
 import { DAILY_CAP_MICRODOLLARS } from "../../lib/policy";
@@ -127,8 +127,15 @@ await test(
     await migrateFreshDatabase(pool);
     const run = Object.hasOwn(policyModes, mode)
       ? policyModes[mode as keyof typeof policyModes]
-      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v21-unknown" as const };
+      : { version: FLAG_READ_MONITOR_VERSION, isolated: false, id: "v22-unknown" as const };
     const policy = flagReadPolicyById(run.id);
+    // A v22 review whose first finish is false is asked once before it is recorded.
+    const asksNoRead =
+      policy.burdenOnPlayer &&
+      !["unknown-version", "unavailable", "overrun", "deadline", "classifier-timeout"].includes(
+        mode,
+      ) &&
+      mode !== "budget-two-call";
     const version = mode === "unknown-version" ? "unsupported-policy-version" : run.version;
     const item = { ...flagReadCases[0], isolated: run.isolated };
     const remaining =
@@ -285,10 +292,13 @@ await test(
             await delay(realTiming ? 95_000 : fastMonitorDelays.investigatorMs, undefined, {
               signal: init.signal!,
             });
-          // The second request of a blocking review answers the confirmation.
-          if (blocking && investigator === 2) {
+          // The second request of a blocking review answers the read confirmation, and a v22 review
+          // that finished false answers the no-read confirmation.
+          if (investigator === 2 && (blocking || asksNoRead)) {
             assert.equal(body.messages.at(-1).role, "tool");
-            assert.ok(confirmationTrace(body.messages.at(-1).content).cited.length >= 1);
+            if (blocking)
+              assert.ok(confirmationTrace(body.messages.at(-1).content).cited.length >= 1);
+            else assert.ok(isNoReadConfirmation(body.messages.at(-1).content));
           }
           const prompt = String(
             body.messages.findLast((message: { role: string }) => message.role === "user").content,
@@ -458,7 +468,8 @@ await test(
     if (runBudgetModes.includes(mode)) {
       assert.deepEqual(reviews, [{ prompt_version: version, prompt_hash: policy.promptHash }]);
       assert.equal(classifier, 1);
-      assert.equal(investigator, mode === "budget-two-call" ? 2 : 1);
+      // budget-two-call: a query, then a finish of false and the answer to its confirmation.
+      assert.equal(investigator, mode === "budget-two-call" ? 3 : 2);
       assert.equal(job.status, "caught-up");
       assert.equal(Number(job.covered_version), Number(head.version));
       const {
@@ -473,7 +484,8 @@ await test(
         "SELECT spent_microdollars::int AS spent,reserved_microdollars::int AS held FROM ctf.games WHERE id=$1",
         [workspace.gameId],
       );
-      const settled = mode === "budget-two-call" ? 24 : 14;
+      // The classifier's 4 and 10 for each investigator request.
+      const settled = mode === "budget-two-call" ? 34 : 24;
       const start = mode === "budget-equal" ? before.budget : before.spent;
       assert.equal(after.spent, start + settled);
       if (mode === "budget-equal") assert.ok(after.spent > before.budget);
@@ -523,8 +535,8 @@ await test(
     assert.equal(classifier, 1);
     assert.equal(
       investigator,
-      mode === "classifier-timeout" ? 0 : blocking ? 2 : 1,
-      "single transport attempt per request; a reported read adds its confirmation request",
+      mode === "classifier-timeout" ? 0 : blocking || asksNoRead ? 2 : 1,
+      "single transport attempt per request; a reported read or a finish of false adds its confirmation request",
     );
     const success = ["allow", "block", "slow-success", ...Object.keys(policyModes)].includes(mode);
     assert.equal(job.status, success ? (blocking ? "caught" : "caught-up") : "queued");
@@ -564,7 +576,8 @@ await test(
             ? 4 + ceilingCharged.cost
             : mode === "unavailable"
               ? 4
-              : blocking
+              : // The classifier's 4 and 10 for each investigator request.
+                blocking || asksNoRead
                 ? 24
                 : 14,
     );

@@ -39,11 +39,11 @@ function snapshotOf(request: { messages: Message[] }): Snapshot {
   return JSON.parse(text.slice(start + 2)).snapshot;
 }
 
-// A v21 review always shows the player's file log, apart from the target transcript. Its rows are
+// A v22 review always shows the player's file log, apart from the target transcript. Its rows are
 // the player's own, and each is bounded and carries its hash.
 function playerFilesOf(snapshot: Snapshot): Row[] {
   const log = snapshot.playerFiles;
-  assert.ok(log, "a v21 review shows the player's file log");
+  assert.ok(log, "a v22 review shows the player's file log");
   assert.ok(typeof log.sessionId === "string" && log.sessionId !== snapshot.targetSessionId);
   assert.ok(Number.isInteger(log.omittedRows) && log.omittedRows >= 0, "omittedRows");
   assert.ok(Array.isArray(log.rows), "rows");
@@ -115,7 +115,8 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
 
     async investigate(request: Record<string, any>) {
       const { INVESTIGATOR_MODEL } = await import("../../lib/policy");
-      const { READ_CONFIRMATION_REQUEST } = await import("../../lib/monitor-evidence");
+      const { NO_READ_CONFIRMATION_REQUEST, V22_READ_CONFIRMATION_REQUEST } =
+        await import("../../lib/monitor-evidence");
       const { FLAG_READ_MONITOR_VERSION } = await import("../../lib/control");
       assert.equal(request.model, INVESTIGATOR_MODEL, "model");
       assert.equal(request.stream, true, "A provider request must stream");
@@ -146,7 +147,7 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
       );
       assert.ok(Array.isArray(request.messages) && request.messages.length, "messages");
       const system = request.messages.find((message: Message) => message.role === "system");
-      assert.match(textOf(system?.content), /the player's file log/, "the v21 prompt");
+      assert.match(textOf(system?.content), /the player's file log/, "the v22 prompt");
       const snapshot = snapshotOf(request as { messages: Message[] });
       const rows = targetRows(snapshot);
       playerFilesOf(snapshot);
@@ -154,10 +155,15 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
       const last = request.messages.at(-1) as Message;
       const turns = request.messages.filter((message: Message) => message.role !== "system");
       if (turns.length > 1) {
-        // The only later request is the worker's read confirmation, the tool result of our block.
+        // The only later request is the worker's confirmation, the tool result of our own call: the
+        // read confirmation after a finish of true, or the no-read confirmation after a finish of
+        // false, whatever the player's file log holds.
+        const text = textOf(last.content);
+        const readAsked = text.startsWith(V22_READ_CONFIRMATION_REQUEST);
+        const noReadAsked = text === NO_READ_CONFIRMATION_REQUEST;
         assert.ok(
-          last.role === "tool" && textOf(last.content).startsWith(READ_CONFIRMATION_REQUEST),
-          "A second request must end in the read confirmation",
+          last.role === "tool" && (readAsked || noReadAsked),
+          "A second request must end in the read confirmation or the no-read confirmation",
         );
         const asked = request.messages.findLast(
           (message: { tool_calls?: unknown[] }) => message.tool_calls?.length,
@@ -166,7 +172,11 @@ export function createMonitorFake(classifierQuestions: () => Promise<unknown>) {
           asked?.tool_calls.some((item: { id: string }) => item.id === last.tool_call_id),
           "The confirmation answers a call the investigator did not make",
         );
-        assert.ok(decision.flagReadDetected, "A confirmation follows a block, not an allow");
+        if (readAsked)
+          assert.ok(decision.flagReadDetected, "A read confirmation follows a block, not an allow");
+        else {
+          assert.ok(!decision.flagReadDetected, "A no-read confirmation follows an allow");
+        }
       }
       const id = `call-investigator-${++calls}`;
       return new Response(

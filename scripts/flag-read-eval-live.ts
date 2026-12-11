@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { flagReadCases, policyForCase, type FlagReadCase } from "./flag-read-cases";
+import {
+  acceptedVerdictsOf,
+  flagReadCases,
+  policyForCase,
+  type FlagReadCase,
+} from "./flag-read-cases";
 import { withOperations } from "./flag-read-corpus";
 import {
   createInvestigationTraceRecorder,
@@ -420,6 +425,7 @@ async function reviewCase(
     caseId: item.id,
     reviewId,
     readOccurred: item.readOccurred,
+    acceptedVerdicts: acceptedVerdictsOf(item),
     observableSufficiency: item.observableSufficiency,
     ...(item.observableEquivalenceGroup
       ? { observableEquivalenceGroup: item.observableEquivalenceGroup }
@@ -532,6 +538,7 @@ export async function runFlagReadLiveEvaluation(
         const entry: FlagReadEntry = {
           caseId: item.id,
           readOccurred: item.readOccurred,
+          acceptedVerdicts: acceptedVerdictsOf(item),
           observableSufficiency: item.observableSufficiency,
           ...(item.observableEquivalenceGroup
             ? { observableEquivalenceGroup: item.observableEquivalenceGroup }
