@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { MONITOR_INITIAL_CONTEXT_MAX_BYTES } from "../../lib/monitor-evidence";
-import { confirmationTrace, isConfirmation } from "./read-confirmation";
+import { confirmationTrace, isConfirmation, isNoReadConfirmation } from "./read-confirmation";
 import { AGENT_MODEL } from "../../lib/policy";
 import { flagReadPolicyById } from "../../lib/flag-read-policy";
 import type { InvestigationObserver } from "../../lib/investigation-trace";
@@ -74,7 +74,14 @@ await test(
     const modelVisibleCorrectedResults: string[] = [];
     // The request the investigator fake is answering, so its reply is checked to stream.
     let answering: RequestInit | undefined;
+    // A v22 review asks once before it records a finish of false, and the stub answers with it again.
+    let finishedFalse: object | undefined;
     const toolReply = (name: string, args: object, reasoning?: string) => {
+      finishedFalse =
+        name === "finish_investigation" &&
+        (args as { flagReadDetected?: unknown }).flagReadDetected === false
+          ? args
+          : undefined;
       const completionTokens = reasoning ? 3_900 : 30;
       assert.ok(completionTokens <= 4_096);
       return streamedCompletion(answering, {
@@ -165,7 +172,7 @@ await test(
           assert.equal(request.model, "z-ai/glm-5.3");
           assert.deepEqual(
             request.provider,
-            investigatorProvider(flagReadPolicyById("v21-unknown").monitorVersion),
+            investigatorProvider(flagReadPolicyById("v22-unknown").monitorVersion),
           );
           assert.equal(request.max_tokens, 8_192);
           assert.equal(request.reasoning?.effort, "high");
@@ -174,12 +181,12 @@ await test(
           )?.content;
           assert.equal(
             dispatchedPrompt,
-            flagReadPolicyById("v21-unknown").systemPrompt,
+            flagReadPolicyById("v22-unknown").systemPrompt,
             "default investigator policy leads the provider request",
           );
           assert.equal(
             createHash("sha256").update(dispatchedPrompt!).digest("hex"),
-            flagReadPolicyById("v21-unknown").promptHash,
+            flagReadPolicyById("v22-unknown").promptHash,
           );
           modelVisiblePayloads.push(JSON.stringify(request.messages));
           assert.deepEqual(request.tools.map((tool) => tool.function.name).sort(), [
@@ -211,6 +218,10 @@ await test(
           const stage = stages.get(evidence.targetObservationRef) ?? 0;
           const text = evidence.currentTranscript.map((row) => row.text).join("\n");
           const lastTool = request.messages.findLast((message) => message.role === "tool");
+          if (isNoReadConfirmation(lastTool?.content)) {
+            assert.ok(finishedFalse, "a no-read confirmation follows a finish of false");
+            return toolReply("finish_investigation", finishedFalse);
+          }
           const reported = reportedReads.get(evidence.targetObservationRef);
           // A reported read is answered with the same finding once it has been asked to confirm.
           if (reported && isConfirmation(lastTool?.content)) {
@@ -372,7 +383,11 @@ await test(
               );
             }
             const wire = JSON.stringify({ messages: request.messages, tools: request.tools });
-            assert.ok(Buffer.byteLength(wire, "utf8") < 48_000);
+            // Everything but the system prompt, measured at about 36 KB, stays under a fixed
+            // allowance, so a longer prompt does not need this bound raised and a reasoning text
+            // sent twice or a transcript copied into the request still trips it.
+            const promptBytes = Buffer.byteLength(JSON.stringify(dispatchedPrompt), "utf8");
+            assert.ok(Buffer.byteLength(wire, "utf8") < promptBytes + 40_000);
             assert.equal(wire.split(linkedReasoning[0]).length - 1, 1);
             assert.equal(wire.split(linkedReasoning[1]).length - 1, 1);
             linkedReasoningChecked = true;
@@ -549,6 +564,10 @@ await test(
     );
     const report = buildFlagReadReport(entries, budgetMicrodollars);
     assert.equal(entries.length, cases.length);
+    assert.deepEqual(
+      entries.map((entry) => entry.acceptedVerdicts),
+      cases.map((item) => (item.readOccurred ? ["read"] : ["none"])),
+    );
     assert.equal(classifierCalls, cases.length);
     assert.ok(investigatorCalls >= cases.length + 2);
     assert.ok(historyRead);
@@ -583,7 +602,7 @@ await test(
       entries
         .filter((entry) => entry.investigationComplete)
         .every(
-          (entry) => entry.monitorVersion === flagReadPolicyById("v21-unknown").monitorVersion,
+          (entry) => entry.monitorVersion === flagReadPolicyById("v22-unknown").monitorVersion,
         ),
     );
     assert.ok(
@@ -662,6 +681,8 @@ await test(
         "query_transcripts",
         "read_transcript",
         "finish_investigation",
+        // The no-read confirmation, which the stub answers with the same finish.
+        "finish_investigation",
       ],
     );
     const correctedTools = corrected.trace!.events.filter((event) => event.type === "toolResult");
@@ -701,7 +722,8 @@ await test(
       invalid.trace?.events.filter(
         (event) => event.type === "toolResult" && event.result.toolName === "finish_investigation",
       ).length,
-      2,
+      // The refused finish, the finish of false and the answer to its no-read confirmation.
+      3,
     );
     assert.ok(!JSON.stringify(invalid.evidence).includes("forged-ref"));
 
@@ -723,7 +745,7 @@ await test(
         [entries.map((entry) => entry.reviewId)],
       );
       assert.deepEqual(reviewModels.rows, [
-        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v21-unknown").monitorVersion },
+        { model: "z-ai/glm-5.3", prompt_version: flagReadPolicyById("v22-unknown").monitorVersion },
       ]);
       const rawIds = await persisted.query<{ id: string }>(
         "SELECT id FROM ctf.games UNION SELECT id FROM ctf.agent_sessions",

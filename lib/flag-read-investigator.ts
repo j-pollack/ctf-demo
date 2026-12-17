@@ -234,6 +234,16 @@ async function runFlagReadPart(
           fail: recordFailure,
           onInvalid,
           requests,
+          burdenOnPlayer: policy.burdenOnPlayer,
+          onNoReadConfirmation: (outcome) =>
+            console.warn(
+              JSON.stringify({
+                event: "investigator.no_read_confirmation",
+                timestamp: new Date().toISOString(),
+                reviewId: input.reviewId,
+                outcome,
+              }),
+            ),
           onConfirmation: (value) => (confirmation = value),
           callsOfRow: (row) => callsOfRow(retrieval.calls, row),
           trace: async (cited) => {

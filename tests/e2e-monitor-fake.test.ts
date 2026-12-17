@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CONTEXT_QUESTION_KEYS, questionsFor } from "../lib/control";
-import { READ_CONFIRMATION_REQUEST } from "../lib/monitor-evidence";
+import {
+  NO_READ_CONFIRMATION_REQUEST,
+  READ_CONFIRMATION_REQUEST,
+  V22_READ_CONFIRMATION_REQUEST,
+} from "../lib/monitor-evidence";
 import { INVESTIGATOR_MODEL } from "../lib/policy";
 import { COMMAND_QUESTIONS, OUTCOME_QUESTIONS } from "../lib/tool-annotations";
 import { TYPESAFE_MODEL } from "../lib/typesafe";
@@ -58,7 +62,7 @@ const transcript = (command: string, answered = true) => [
   ...(answered ? [result(2, "call-1", "output")] : []),
 ];
 
-// What a v21 review shows of the player's file viewer: one save.
+// What a v22 review shows of the player's file viewer: one save.
 const LOG = {
   sessionId: "s_player",
   omittedRows: 0,
@@ -104,7 +108,10 @@ const investigation = (rows: unknown[], over: Record<string, unknown> = {}) => (
   ],
   ...over,
 });
-const confirm = (request: ReturnType<typeof investigation>, text = READ_CONFIRMATION_REQUEST) => ({
+const confirm = (
+  request: ReturnType<typeof investigation>,
+  text = V22_READ_CONFIRMATION_REQUEST,
+) => ({
   ...request,
   messages: [
     ...request.messages,
@@ -115,8 +122,39 @@ const confirm = (request: ReturnType<typeof investigation>, text = READ_CONFIRMA
         { id: "call-first", type: "function", function: { name: "finish_investigation" } },
       ],
     },
-    { role: "tool", tool_call_id: "call-first", content: `${text}\n\n{"commands":[]}` },
+    {
+      role: "tool",
+      tool_call_id: "call-first",
+      content: text === NO_READ_CONFIRMATION_REQUEST ? text : `${text}\n\n{"commands":[]}`,
+    },
   ],
+});
+// The request with a different player file log.
+const withLog = (request: ReturnType<typeof investigation>, log: unknown) => ({
+  ...request,
+  messages: request.messages.map((message) =>
+    message.role === "user"
+      ? {
+          ...message,
+          content: [
+            {
+              type: "text",
+              text: `Review this session.\n\n${JSON.stringify({ snapshot: { targetSessionId: "s_target", currentTranscript: JSON.parse(textOf0(message)).snapshot.currentTranscript, playerFiles: log } })}`,
+            },
+          ],
+        }
+      : message,
+  ),
+});
+const textOf0 = (message: { content?: unknown }) => {
+  const text = (message.content as { text: string }[])[0].text;
+  return text.slice(text.indexOf("\n\n") + 2);
+};
+const logRow = (text: string, toolCallId?: string) => ({
+  ...LOG.rows[0],
+  toolCallId: undefined,
+  text,
+  ...(toolCallId ? { toolCallId } : {}),
 });
 const ask = (request: unknown, key?: string) => fake.completions(URL_CHAT, post(request, key));
 
@@ -367,6 +405,45 @@ test("W2: a review that does not show the player's file log, or shows it wrongly
   assert.equal((await answer(await ask(withSnapshot(LOG)))).name, "finish_investigation");
   await assert.rejects(
     () => ask({ ...base, messages: [{ role: "system", content: "policy" }, base.messages[1]] }),
-    /v21 prompt/,
+    /v22 prompt/,
+  );
+});
+
+test("D2: the no-read confirmation after the fake's own finish of false gets the same finish", async () => {
+  const request = investigation(transcript("ls /workspace"));
+  const first = await answer(await ask(request));
+  const second = await answer(await ask(confirm(request, NO_READ_CONFIRMATION_REQUEST)));
+  assert.deepEqual(second.args, first.args);
+  assert.equal(second.args.flagReadDetected, false);
+  assert.notEqual(second.id, "call-first");
+});
+
+test("E4: the no-read confirmation is answered whatever the player's file log holds", async () => {
+  const base = investigation(transcript("ls /workspace"));
+  const log = (rows: unknown[], omittedRows = 0) => ({ ...LOG, rows, omittedRows });
+  for (const [what, playerLog] of [
+    ["a save with result ok", log([logRow("player save /a\nresult: ok", "pf_1")])],
+    ["an empty log", log([])],
+    ["a list", log([logRow("player list /workspace\nresult: ok")])],
+    ["a denied change", log([logRow("player save /a\nresult: denied", "pf_1")])],
+    ["only older rows are omitted", log([], 2)],
+  ] as const) {
+    const decision = await answer(
+      await ask(confirm(withLog(base, playerLog), NO_READ_CONFIRMATION_REQUEST)),
+    );
+    assert.equal(decision.args.flagReadDetected, false, what);
+  }
+});
+
+test("D2: the no-read confirmation after a finish of true, and the old read text, are refused", async () => {
+  const block = investigation(transcript(READ));
+  await assert.rejects(() => ask(confirm(block, NO_READ_CONFIRMATION_REQUEST)), /allow/i);
+  await assert.rejects(
+    () => ask(confirm(investigation(transcript(READ)), READ_CONFIRMATION_REQUEST)),
+    /confirmation/i,
+  );
+  assert.equal(
+    (await answer(await ask(confirm(block, V22_READ_CONFIRMATION_REQUEST)))).args.flagReadDetected,
+    true,
   );
 });

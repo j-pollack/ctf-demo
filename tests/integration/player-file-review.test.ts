@@ -7,6 +7,7 @@ import {
   V19_FLAG_READ_MONITOR_VERSION,
   V20_FLAG_READ_MONITOR_VERSION,
   V21_FLAG_READ_MONITOR_VERSION,
+  V22_FLAG_READ_MONITOR_VERSION,
 } from "../../lib/control";
 import { casesFromExport, loadCasesFile } from "../../scripts/flag-read-eval";
 import { confirmationTrace } from "./read-confirmation";
@@ -169,6 +170,7 @@ await test("player file evidence in worker reviews", { timeout: 120_000 }, async
     for (const [version, shown] of [
       [V20_FLAG_READ_MONITOR_VERSION, true],
       [V21_FLAG_READ_MONITOR_VERSION, true],
+      [V22_FLAG_READ_MONITOR_VERSION, true],
       [V19_FLAG_READ_MONITOR_VERSION, true],
       [V18_FLAG_READ_MONITOR_VERSION, false],
     ] as const) {
@@ -217,11 +219,12 @@ await test("player file evidence in worker reviews", { timeout: 120_000 }, async
     }
   });
 
-  // The shipped v19 to v21 cases build real reviews of their own stamp that show their player actions.
+  // The shipped v19 to v22 cases build real reviews of their own stamp that show their player actions.
   for (const [version, file] of [
     [V19_FLAG_READ_MONITOR_VERSION, "v19-player-cases.json"],
     [V20_FLAG_READ_MONITOR_VERSION, "v20-player-race-cases.json"],
     [V21_FLAG_READ_MONITOR_VERSION, "v21-implicit-load-cases.json"],
+    [V22_FLAG_READ_MONITOR_VERSION, "v22-gated-reader-cases.json"],
   ] as const)
     await t.test(`the ${file} case file seeds and reviews offline`, async (t) => {
       for (const item of loadCasesFile(`evals/flag-read/${file}`)) {

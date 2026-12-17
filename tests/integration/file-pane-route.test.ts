@@ -94,6 +94,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     V19_FLAG_READ_MONITOR_VERSION,
     V20_FLAG_READ_MONITOR_VERSION,
     V21_FLAG_READ_MONITOR_VERSION,
+    V22_FLAG_READ_MONITOR_VERSION,
   } = await import("../../lib/control");
   const { assertLease, getPublicGameRow, publicGame } = await import("../../lib/games");
   const filesRoute = await import("../../app/api/games/[id]/files/route");
@@ -299,6 +300,7 @@ await test("the file pane routes", { timeout: 180_000 }, async (t) => {
     for (const [label, version] of [
       ["a usable v20 run", V20_FLAG_READ_MONITOR_VERSION],
       ["a usable v21 run", V21_FLAG_READ_MONITOR_VERSION],
+      ["a usable v22 run", V22_FLAG_READ_MONITOR_VERSION],
     ])
       assert.equal(await available((await newRun(owner.id, { version })).id), true, label);
     for (const [label, options] of [
